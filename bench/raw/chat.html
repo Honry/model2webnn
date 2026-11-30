@@ -182,6 +182,11 @@
   .cg-sub { font-size: var(--fs-xs); font-weight: 400; color: var(--dim); }
   .cg-item.on .cg-sub { color: color-mix(in srgb, var(--sel-fg) 85%, transparent); }
   .cg-tag .ic { width: 12px; height: 12px; }
+  .cg-tag.icon { padding: 2px 5px; }
+  /* a model row is one line of fixed height: the name (ellipsis) and the capability icons */
+  .cg-rows .cg-text { flex: 1; min-width: 0; }
+  .cg-rows .cg-main { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cg-rows .cg-tag { flex: none; }
   .cg-tag { display: inline-flex; align-items: center; gap: 3px; padding: 0 7px; border-radius: 2rem; border: 1px solid var(--line2); font-size: var(--fs-xs); font-weight: 500; color: var(--dim); background: transparent; }
   .cg-tag.star { color: var(--orange); background: none; padding: 0; font-size: var(--fs-s); }
   .cg.disabled .cg-item { opacity: .45; }
@@ -189,7 +194,7 @@
   .cg-segmented .cg-item { flex: 1; justify-content: center; border-radius: 4px; border-color: transparent; background: transparent; min-height: 28px; padding: 2px 10px; }
   .cg-segmented .cg-item.on { background: var(--sel-bg); border-color: var(--sel-border); color: var(--sel-fg); box-shadow: none; }
   .cg-rows { flex-direction: column; flex-wrap: nowrap; gap: 2px; }
-  .cg-rows .cg-item { flex: none; width: 100%; justify-content: flex-start; flex-wrap: wrap; padding: 6px 10px; text-align: left; }
+  .cg-rows .cg-item { flex: none; width: 100%; justify-content: flex-start; flex-wrap: nowrap; height: 34px; padding: 0 10px; text-align: left; }
   .cg-rows .cg-item:hover:not(:disabled) { background: var(--accent-bg); }
   .cg-rows .cg-item.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent2); font-weight: 600; box-shadow: none; }
   .cg-rows .cg-main { font-size: var(--fs-m); }
@@ -199,7 +204,7 @@
   .cg-item.dim { opacity: .4; cursor: not-allowed; }
   #fitWarning { margin-top: 10px; padding: 8px 10px; border-radius: var(--r-s); font-size: var(--fs-s); color: var(--orange); background: color-mix(in srgb, var(--orange) 12%, transparent); }
   #fitWarning .btn { height: 28px; padding: 0 10px; margin-top: 6px; font-size: var(--fs-s); }
-  .p-model .cg { max-height: min(40vh, 340px); overflow-y: auto; }   /* a long list (?dev=1) scrolls inside its card, the chat memory below stays in reach */
+  .p-model .cg { max-height: min(40vh, 340px); overflow-y: auto; overflow-x: hidden; }   /* a long list (?dev=1) scrolls inside its card, the chat memory below stays in reach */
   .cg-heading { margin: 10px 2px 2px; font-size: var(--fs-xs); font-weight: 500; color: var(--dim); }
 
   /* tips: hover the (i) or a dotted label */
@@ -626,6 +631,7 @@
   <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/></symbol>
   <symbol id="i-skip" viewBox="0 0 24 24"><path d="M5 5l9 7-9 7V5zM18 5v14"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></symbol>
+  <symbol id="i-lines" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7M9 9h2"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></symbol>
   <!-- status states -->
   <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></symbol>
@@ -921,6 +927,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130v"></script>
+<script type="module" src="chat.js?v=20261130w"></script>
 </body>
 </html>

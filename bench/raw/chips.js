@@ -11,6 +11,9 @@ import { currentSelection, toggleSize, sizesText } from "./chunk-select.js?v=1";
 const valueSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
 const inputValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
 
+/** the capability tags of a model: an icon (from the sprite of chat.html) and the words of its tooltip */
+const TAG_ICONS = { text: ["lines", "Text"], image: ["image", "Understands pictures"], camera: ["camera", "Camera input (snapshot and live view)"], "built-in": ["box", "Built-in graphs: every option is available"] };
+
 /** a default text for an option: the part before " (" is the label, the rest (and "(recommended)") is explanation */
 export const defaultFormat = (option) => {
     if (option.value === "" && !option.textContent.trim()) return null;
@@ -45,9 +48,12 @@ export function chipGroup(select, { variant = "chips", format = defaultFormat, l
             if (shown.sub) text.append(el("span", "cg-sub", shown.sub));
             button.append(text);
             for (const tag of shown.tags ?? []) {
-                const chip = el("span", `cg-tag${tag === "recommended" ? " star" : ""}`);
-                if (tag === "camera" || tag === "image") { const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use"); svg.setAttribute("class", "ic"); use.setAttribute("href", `#i-${tag}`); svg.append(use); chip.append(svg); }   // a small icon in front of the image / camera tag
-                chip.append(tag === "recommended" ? "★" : tag); button.append(chip);
+                const chip = el("span", `cg-tag${tag === "recommended" ? " star" : ""}`), icon = TAG_ICONS[tag];
+                if (icon) {   // a capability tag is an icon only; its words are the tooltip
+                    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use"); svg.setAttribute("class", "ic"); use.setAttribute("href", `#i-${icon[0]}`); svg.append(use);
+                    chip.classList.add("icon"); chip.append(svg); chip.dataset.tip = icon[1]; chip.setAttribute("role", "img"); chip.setAttribute("aria-label", icon[1]);
+                } else chip.append(tag === "recommended" ? "★" : tag);
+                button.append(chip);
             }
             if (shown.title) button.title = shown.title;
             if (shown.tip) button.dataset.tip = shown.tip;   // the shared tooltip of the page (data-tip: several lines, the technical one last)
@@ -79,9 +85,9 @@ export const formats = {
     /** "1024 tokens  (KV cache 64 MB)" -> 1024 and the memory this length is expected to need (data-memory, else the KV size) */
     maxLength: (option) => { const m = /^(\d+)\s*tokens\s*\(KV cache (\d+) MB\)/.exec(option.textContent.trim()); return m ? { main: m[1], sub: option.dataset.memory || `${m[2]} MB`, title: option.title || option.textContent.trim() } : defaultFormat(option); },
     /** "qwen: Qwen3.5-4B · text + image" -> a name and its tags */
-    model: (option) => {
-        const [name, ...tags] = option.textContent.trim().split(/\s+·\s+/);
-        if (option.value === "js") return { main: "Qwen3-4B", tags: ["built-in", "text"], title: "Qwen3-4B with the built-in graphs: every option is available" };
-        return { main: name, tags, title: option.textContent.trim() };
+    model: (option) => {   // "Qwen3.5-4B · text · image · camera": the name, then capability tags (icons); anything else after them (a package id of an experiment) is only in the tooltip
+        const [name, ...parts] = option.textContent.trim().split(/\s+·\s+/), tags = parts.filter((part) => part in TAG_ICONS), extra = parts.filter((part) => !(part in TAG_ICONS));
+        if (option.value === "js") return { main: "Qwen3-4B", tags: ["built-in", "text"], tip: "Qwen3-4B with the built-in graphs: every option is available" };
+        return { main: name, tags, tip: [name, ...extra].join("\n") };
     },
 };
