@@ -7,7 +7,7 @@
 //     ask(frame, signal, onText)      -> a result object (anything; it is passed to the "caption" event)   runs ONE generation, onText(text) streams the caption; it must stop when `signal` aborts
 //     changed(previousGray, gray)     -> true when the scene changed (camera-logic.js sceneChanged)
 //     sleep(ms, signal)               -> a promise that resolves after ms (or at once when the signal aborts)       now() -> ms
-//     frameCounter()                  -> the number of frames the camera has delivered so far (optional)
+//     frameCounter()                  -> the number of frames the camera has delivered so far (optional; frame.index is its value when the frame was taken). Frames that arrive during a generation, except the newest, count as dropped
 //   loop.start() / pause(reason) / resume() / stop()     loop.state: "idle" | "running" | "paused" | "stopped"     loop.stats: { processed, dropped, skipped, lastLatencyMs }
 //   loop.setInterval(ms) / setSkipUnchanged(on)     take effect at the next iteration       loop.idle()  a promise that resolves when no generation is running
 //   events: { type: "state", state, reason } | { type: "frame", frame } | { type: "text", text } | { type: "caption", result, latencyMs, text, frame } | { type: "skipped", stats } | { type: "dropped", count }
@@ -16,7 +16,7 @@ export const SKIP_POLL_MS = 250;   // how long to wait before looking at the cam
 export const MAX_RUN_MS = 10 * 60 * 1000;   // the safeguard: a live run pauses by itself after this much running time
 
 export function createLiveLoop({ capture, ask, now = () => performance.now(), sleep, onEvent = () => {}, intervalMs = 0, skipUnchanged = true, changed = () => true, maxRunMs = MAX_RUN_MS, frameCounter = null, createController = () => new AbortController() }) {
-    let state = "idle", interval = intervalMs, skip = skipUnchanged, controller = null, running = null, ranMs = 0, runStart = 0, lastGray = null, lastIndex = null;
+    let state = "idle", interval = intervalMs, skip = skipUnchanged, controller = null, running = null, ranMs = 0, runStart = 0, lastGray = null;
     const stats = { processed: 0, dropped: 0, skipped: 0, lastLatencyMs: 0 };
     const emit = (event) => { try { onEvent(event); } catch { /* a listener must not stop the loop */ } };
     const setState = (next, reason = "") => { state = next; emit({ type: "state", state, reason }); };
@@ -27,10 +27,7 @@ export function createLiveLoop({ capture, ask, now = () => performance.now(), sl
         const frame = await capture();
         if (!alive()) return;
         emit({ type: "frame", frame });
-        // frames the camera delivered since the last one we looked at were dropped: only the newest is used
-        const index = frame.index ?? (frameCounter ? frameCounter() : null);
-        if (index != null && lastIndex != null && index - lastIndex > 1) { stats.dropped += index - lastIndex - 1; emit({ type: "dropped", count: stats.dropped }); }
-        if (index != null) lastIndex = index;
+        const index = frame.index ?? null;   // the camera's frame number of this frame (the frames that arrive while it is processed are dropped, see below)
         if (skip && lastGray && !changed(lastGray, frame.gray)) {   // the first frame always runs: lastGray is empty until a frame was processed
             stats.skipped++; emit({ type: "skipped", stats: { ...stats } });
             await sleep(interval > 0 ? Math.max(interval - (now() - started), 0) : SKIP_POLL_MS, controller.signal);
@@ -44,6 +41,8 @@ export function createLiveLoop({ capture, ask, now = () => performance.now(), sl
             const result = await ask(frame, signal, (t) => { text = t; if (alive()) emit({ type: "text", text }); });
             if (signal.aborted || !alive()) { emit({ type: "aborted", text }); return; }
             stats.processed++; stats.lastLatencyMs = now() - started;
+            // the camera kept delivering frames while the model was busy: only the newest is looked at next, the ones in between are dropped (never queued)
+            if (frameCounter && index != null) { const during = frameCounter() - index; if (during > 1) { stats.dropped += during - 1; emit({ type: "dropped", count: stats.dropped }); } }
             emit({ type: "caption", result, latencyMs: stats.lastLatencyMs, text: result?.text ?? text, frame });
         } catch (error) {
             if (signal.aborted || !alive()) { emit({ type: "aborted", text }); return; }
@@ -74,7 +73,7 @@ export function createLiveLoop({ capture, ask, now = () => performance.now(), sl
         start() { return api.resume(true); },
         resume(fresh = false) {
             if (state === "running") return running;
-            if (fresh) { ranMs = 0; lastGray = null; lastIndex = null; stats.processed = stats.dropped = stats.skipped = 0; stats.lastLatencyMs = 0; }
+            if (fresh) { ranMs = 0; lastGray = null; stats.processed = stats.dropped = stats.skipped = 0; stats.lastLatencyMs = 0; }
             controller = createController(); setState("running", fresh ? "start" : "resume");
             const previous = running;
             running = (async () => { await previous; await run(); })().finally(() => { if (running === current) running = null; });

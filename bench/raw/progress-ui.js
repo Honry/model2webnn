@@ -54,6 +54,7 @@ export function createLoadProgress({ roots, topBar }) {
             render();
         },
         event(p) {
+            if (p.stage === "build" && /^build vision/.test(p.message ?? "")) return;   // the graphs of a picture grid are built on first use (or ahead, by the live view): not a load step
             if (mode === "done" && p.stage === "vision") { mode = "running"; clearTimeout(hideTimer); const ready = step("ready"); if (ready) ready.frac = 0; }   // the image tower loads after the language model said "ready"
             else if (mode !== "running") api.begin(true);
             const downloadStep = step("download"), build = step("build"), upload = step("upload");

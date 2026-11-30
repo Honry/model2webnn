@@ -151,3 +151,27 @@ for await (const token of llm.generate(ids, { images: [image] })) { ... }       
   `node scripts/page-smoke.mjs "<page url>" --wait Done` runs a page in headless Chrome against a validating mock of WebNN and the tiny package (no device: checks the page logic only).
 * Tests: `src/runtime/llm-qwen35-vision.test.ts` on the validating mock of WebNN (every weight / table / activation of every dispatch is checked by name, shape and dtype; image rows at the right prompt positions
   across a chunk boundary; MRoPE tables of the chunks; decode with `ropeDelta`; the canvas preprocessing with a stubbed `OffscreenCanvas`), `protocol.test.ts` (golden vectors).
+
+## Camera input (`bench/raw/chat.html`)
+
+A camera frame is one more picture source: `createImageBitmap(video)` goes through the same preprocessing and the same encode as an attached file. No runtime change is needed; the page only passes an
+explicit grid (`prepareImage(image, grid)`) when it wants the grid fixed. Frames are processed in the browser and are never uploaded.
+
+* **Snapshot.** The camera button next to *Add a picture* opens a small preview above the composer (mirrored for a user-facing camera; the captured frame is not mirrored, the model sees the real scene).
+  *Take a picture* adds the frame as a picture chip and the camera stays on; several cameras are offered as chips. *Send camera view* attaches the current frame to every message.
+  Only the newest N camera frames (Advanced: 1, 2 or 3; default 1) stay in the conversation: older ones are replaced in the prompt by the line `(earlier camera view left out)` and shown as a muted placeholder,
+  so the prompt does not grow with every message. The tracks stop when the preview is closed, when the tab is hidden, when the page unloads and when another model is chosen.
+* **Live view.** The *Live* button in the preview bar opens a panel: one loop asks for a caption of the latest frame with a fixed instruction and no history; the captions stream in, are listed (newest first,
+  up to 50, *add to chat* appends one as a note) and are never added to the conversation by themselves. At most one generation runs at a time and the **newest frame wins**: the camera keeps delivering frames while the
+  model is busy, the loop takes the current frame when it is ready for the next one, and the frames in between are dropped (counted, not queued). A frame whose 32x32 grayscale picture differs from the last
+  processed one by less than 4/255 on average is skipped as *scene unchanged* (switch: *Skip unchanged*). Pause, Stop, typing in the composer, sending a message and a hidden tab abort the running generation
+  (`signal`); a run pauses by itself after 10 minutes.
+* **What matters for speed.** *Speed* sets the picture size (Detail low / auto / high) and the caption length (24 / 48 / 96 tokens); the image tokens per frame are shown in the tooltips from the package presets.
+  The grid is chosen once at Start from the camera's aspect ratio and its vision graphs are built before the first frame (so the first caption does not wait for a compile). *Interval* (as fast as possible, 1 s, 2 s, 5 s)
+  is the minimum time between two captions; a shorter caption length and a smaller Detail shorten both the encode and the prefill; skipping unchanged frames saves whole generations on a still scene.
+  The pills show the latency of the last caption (capture to last token; capture + preprocess, vision encode, TTFT and tokens/s in its tooltip), captions per minute, dropped and skipped frames.
+* **URL parameters** (for tests; the browser asks for the camera permission once per origin): `camera=1` opens the preview at load, `camera=live` also starts the live view (it loads the model first),
+  `liveQuestion=<text>`, `liveSpeed=fast|balanced|detailed`, `liveInterval=0|1000|2000|5000` (ms, 0 = as fast as possible), `liveLength=short|normal|long`, `liveSkip=0|1`, `temperature=0` as usual.
+* **Code.** `camera-ui.js` (stream, preview, errors, snapshot), `live-ui.js` (panel), `live-loop.js` (the pure loop controller: one inference at a time, newest frame wins, interval, scene skip, abort; unit-tested with
+  fakes in `src/runtime/live-loop.test.ts`), `camera-logic.js` (plain error messages, the scene check, the live settings, which frames stay in the history; `camera-logic.test.ts`). A headless run uses
+  `node scripts/page-smoke.mjs "<page url>" --flag --use-fake-device-for-media-stream --flag --use-fake-ui-for-media-stream [--flag --use-file-for-fake-video-capture=<file.y4m>]` (a fake camera, the mock device).

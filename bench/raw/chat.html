@@ -274,7 +274,7 @@
 
   /* the camera: a compact preview docked above the composer (the message list shrinks, the page never scrolls) */
   .camdock { display: flex; gap: 12px; margin-bottom: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); }
-  .cam-view { position: relative; flex: none; width: 192px; aspect-ratio: 16 / 9; border-radius: var(--r-m); overflow: hidden; background: #000; }
+  .cam-view { position: relative; flex: none; align-self: flex-start; width: 192px; aspect-ratio: 16 / 9; border-radius: var(--r-m); overflow: hidden; background: #000; }
   .cam-view video { display: block; width: 100%; height: 100%; object-fit: cover; }
   .cam-view video.mirror { transform: scaleX(-1); }   /* a user-facing camera is shown like a mirror; the captured frame is not mirrored */
   .cam-error { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; text-align: center; font-size: var(--fs-s); line-height: 1.4; color: var(--text); background: var(--surface2); }
@@ -284,6 +284,29 @@
   .cam-note { margin: 0; }
   .camtag { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; color: var(--red); }
   .camtag .rec { width: 8px; height: 8px; border-radius: 50%; background: var(--red); animation: pulse 1.4s ease-in-out infinite; }
+  .camdock { max-height: 46vh; overflow-y: auto; }
+  .livepanel { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .live-caption { min-height: 2.8em; font-size: var(--fs-l); line-height: 1.4; color: var(--text); }
+  .live-caption[data-kind=note] { color: var(--dim); font-size: var(--fs-m); }
+  .live-caption[data-kind=streaming] { color: var(--text2); }
+  .live-caption[data-kind=error] { color: var(--red); font-size: var(--fs-m); }
+  .live-pills { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+  #lv-latency { --c: var(--m-ttft); } #lv-fpm { --c: var(--m-speed); } #lv-dropped { --c: var(--warn); } #lv-skipped { --c: var(--m-tokens); }
+  .live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+  .live-set { display: inline-flex; align-items: center; gap: 8px; }
+  .live-set .k { font-size: var(--fs-xs); color: var(--text2); }
+  .live-set .cg-item { min-height: 26px; padding: 0 9px; font-size: var(--fs-s); }
+  .iconbtn.go { color: var(--on-accent); background: var(--accent); }
+  .iconbtn.go:hover:not(:disabled) { background: var(--accent); filter: brightness(1.12); }
+  .live-more > summary { cursor: pointer; font-size: var(--fs-s); color: var(--text2); }
+  .live-instruction { display: flex; gap: 6px; margin-top: 6px; }
+  .live-history { margin: 6px 0 0; padding: 0; list-style: none; max-height: 110px; overflow-y: auto; font-size: var(--fs-s); }
+  .live-history li { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; border-top: 1px solid var(--line); }
+  .live-history time { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .live-history span { flex: 1; min-width: 0; }
+  .live-history .iconbtn { width: 24px; height: 24px; }
+  #status[data-state=live] { color: var(--red); }
+  #status[data-state=live] .st { animation: pulse 1.4s ease-in-out infinite; }
   .attached.left-out { opacity: .55; font-style: italic; }
   .attached.left-out .thumb { filter: grayscale(1); opacity: .35; }
   /* the picture viewer: a modal lightbox, open only on request (overlay.js: Esc, a click outside and any other overlay close it) */
@@ -475,6 +498,8 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
   <symbol id="i-camera" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
   <symbol id="i-capture" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></symbol>
+  <symbol id="i-live" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></symbol>
   <!-- status states -->
   <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></symbol>
@@ -576,11 +601,34 @@
           <div class="cam-bar">
             <button id="camCapture" class="iconbtn solid" type="button" aria-label="Take a picture" data-tip="Take a picture&#10;The frame is added to your message like an attached picture; the camera stays on."><svg class="ic"><use href="#i-capture"/></svg></button>
             <label class="opt" id="camAutoLabel" data-tip="Send the current camera view with every message. Only the newest views stay in the conversation (see Advanced)."><input type="checkbox" id="camAuto"><svg class="ic"><use href="#i-camera"/></svg> Send camera view</label>
+            <button id="camLive" class="iconbtn" type="button" aria-pressed="false" aria-label="Live view" data-tip="Live view&#10;The model describes what the camera sees, again and again. The captions are not added to the chat."><svg class="ic"><use href="#i-live"/></svg></button>
             <span class="grow"></span>
             <button id="camClose" class="iconbtn" type="button" aria-label="Close the camera" data-tip="Close the camera"><svg class="ic"><use href="#i-close"/></svg></button>
           </div>
           <div id="camDevices" class="cg" hidden></div>
           <p class="fine cam-note">Frames are processed in your browser and are not uploaded.</p>
+          <div id="livePanel" class="livepanel" hidden>
+            <div id="liveCaption" class="live-caption" aria-live="polite"></div>
+            <div class="live-pills">
+              <div class="stat" id="lv-latency" data-tip="Time from capturing the frame to the last token of its caption."><b class="v">–</b><span class="k">latency</span></div>
+              <div class="stat" id="lv-fpm" data-tip="Captions finished in the last minute."><b class="v">–</b><span class="k">frames/min</span></div>
+              <div class="stat" id="lv-dropped" data-tip="Camera frames that arrived while the model was busy. Only the newest frame is used: the older ones are dropped."><b class="v">0</b><span class="k">dropped</span></div>
+              <div class="stat" id="lv-skipped" data-tip="Frames skipped because the scene did not change."><b class="v">0</b><span class="k">skipped</span></div>
+            </div>
+            <div id="livePrep" class="lp" hidden><div class="lp-bar"><i class="pulse" style="width:100%"></i></div><div class="lp-caption">Preparing live view…</div></div>
+            <div class="live-controls">
+              <button id="liveStart" class="iconbtn solid go" type="button" data-state="idle" aria-label="Start" data-tip="Start the live view"><svg class="ic"><use href="#i-play"/></svg></button>
+              <button id="liveStop" class="iconbtn solid" type="button" aria-label="Stop" data-tip="Stop the live view"><svg class="ic"><use href="#i-stop"/></svg></button>
+              <div class="live-set"><span class="k">Speed</span><select id="liveSpeedSelect" hidden aria-label="Live speed"></select></div>
+            </div>
+            <div class="live-controls">
+              <div class="live-set"><span class="k">Interval</span><select id="liveIntervalSelect" hidden aria-label="Live interval"></select></div>
+              <div class="live-set"><span class="k">Length</span><select id="liveLengthSelect" hidden aria-label="Caption length"></select></div>
+              <label class="opt" data-tip="Skip a frame when the scene has not changed since the last caption."><input type="checkbox" id="liveSkip"> Skip unchanged</label>
+            </div>
+            <details class="live-more"><summary>Instruction</summary><div class="live-instruction"><input id="liveQuestion" class="input" aria-label="Live instruction"><button id="liveReset" class="iconbtn" type="button" aria-label="Reset the instruction" data-tip="Reset to the default instruction"><svg class="ic"><use href="#i-close"/></svg></button></div></details>
+            <details class="live-more"><summary>Captions <span id="liveHistoryCount"></span></summary><ol id="liveHistory" class="live-history"></ol></details>
+          </div>
         </div>
       </section>
       <div id="composer" class="composer">
@@ -735,6 +783,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130l"></script>
+<script type="module" src="chat.js?v=20261130n"></script>
 </body>
 </html>

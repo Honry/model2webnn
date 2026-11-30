@@ -21,6 +21,7 @@ export function plainStatus(raw) {
     if (!text) return "";
     if (/^FAILED/.test(text)) return "Something went wrong";
     if (text === "ready") return "Ready";
+    if (text === "live") return "Live";
     if (text === "Not loaded") return "Not loaded";
     if (/^stopping/i.test(text)) return "Stopping…";
     if (/^decode step/.test(text)) return "Generating…";

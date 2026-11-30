@@ -30,17 +30,18 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=15";
-import { looksLikeMemoryError, nextSmallerLength } from "../../lib/runtime/index.js";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=17";
+import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
-import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=3";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=13";
+import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=4";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=14";
 import { chipGroup, formats } from "./chips.js?v=5";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=1";
+import { createLiveUi } from "./live-ui.js?v=3";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
-import { createLoadProgress } from "./progress-ui.js?v=5";
+import { createLoadProgress } from "./progress-ui.js?v=6";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
 import { renderPipeline, updatePipelineSession } from "./pipeline.js?v=1";
 import { setRawOutput, rawOutputOn } from "./answer-view.js?v=6";
@@ -153,12 +154,12 @@ function log(eventName, message, fields = {}) {
 // the status pill: idle (nothing loaded yet) | busy (a spinner while something runs) | ready | error
 let progressUi = null;   // the load progress bars of the page (set in run())
 const IDLE_STATUS = "Not loaded";
-const STATUS_ICONS = { idle: "circle", busy: "loader", ready: "check-circle", error: "alert" };
+const STATUS_ICONS = { idle: "circle", busy: "loader", ready: "check-circle", error: "alert", live: "live" };
 const setStatus = (text) => {
     const pill = byId("status"), plain = plainStatus(text);
     pill.firstElementChild.textContent = plain; pill.title = plain === text ? text : withTechnical(plain, text.replace(/^FAILED:\s*/, ""));   // the exact status is the second line of the tooltip
     if (/^FAILED/.test(text)) progressUi?.fail(plainError(text.replace(/^FAILED:\s*/, ""), { phase: "load" }).summary);   // the progress bars turn red with the message
-    pill.dataset.state = /^FAILED/.test(text) ? "error" : text === "ready" ? "ready" : text === IDLE_STATUS ? "idle" : "busy";
+    pill.dataset.state = /^FAILED/.test(text) ? "error" : text === "ready" ? "ready" : text === "live" ? "live" : text === IDLE_STATUS ? "idle" : "busy";
     pill.querySelector("use")?.setAttribute("href", `#i-${STATUS_ICONS[pill.dataset.state]}`);
 };
 // summary cell: a short value, the long explanation as a hover tip; headline tile: big value + one line below it
@@ -979,7 +980,7 @@ async function run() {
         const url = new URL(location.href);
         url.searchParams.set("model", modelSelect.value);
         for (const key of ["maxLength", "prefillChunkSize", "blocksPerGraph", "prefillBlocksPerGraph", "prefillChunkSizes", "kvStyle", "stagingRows", "computeType", "pastLength", "P", "chunk", "bpg", "pbpg", "chunks", "dt"]) url.searchParams.delete(key);
-        cameraUi?.stop(); location.href = url;
+        liveUi?.stop(); cameraUi?.stop(); location.href = url;
     });
     const packageEntry = modelId === "js" ? null : packages.find((entry) => entry.id === modelId);
     const packageMode = !!packageEntry;
@@ -995,7 +996,7 @@ async function run() {
     computeTypeSelect.value = computeType;
     kvStyleSelect.value = kvStyle; stagingRowsSelect.value = urlSessionOptions.stagingRows; blocksSelect.value = urlSessionOptions.blocksPerGraph;
     prefillBlocksSelect.value = urlSessionOptions.prefillBlocksPerGraph || 0; chunkSizesInput.value = urlSessionOptions.chunkSizes.join(",");
-    let chunkGroup = null, cameraUi = null, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
+    let chunkGroup = null, cameraUi = null, liveUi = null, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
     // the image tower (a package that has one): loaded with the model, a picture attached to a message gets the grid preset the runtime chooses from its size and the Detail level; graphs of a preset are built on first use.
     // URL: visionGrids=24x24,16x24 (advanced: only these presets may be chosen)   vision=0 | visionGrids=none (load no image tower)   detail=auto|low|high   image=<url> (attached to the first message)   question=<text> (the message; with autoRun it is sent)   tab=vision (kept: autoRun then needs image=)
     const visionSetting = () => {   // true: every preset of the package | [[h, w], ...] the override | null: no image tower
@@ -1041,7 +1042,19 @@ async function run() {
             const override = visionSetting(), detail = ["low", "auto", "high"].includes(query.get("detail")) ? query.get("detail") : "auto";
             attachments = createAttachments({ byId, overlays, log, spec: peek.model.vision, presets: override === true ? peek.plan.vision.presets.map((p) => p.grid) : override, detail,
                 onChange: () => attachmentsChanged(), onDetail: () => syncUrl(), setText: (text) => { byId("prompt").value = text; byId("promptPreset").value = "custom"; attachmentsChanged(); } });
-            cameraUi = createCameraUi({ byId, attachments, log, onChange: () => attachmentsChanged() });   // the camera: a snapshot is a picture like any other
+            cameraUi = createCameraUi({ byId, attachments, log, onChange: () => attachmentsChanged(), onClose: () => liveUi?.show(false) });   // the camera: a snapshot is a picture like any other
+            const visionSpec = peek.model.vision;
+            liveUi = createLiveUi({ byId, camera: cameraUi, attachments, params: parseLiveParams(query), log, host: {   // the live mode: captions of the latest camera frame, no history (live-ui.js, live-loop.js)
+                ensureLoaded: async () => { if (!model) await loadModel(); return !!model; },
+                isBusy: () => busy || generating,
+                lock: (width, height, detail) => { const grid = chooseGrid(attachments.presets, width, height, visionSpec.patch_size, detail); return { grid, tokens: imageTokenCount(grid, visionSpec.merge_size) }; },
+                prepare: (grid) => model.vision.ensure(grid),   // the vision graphs of the locked grid are built now, not at the first frame
+                ask: ({ frame, grid, detail, maxNewTokens, instruction, signal, onText }) => model.generate(model.currentSession(), instruction, maxNewTokens, { turns: [{ user: instruction, images: 1 }], images: [{ source: frame.image, name: "camera", detail, grid }],
+                    system, sampling: greedyBox.checked ? { temperature: 0 } : undefined, signal, onText: (text) => onText(text), quiet: true }),
+                setStatus: (text) => setStatus(text),
+                notify: (text, warn) => { if (warn) setHint(text, true); else conversation.addNotice(text); },
+                addNote: (text, time) => { const note = conversation.addAssistant(); note.view.set(text); note.view.flush(); note.setMeta([{ label: `live caption ${time}`, kind: "tokens", tip: "A caption of the live view that you added to the chat. It is not part of the conversation the model reads." }]); },
+            } });
             if (parseLiveParams(query).camera !== "off") cameraUi.start();   // camera=1 (or live) opens the preview at load
         }
         byId("pageTitle").textContent = packageEntry.label;
@@ -1346,6 +1359,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     optionControls.forEach((control) => control.addEventListener("change", () => { updateOptionControls(); syncUrl(); }));
     updateOptionControls();
     const loadModel = async () => {
+        await liveUi?.stopAndWait("loading");   // the runtime is never asked twice
         overlays.closeAll();   // nothing floats over the load state: no lightbox, popover or drawer stays open
         setBusy(true);
         try {
@@ -1418,6 +1432,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         const text = promptBox.value.trim();
         if (!text) { setHint("Write a message first.", true); return; }
         overlays.closeAll();
+        await liveUi?.stopAndWait("sending a message");   // a running live caption is aborted first
         if (!model) { await loadModel(); if (!model) return; }
         setBusy(true); generating = true; renderRunButton();
         controller = new AbortController();
@@ -1476,6 +1491,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         } finally { stopLive(); activeBubble = null; bubble?.setProgress(null); setBusy(false); controller = null; updateContext(); showCache(); conversation.scrollToEnd(); }
     };
     runButton.onclick = () => { if (generating) { stopping = true; controller?.abort(); renderRunButton(); setStatus("stopping…"); } else send(); };
+    promptBox.addEventListener("input", () => liveUi?.pause("typing"));   // writing a message pauses the live view
     promptBox.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!generating && !busy) send(); } });
     byId("newChatButton").onclick = () => {
         if (busy) return;
@@ -1487,6 +1503,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     renderRunButton();
     // image=<url>: the picture goes into the composer (a package with an image tower)
     const imageLoaded = query.get("image") && attachments ? attachments.addUrl(new URL(query.get("image"), location.href), query.get("image").split("/").pop()).catch((error) => log("fatal", "Image failed: " + error)) : null;
+    if (liveUi && parseLiveParams(query).camera === "live") { liveUi.show(true); liveUi.start(); }   // camera=live: the live view starts by itself (it loads the model first)
     if (autoRun) {   // autoRun=1: load the model and send the message in the box once (tab=vision&image=<url>&question=<text>[&detail=high]: one picture question; the picture from a URL: ../raw/vision-suite/ocr-small.png)
         await loadModel();
         if (model) {

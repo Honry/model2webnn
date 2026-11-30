@@ -212,6 +212,8 @@ export function createAttachments(host) {
         /** the lightbox for a picture (a pending one or the picture of a sent message) */
         view: openViewer,
         get detail() { return state.detail; },
+        get presets() { return state.presets; },
+        get spec() { return spec; },
         setDetail(detail) { state.detail = detail; byId("detailSelect").value = detail; state.items = state.items.map((image) => describe(image.bitmap, image.name, detail, image.camera ? { camera: true } : {})); render(); },
         /** what a picture of this size would add to the prompt at the current Detail (no bitmap): { tokens, grid, width, height, ...extra } */
         estimate(width, height, extra = {}) { return describe({ width, height }, "", state.detail, extra); },

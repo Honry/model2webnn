@@ -5,7 +5,7 @@
 // and a change of any session option rebuilds the graphs of the loaded model (LLM.reconfigure) while the weights stay on the device.
 import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
 
-import { withTechnical, approxWords } from "./plain-text.js?v=3";
+import { withTechnical, approxWords } from "./plain-text.js?v=4";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);
@@ -179,11 +179,13 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
     /** options: { turns: [{ user, assistant?, images }] (the whole conversation, the last turn is answered; default: just userText), images: [{ source (ImageBitmap / canvas / img), name, detail }] (in the order of the turns' pictures),
      *  system, sampling, onText(text) (the answer so far), signal (AbortSignal: stop) } -> a summary of the generation (stopped: the signal ended it) */
     async function generate(session, userText, maxNewTokens, options = {}) {
+        // options.quiet (the live camera mode asks for a caption every frame): no page side effects, no log lines; the numbers are in the returned summary only
+        const quiet = !!options.quiet, off = () => {}, log = quiet ? off : ui.log, setStatus = quiet ? off : ui.setStatus, setCell = quiet ? off : ui.setCell, setMetric = quiet ? off : ui.setMetric, fillTimingTable = quiet ? off : ui.fillTimingTable, byId = quiet ? () => ({}) : ui.byId;
         const sources = options.images ?? [], turns = options.turns ?? [{ user: userText, images: sources.length }], showText = options.onText ?? (() => {});
         const images = [], imageInfos = [];
-        for (const { source, name = "", detail = "auto" } of sources) {   // a picture: the grid preset is chosen from its size and the detail level, resized on a canvas, patchified; the pad token is expanded by the runtime
+        for (const { source, name = "", detail = "auto", grid } of sources) {   // grid: an explicit preset (the live mode locks one, so that it never changes between frames)   // a picture: the grid preset is chosen from its size and the detail level, resized on a canvas, patchified; the pad token is expanded by the runtime
             if (!llm.vision) throw new Error("the image tower is not loaded (this package has none, or the page was opened with vision=0)");
-            const started = performance.now(), prepared = llm.prepareImage(source, undefined, detail);
+            const started = performance.now(), prepared = llm.prepareImage(source, grid, detail);
             const preprocessMs = performance.now() - started, buildMs = await llm.vision.ensure(prepared.grid);   // the first use of a preset builds its three graphs (about two seconds): not part of the vision encode
             const patch = pkg.model.vision.patch_size;
             images.push(prepared);
@@ -199,7 +201,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         log("generation_started", `Generation started: max length ${session.maxLength}, ${total} prompt tokens in ${chunks} chunk(s) (${plan.join("+")}), up to ${maxNewTokens} new tokens`, { max_length: session.maxLength, prompt_tokens: total, prefill_chunks: chunks, prefill_plan: plan, variant: session.variant.id, image_tokens: total - ids.length + images.length, turns: turns.length, images: images.length });
         setStatus("prefill");
         const start = performance.now(), generated = [];
-        for await (const token of llm.generate(ids, { maxNewTokens, images, signal: options.signal, onProgress: report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
+        for await (const token of llm.generate(ids, { maxNewTokens, images, signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
             if (stop.has(token)) break;
             generated.push(token);
             showText(tokenizer.decode(generated), generated.length);   // the count feeds the live numbers of the page
@@ -242,6 +244,8 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
 
     return {
         getSession, currentSession: () => current, generate, sharedBuildMs: 0, pkg,
+        /** the image tower of the loaded model (null before the first load or without one): grids, chooseGrid(w, h, detail), ensure(grid) builds the graphs of a preset ahead of its first use */
+        get vision() { return llm?.vision ?? null; },
         countPromptTokens: (text) => tokenizer.encode(promptOf([{ user: text }])).length,
         /** tokens of a conversation as the model reads it (a picture counts as its one pad token: the page adds the image tokens); the page keeps the history only when the package has a chat format */
         countTurns: (turns, system) => tokenizer.encode(promptOf(turns, system)).length,

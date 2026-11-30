@@ -4,12 +4,13 @@ import { createLiveLoop, MAX_RUN_MS, SKIP_POLL_MS } from '../../bench/raw/live-l
 import { sceneChanged } from '../../bench/raw/camera-logic.js';
 
 /** a manual clock: sleep advances it, ask takes `askMs` of it */
-function harness(options: { frames?: Uint8Array[]; askMs?: number; interval?: number; skip?: boolean; maxRunMs?: number; stopAfter?: number; indexStep?: number } = {}) {
+function harness(options: { frames?: Uint8Array[]; askMs?: number; interval?: number; skip?: boolean; maxRunMs?: number; stopAfter?: number; fps?: number } = {}) {
   const log: string[] = [], events: any[] = [], sleeps: number[] = [], asked: any[] = [];
   let t = 0, captured = 0, concurrent = 0, maxConcurrent = 0, loop: any;
   const frames = options.frames ?? [new Uint8Array([10, 10, 10, 10])];
+  const counter = () => (options.fps ? Math.floor((t * options.fps) / 1000) : 0);   // the camera's frame number at this moment of the fake clock
   const loopOptions = {
-    capture: async () => { const gray = frames[Math.min(captured, frames.length - 1)]; captured++; return { image: { n: captured }, gray, index: captured * (options.indexStep ?? 1) }; },
+    capture: async () => { const gray = frames[Math.min(captured, frames.length - 1)]; captured++; return { image: { n: captured }, gray, index: counter() }; },
     ask: async (frame: any, _signal: AbortSignal, onText: (text: string) => void) => {
       concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent); asked.push(frame);
       try { onText('partial'); t += options.askMs ?? 100; return { text: `caption ${asked.length}` }; } finally { concurrent--; }
@@ -17,7 +18,7 @@ function harness(options: { frames?: Uint8Array[]; askMs?: number; interval?: nu
     now: () => t,
     sleep: async (ms: number) => { sleeps.push(ms); t += ms; await Promise.resolve(); },
     onEvent: (e: any) => { events.push(e); if (options.stopAfter && e.type === 'caption' && loop.stats.processed >= options.stopAfter) loop.pause('test'); },
-    intervalMs: options.interval ?? 0, skipUnchanged: options.skip ?? true, changed: sceneChanged, maxRunMs: options.maxRunMs ?? MAX_RUN_MS,
+    frameCounter: options.fps ? counter : null, intervalMs: options.interval ?? 0, skipUnchanged: options.skip ?? true, changed: sceneChanged, maxRunMs: options.maxRunMs ?? MAX_RUN_MS,
   };
   loop = createLiveLoop(loopOptions as any);
   return { loop, events, sleeps, asked, log, get maxConcurrent() { return maxConcurrent; }, get t() { return t; } };
@@ -60,10 +61,16 @@ describe('the interval and the dropped frames', () => {
     expect(slow.sleeps.filter((ms) => ms > 0)).toEqual([]);   // the frame took longer than the interval: no wait
   });
   it('counts the camera frames that arrived while the model was busy as dropped (only the newest is used)', async () => {
-    const h = harness({ stopAfter: 3, skip: false, indexStep: 6 });   // the camera delivered 6 frames per iteration: 5 were never looked at
+    const h = harness({ stopAfter: 3, skip: false, fps: 60, askMs: 100 });   // 60 fps, 100 ms per caption: 6 frames arrive during each caption, the newest of them is used next, 5 are dropped
     await h.loop.start(); await h.loop.idle();
-    expect(h.loop.stats.dropped).toBe(10);   // iterations 2 and 3 each dropped 5
+    expect(h.loop.stats.dropped).toBe(15);   // three captions, 5 dropped each
     expect(h.events.some((e) => e.type === 'dropped')).toBe(true);
+  });
+  it('frames skipped because the scene did not change are counted as skipped, not as dropped', async () => {
+    const h = harness({ frames: [still, still, moved], stopAfter: 2, fps: 60, askMs: 100 });
+    await h.loop.start(); await h.loop.idle();
+    expect(h.loop.stats.skipped).toBe(1);
+    expect(h.loop.stats.dropped).toBe(10);   // only the two captions dropped frames
   });
   it('the interval can change while running', async () => {
     const h = harness({ interval: 0, askMs: 100, stopAfter: 2, skip: false });
