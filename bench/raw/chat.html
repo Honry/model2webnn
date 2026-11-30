@@ -17,6 +17,7 @@
     --accent: #3666b0; --accent2: #61BAFB; --accent-bg: rgba(97, 186, 251, .14); --on-accent: #fff;
     --cyan: #00C7FD; --warn: #F9B508; --green: #4ade9d; --red: #ff7b7b;
     --orange: var(--warn); --amber: var(--warn); --blue: var(--accent2); --violet: var(--accent2); --teal: var(--cyan); --pink: var(--warn);
+    --m-ttft: #00C7FD; --m-speed: #4ade9d; --m-tokens: #8fb0f0; --m-tpot: #61BAFB;   /* the colour of each performance number */
     --host: #d9a05b; --device: #61BAFB; --helper: #4ade9d;
     --shadow: 0 8px 28px rgba(0, 3, 30, .5); --code: #00042b;
     /* stacking scale: everything that floats uses one of these, never a number */
@@ -33,6 +34,7 @@
       --text: #1d2233; --text2: #474c58; --dim: #626a80;
       --accent: #2555a0; --accent2: #2555a0; --accent-bg: rgba(37, 85, 160, .09);
       --cyan: #086b91; --warn: #7d5400; --green: #11704a; --red: #b3281f;
+      --m-ttft: #06607f; --m-speed: #0e6643; --m-tokens: #2555a0; --m-tpot: #264f94;
       --host: #8a5a1f; --device: #2555a0; --helper: #11704a;
       --shadow: 0 8px 26px rgba(30, 50, 100, .14); --code: #eef2f9;
     }
@@ -77,6 +79,8 @@
   .btn.wide { width: 100%; height: 40px; }
   .iconbtn { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: var(--r-s); border: 0; background: transparent; color: var(--text2); transition: background .15s, color .15s; }
   .iconbtn:hover:not(:disabled) { background: var(--surface2); color: var(--text); }
+  .iconbtn.solid { background: var(--surface2); }
+  .iconbtn.solid:hover:not(:disabled) { background: var(--surface3); }
   .iconbtn[aria-expanded=true] { background: var(--accent-bg); color: var(--accent2); }
   .iconbtn .ic { width: 18px; height: 18px; }
 
@@ -185,8 +189,10 @@
   .msg.assistant .answer-box:empty::before { content: attr(data-placeholder); color: var(--dim); }
   .msg .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: var(--fs-xs); color: var(--dim); }
   .msg .toolbar .meta { display: contents; }
-  .mchip { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--dim); }
-  .mchip.warn { color: var(--orange); }
+  .mchip { --c: var(--text2); display: inline-flex; align-items: baseline; gap: 4px; height: 24px; padding: 0 10px; align-items: center; border-radius: 999px; background: color-mix(in srgb, var(--c) 13%, transparent); font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mchip b { font-size: var(--fs-s); font-weight: 600; color: var(--c); }
+  .mchip.ttft { --c: var(--m-ttft); } .mchip.speed { --c: var(--m-speed); } .mchip.tokens { --c: var(--m-tokens); } .mchip.warn { --c: var(--warn); }
+  .mchip.warn b, .mchip.warn { color: var(--warn); }
   .msg .toolbar .spacer { flex: 1; }
   .msg.dropped { opacity: .4; }
   .msg.assistant[data-state=error] .answer-box { color: var(--red); }
@@ -197,13 +203,11 @@
   .notice summary { cursor: pointer; color: var(--dim); font-size: var(--fs-xs); }
   .notice pre { margin: 6px 0 0; max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-xs)/1.5 var(--mono); color: var(--text2); }
 
-  /* answer bar (answer-view.js): Formatted | Plain text, Copy */
-  .answer-bar { display: inline-flex; align-items: center; gap: 4px; }
-  .answer-bar button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 6px; border: 0; background: transparent; color: var(--dim); font-size: var(--fs-xs); font-weight: 500; }
+  /* answer bar (answer-view.js): the copy icon (it copies the Markdown source of the answer) */
+  .answer-bar { display: inline-flex; align-items: center; }
+  .answer-bar button { display: inline-grid; place-items: center; width: 28px; height: 24px; padding: 0; border-radius: 6px; border: 0; background: transparent; color: var(--dim); }
   .answer-bar button:hover { color: var(--text); background: var(--surface2); }
-  .answer-bar .seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--surface2); }
-  .answer-bar .seg button { height: 20px; border-radius: 6px; }
-  .answer-bar .seg button.on { background: var(--surface3); color: var(--text); }
+  .answer-bar button.done { color: var(--green); }
 
   /* rendered Markdown (markdown.js) */
   .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
@@ -217,7 +221,8 @@
   .md pre.md-code { position: relative; margin: 1em 0; padding: 12px 14px; border-radius: var(--r-m); background: var(--code); overflow-x: auto; white-space: pre; line-height: 1.55; }
   .md pre.md-code code { padding: 0; background: none; color: var(--text); font-size: var(--fs-s); border-radius: 0; }
   .md pre.md-code[data-lang]::before { content: attr(data-lang); display: block; margin-bottom: 6px; color: var(--dim); font: 500 var(--fs-xs) var(--font); }
-  .code-copy { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; border: 0; background: var(--surface3); color: var(--text2); font: 500 var(--fs-xs) var(--font); opacity: 0; transition: opacity .15s; }
+  .code-copy { position: absolute; top: 8px; right: 8px; display: inline-grid; place-items: center; width: 28px; height: 26px; padding: 0; border-radius: 6px; border: 0; background: var(--surface3); color: var(--text2); opacity: 0; transition: opacity .15s; }
+  .code-copy.done { color: var(--green); opacity: 1; }
   .md pre.md-code:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
   .md blockquote { margin: 1em 0; padding: .2em 1em; border-left: 3px solid var(--line2); color: var(--text2); }
   .md hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
@@ -277,23 +282,25 @@
   .lb-stage canvas { display: block; max-width: 100%; border-radius: var(--r-s); background: #fff; }
   .lb-caption { max-width: 100%; font-size: var(--fs-s); line-height: 1.5; color: var(--text2); overflow-wrap: anywhere; }
 
-  /* the numbers of the last turn: a quiet row, no boxes */
-  .statsbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 8px 4px 0; min-height: 34px; font-size: var(--fs-s); }
-  .stat { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
-  .stat .k { color: var(--dim); }
-  .stat .v { font-weight: 600; color: var(--text); }
-  .stat .v small { margin-left: 3px; font-size: .9em; font-weight: 400; color: var(--dim); }
+  /* the numbers of the last turn: a row of tinted pills, value first (big, semibold, tabular), unit and label small and muted; every number has its own hue, the context turns yellow / red as it fills */
+  .statsbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 0 0; min-height: 40px; font-size: var(--fs-s); }
+  .stat { --c: var(--text2); display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: color-mix(in srgb, var(--c) 13%, transparent); white-space: nowrap; }
+  .stat .v { order: 0; font-size: var(--fs-l); font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+  .stat .v small { margin-left: 3px; font-size: var(--fs-xs); font-weight: 500; color: var(--text2); }
+  .stat .k { order: 1; font-size: var(--fs-xs); color: var(--text2); }
   .stat .s { display: none; }
-  #chip-cache .v { color: var(--c, var(--text)); }
-  #chip-cache[data-level=warn] { --c: var(--orange); } #chip-cache[data-level=full], #chip-cache.full { --c: var(--red); }
+  #chip-ttft { --c: var(--m-ttft); } #chip-tps { --c: var(--m-speed); } #chip-tokens, #chip-images { --c: var(--m-tokens); } #chip-tpot { --c: var(--m-tpot); }
+  #chip-cache[data-level=warn] { --c: var(--warn); } #chip-cache[data-level=full], #chip-cache.full { --c: var(--red); }
   .statsbar .grow { flex: 1; }
-  .ctx { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px; font-size: var(--fs-s); font-weight: 500; color: var(--text2); background: var(--surface2); }
+  .ctx { --c: var(--text2); display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; font-size: var(--fs-xs); color: var(--text2); background: color-mix(in srgb, var(--c) 13%, transparent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .ctx b { font-size: var(--fs-l); font-weight: 600; color: var(--c); }
+  .ctx .mu { font-size: var(--fs-xs); }
   .ctxgroup { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
-  .ctxhint { font-size: var(--fs-xs); color: var(--orange); white-space: nowrap; }
+  .ctxhint { font-size: var(--fs-xs); color: var(--warn); white-space: nowrap; }
   .ctxhint[data-level=full] { color: var(--red); }
   .ctx:empty { display: none; }
-  .ctx[data-level=warn] { color: var(--orange); background: color-mix(in srgb, var(--orange) 13%, transparent); }
-  .ctx[data-level=full] { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+  .ctx[data-level=warn] { --c: var(--warn); }
+  .ctx[data-level=full] { --c: var(--red); }
   .gnote { margin-top: 8px; font-size: var(--fs-s); color: var(--dim); }
   .gnote[data-kind=cut] { padding: 6px 10px; border-radius: var(--r-s); color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
   #perfToggle { height: 26px; padding: 0 8px 0 10px; font-size: var(--fs-s); }
@@ -304,9 +311,7 @@
   .perf-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
   .perf-head .grow { flex: 1; }
   .perf-head b { font-size: var(--fs-m); font-weight: 600; }
-  .numbers { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 6px 0 4px; padding: 10px 12px; border-radius: var(--r-m); background: var(--surface2); }
-  .numbers .stat { flex-direction: column; align-items: flex-start; gap: 0; }
-  .numbers .stat .v { font-size: var(--fs-l); }
+  .numbers { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 8px 0 6px; }
   #summaryLine, #sessionLine { color: var(--dim); font-size: var(--fs-s); }
   #summaryLine:empty, #sessionLine:empty { display: none; }
   .perf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 22px; margin-top: 10px; }
@@ -386,6 +391,7 @@
   .hood-section > summary { cursor: pointer; }
   details.hood-section[open] > summary { margin-bottom: 8px; }
   .hood-section .aside { font-weight: 400; color: var(--dim); font-size: var(--fs-s); margin-left: 8px; }
+  .hood-switch { margin: 10px 0 0 -8px; }
   .hood-intro { margin: 14px 0 0; color: var(--text2); font-size: var(--fs-s); }
   .hint { color: var(--dim); font-size: var(--fs-s); }
   #pipelineSummary { margin: 0 0 10px; }
@@ -470,7 +476,7 @@
   <span class="grow"></span>
   <div id="status" data-state="idle"><span>Not loaded</span><svg class="ic st"><use href="#i-circle"/></svg></div>
   <button id="hoodButton" class="iconbtn" type="button" aria-expanded="false" aria-label="Under the hood" data-tip="Under the hood&#10;How the answer is produced, step by step, and the log."><svg class="ic"><use href="#i-wrench"/></svg></button>
-  <button id="newChatButton" class="btn" type="button" data-tip="Start over: forget this conversation"><svg class="ic"><use href="#i-plus"/></svg>New chat</button>
+  <button id="newChatButton" class="iconbtn solid" type="button" aria-label="New chat" data-tip="New chat&#10;Start over: forget this conversation"><svg class="ic"><use href="#i-plus"/></svg></button>
   <div id="topProgress" class="top-progress" hidden><i></i></div>
 </header>
 
@@ -552,7 +558,7 @@
         <div class="composer-bar">
           <span class="attach vision-only" hidden>
             <button id="attachButton" type="button" class="iconbtn" title="Add a picture (or drop or paste one)" aria-label="Add a picture"><svg class="ic"><use href="#i-image"/></svg></button>
-            <select id="detailSelect" hidden aria-label="Picture detail" data-tip="Picture detail: how closely the model looks at a picture. High reads small text and fine details, but is slower.&#10;Technical: auto = up to 24x24 patches (144 image tokens), low = up to 16x16 (64 tokens), high = up to 32x32 (256 tokens); no gain for a picture smaller than that."><option value="auto">auto</option><option value="low">low</option><option value="high">high</option></select>
+            <select id="detailSelect" hidden aria-label="Image detail"><option value="low">Low</option><option value="auto">Auto</option><option value="high">High</option></select>
             <input type="file" id="imageInput" accept="image/*" multiple hidden>
             <input type="checkbox" id="showBlocks" checked hidden>
           </span>
@@ -584,6 +590,7 @@
   <div class="slide-head"><b>Under the hood</b><span class="grow"></span><button type="button" class="iconbtn" data-close="hood" aria-label="Close"><svg class="ic"><use href="#i-close"/></svg></button></div>
   <div class="slide-body">
     <p class="hood-intro">How an answer is produced, step by step. The highlighted step is the one running now.</p>
+    <label class="opt hood-switch" data-tip="Developer option: show every answer as plain preformatted text instead of rendered Markdown (the URL parameter raw=1 does the same)."><input type="checkbox" id="showRaw"> Show raw output</label>
     <section class="hood-section" id="pipelineCard">
       <h3>Pipeline</h3>
       <div id="pipelineSummary" class="hint"></div>
@@ -693,6 +700,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130e"></script>
+<script type="module" src="chat.js?v=20261130g"></script>
 </body>
 </html>

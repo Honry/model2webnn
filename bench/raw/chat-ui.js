@@ -5,8 +5,9 @@
 //   createAttachments(host)                   -> { items, add, addFile, addUrl, remove, take, restore, clear, setDetail, view, refresh }
 //   renderImageRows(body, images, spec)       the image rows of the Summary table: one group per picture of the last prompt
 //        host = { byId, overlays (overlay.js), spec: model.json `vision`, presets: [[h, w], ...], detail, onChange(), setText(text), log }
-import { chooseGrid, describeGrid, imageTokenCount } from "../../lib/runtime/index.js";
-import { answerView } from "./answer-view.js?v=5";
+import { chooseGrid, describeGrid, imageTokenCount, DETAIL_PATCHES } from "../../lib/runtime/index.js";
+import { detailHints, detailChipText } from "./image-detail.js?v=2";
+import { answerView } from "./answer-view.js?v=6";
 import { createAutoScroll } from "./autoscroll.js?v=2";
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
@@ -77,10 +78,17 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                     gpText.textContent = info.label; gpFill.classList.toggle("pulse", info.fraction == null);
                     gpFill.style.width = info.fraction == null ? "100%" : `${Math.round(info.fraction * 100)}%`; scrollToEnd();
                 },
-                /** parts: [{ text, tip?, warn? }]: "First word after 1.6 s", "16 tokens/s", "27 + 64 tokens", one small figure each (the tooltip has the exact term) */
+                /** parts: [{ value?, unit?, label?, kind?: ttft | speed | tokens, warn?, tip? }]: a tinted pill each, the value first and big: "1.2 s TTFT", "16.4 tokens/s", "83 + 3 tokens" (the tooltip has the exact term) */
                 setMeta(parts, state = "") {
                     meta.replaceChildren();
-                    for (const part of parts) { const chip = el("span", "mchip" + (part.warn ? " warn" : ""), part.text); if (part.tip) chip.dataset.tip = part.tip; meta.append(chip); }
+                    for (const part of parts) {
+                        const chip = el("span", ["mchip", part.kind, part.warn && "warn"].filter(Boolean).join(" "));
+                        if (part.value !== undefined) chip.append(el("b", "", part.value));
+                        if (part.unit) chip.append(part.unit);
+                        if (part.label) chip.append(el("span", "k", part.label));
+                        if (part.tip) chip.dataset.tip = part.tip;
+                        meta.append(chip);
+                    }
                     message.dataset.state = state; scrollToEnd();
                 } };
         },
@@ -149,12 +157,19 @@ export function createAttachments(host) {
     viewer.querySelector(".lb-backdrop").onclick = closeViewer;
     blocksBox.onchange = () => { byId("showBlocks").checked = blocksBox.checked; draw(); };
     window.addEventListener("resize", draw);
+    // the tooltips of the Detail control: the real image tokens of the last attached picture at each level, else the typical ranges of the package (the tip of an option is its data-tip, the group's the select's)
+    function updateDetailHints() {
+        const picture = state.items.at(-1) ?? null, select = byId("detailSelect");
+        const hints = detailHints({ presets: state.presets, patch: spec.patch_size, merge: spec.merge_size, budgets: DETAIL_PATCHES, choose: chooseGrid, picture: picture && { width: picture.width, height: picture.height } });
+        select.dataset.tip = hints.group;
+        for (const option of select.options) option.dataset.tip = hints.options[option.value] ?? "";
+    }
     function render() {
         chips.replaceChildren();
         state.items.forEach((image, index) => {
             const chip = el("div", "chip"), text = el("span", "chip-text"), remove = el("button", "chip-x");
-            chip.title = `Click to see the picture as the model sees it\nTechnical: grid ${image.grid.join("x")}, ${image.tokens} image tokens`; chip.tabIndex = 0; chip.setAttribute("role", "button"); remove.type = "button"; remove.title = "Remove this picture"; remove.setAttribute("aria-label", "Remove this picture"); remove.append(icon("close"));
-            text.append(el("b", "", image.name || "picture"), el("small", "", `${image.tokens} tokens`));
+            chip.title = `Click to see the picture as the model sees it\nTechnical: detail ${image.detail}, grid ${image.grid.join("x")} of ${spec.patch_size}x${spec.patch_size} px patches, ${image.tokens} image tokens`; chip.tabIndex = 0; chip.setAttribute("role", "button"); remove.type = "button"; remove.title = "Remove this picture"; remove.setAttribute("aria-label", "Remove this picture"); remove.append(icon("close"));
+            text.append(el("b", "", image.name || "picture"), el("small", "", detailChipText(image)));
             chip.append(thumbnail(image.bitmap, 40), text, remove);
             chip.onclick = () => openViewer(image, chip);
             chip.onkeydown = (event) => { if (event.target === chip && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openViewer(image, chip); } };
@@ -163,6 +178,7 @@ export function createAttachments(host) {
         });
         chips.hidden = !state.items.length;
         const quick = byId("quickQuestions"); if (quick) quick.hidden = !state.items.length;   // the quick questions of a picture appear with the first picture
+        updateDetailHints();
         host.onChange?.();
     }
     const MAX_IMAGES = 4;   // per message (the runtime takes any number; the cache is what runs out)

@@ -4,6 +4,7 @@ export declare const reserveRows: (capacity: number, explicit?: number) => numbe
 export declare const autoMaxNewTokens: (capacity: number, promptTokens: number) => number;
 export declare const rowsUsed: (promptTokens: number, generated: number, capacity: number) => { used: number; full: boolean };
 export declare const shownRows: (used: number | null | undefined, capacity: number, limit?: number) => { used: number | null; limit: number };
+export declare const contextParts: (used: number | null | undefined, capacity: number, limit?: number) => { label: string; value: string; unit: string };
 export declare const contextText: (used: number | null | undefined, capacity: number, limit?: number) => string;
 export declare const cacheText: (used: number, capacity: number, full?: boolean, limit?: number) => string;
 export declare const lastPositionHint: (capacity: number, limit: number) => string;

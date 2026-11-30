@@ -14,8 +14,10 @@ export const rowsUsed = (promptTokens, generated, capacity) => { const total = p
 /** The numbers the page SHOWS for a number of cache rows: the denominator is the max length itself (`limit`), the numerator the rows used, never more than the real capacity (so a full cache reads
  *  max length - 1 / max length). Every displayed "n / m" goes through here; the rules (trimming, reserve, levels, FULL) keep working on the real rows. */
 export const shownRows = (used, capacity, limit = capacity) => ({ used: used == null ? null : Math.min(used, capacity), limit });
-/** the context meter: "Context 53 / 1024 tokens" */
-export const contextText = (used, capacity, limit = capacity) => { const shown = shownRows(used, capacity, limit); return `Context ${shown.used ?? "–"} / ${shown.limit} tokens`; };
+/** the context meter in parts (the page draws the value big and the rest small): { label: "Context", value: "53 / 1024", unit: "tokens" } */
+export const contextParts = (used, capacity, limit = capacity) => { const shown = shownRows(used, capacity, limit); return { label: "Context", value: `${shown.used ?? "–"} / ${shown.limit}`, unit: "tokens" }; };
+/** the same as one line: "Context 53 / 1024 tokens" */
+export const contextText = (used, capacity, limit = capacity) => { const parts = contextParts(used, capacity, limit); return `${parts.label} ${parts.value} ${parts.unit}`; };
 export const cacheText = (used, capacity, full, limit = capacity) => { const shown = shownRows(used, capacity, limit); return `${shown.used} / ${shown.limit}${full ? " · FULL" : ""}`; };
 /** Why a full cache reads max length - 1 / max length (the tooltip); empty when the protocol uses the whole max length as rows. */
 export const lastPositionHint = (capacity, limit) => (limit > capacity ? "The last position lives in the staging buffer: the cache holds max length - 1 rows plus the token being computed." : "");

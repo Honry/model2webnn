@@ -1,6 +1,6 @@
 // bench/raw/context-math.js: the capacity / context arithmetic of the chat page.
 import { describe, expect, it } from 'vitest';
-import { answerReserve, autoMaxNewTokens, cacheCapacity, cacheText, CONTEXT_FULL_SHARE, CONTEXT_WARN_SHARE, contextLevel, contextNote, contextPreview, contextText, lastPositionHint, liveSpeed, shownRows, reserveRows, rowsUsed } from '../../bench/raw/context-math.js';
+import { answerReserve, autoMaxNewTokens, cacheCapacity, cacheText, CONTEXT_FULL_SHARE, CONTEXT_WARN_SHARE, contextLevel, contextNote, contextParts, contextPreview, contextText, lastPositionHint, liveSpeed, shownRows, reserveRows, rowsUsed } from '../../bench/raw/context-math.js';
 
 describe('capacity', () => {
   it('is max length - 1 rows (the whole max length when the protocol attends over the updated cache), and follows the chosen length', () => {
@@ -31,6 +31,8 @@ describe('rows used', () => {
     expect(contextText(null, 4095)).toBe('Context – / 4095 tokens');
     expect(contextText(53, 1023)).toBe('Context 53 / 1023 tokens');
     expect(contextText(188, 127)).toBe('Context 127 / 127 tokens');   // never more than the capacity
+    expect(contextParts(53, 1023, 1024)).toEqual({ label: 'Context', value: '53 / 1024', unit: 'tokens' });
+    expect(contextParts(null, 1023, 1024).value).toBe('– / 1024');
     expect(cacheText(63, 1023, false)).toBe('63 / 1023');
     expect(cacheText(1200, 1023, true)).toBe('1023 / 1023 · FULL');
   });

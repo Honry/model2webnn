@@ -38,15 +38,17 @@ export function chipGroup(select, { variant = "chips", format = defaultFormat, l
             button.append(text);
             for (const tag of shown.tags ?? []) button.append(el("span", `cg-tag${tag === "recommended" ? " star" : ""}`, tag === "recommended" ? "★" : tag));
             if (shown.title) button.title = shown.title;
+            if (shown.tip) button.dataset.tip = shown.tip;   // the shared tooltip of the page (data-tip: several lines, the technical one last)
             button.disabled = select.disabled;
             if (option.disabled) { button.classList.add("dim"); button.setAttribute("aria-disabled", "true"); }   // dimmed (it keeps its tooltip, a click does nothing)
             button.onclick = () => { if (select.disabled || option.disabled || select.value === option.value) return; valueSetter.set.call(select, option.value); select.dispatchEvent(new Event("change", { bubbles: true })); render(); };
             group.append(button);
         }
         group.classList.toggle("disabled", select.disabled);
+        if (select.dataset.tip) group.dataset.tip = select.dataset.tip; else delete group.dataset.tip;   // a tip on the select is the tip of its group
     };
     const schedule = () => { if (!pending) { pending = true; queueMicrotask(render); } };
-    new MutationObserver(schedule).observe(select, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "label", "data-memory", "title"] });
+    new MutationObserver(schedule).observe(select, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled", "label", "data-memory", "title", "data-tip"] });
     Object.defineProperty(select, "value", { configurable: true, get() { return valueSetter.get.call(this); }, set(next) { valueSetter.set.call(this, next); schedule(); } });
     select.addEventListener("change", schedule);
     render();
