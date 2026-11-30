@@ -24,6 +24,7 @@ from ..ir import serialize
 from ..ir.interpreter import run
 from ..quantize import unpack_int4
 from . import protocol
+from .kv_reuse import PromptCache
 
 
 class PackageRunner:
@@ -154,6 +155,7 @@ class PackageRunner:
 
     # -------------------------------------------------------------------------------------------------- state
     def reset(self) -> None:
+        self.cache = PromptCache()   # the tokens whose K / V are in the caches (KV reuse across turns)
         s = self.spec
         zeros = lambda rows: np.zeros((1, s.num_kv_heads, rows, s.head_dim), np.float16)  # noqa: E731
         self.k = [zeros(self.rows_of(i)) for i in range(s.num_layers)]
@@ -232,19 +234,37 @@ class PackageRunner:
     def plan(self, token_count: int) -> list:
         return protocol.plan_prefill(self.sizes, token_count, self.fixed_tokens)
 
-    def prefill(self, tokens: list, plan: Optional[list] = None) -> np.ndarray:
-        """Chunked prefill of the whole prompt; returns the logits of the last prompt token."""
+    def reusable(self, tokens: list, reuse: bool = True) -> int:
+        """How many leading tokens of `tokens` the caches already hold (KV reuse across turns): 0 when not reusable (reuse off, tensorScatter pads the prompt in FRONT, window rings)."""
+        if not reuse or self.style == "tensorScatter" or self.windowed:
+            return 0
+        return self.cache.match(tokens)
+
+    def _roll_back(self, lcp: int) -> None:
+        """Make the caches hold exactly the first `lcp` tokens (rows >= lcp are stale: masked, overwritten by the prefill). Staged: the newest rows may be in the staging buffer: flush it first."""
+        if self.style == "staged" and self.filled > 0 and lcp > self.base:
+            self._flush()
+        self.position = lcp
+
+    def prefill(self, tokens: list, plan: Optional[list] = None, reuse: bool = True) -> np.ndarray:
+        """Chunked prefill of the prompt; returns the logits of the last prompt token. reuse: the leading tokens that the caches hold from the last generation are not prefilled again (self.reused)."""
         s, n, P = self.spec, len(tokens), self.P
-        plan = plan or self.plan(n)
+        lcp = self.reusable(tokens, reuse)
+        m = n - lcp   # the tokens to prefill
+        plan = plan or self.plan(m)
         scatter = self.style == "tensorScatter"
         rows = sum(plan)
-        if rows < n or sum(plan[:-1]) >= n:
-            raise ValueError(f"the chunk plan {plan} does not fit a prompt of {n} tokens")
+        if rows < m or sum(plan[:-1]) >= m:
+            raise ValueError(f"the chunk plan {plan} does not fit a prompt of {m} tokens")
         if n >= P or (scatter and rows > P):
             raise ValueError(f"the prompt ({n} tokens, {rows} rows of chunks) does not fit into the {P}-row cache")
-        self.reset()
+        if lcp:
+            self._roll_back(lcp)
+        else:
+            self.reset()
+        self.reused = lcp
         pad_total = rows - n if scatter else 0
-        logits, start = None, 0
+        logits, start = None, lcp
         for index, C in enumerate(plan):
             last = index == len(plan) - 1
             hidden = np.zeros((1, C, s.hidden), np.float16)
@@ -278,6 +298,7 @@ class PackageRunner:
             logits = self._chain(self.g["prefill"][C], False, hidden, rope, masks, selectors, last, self.prefill_group)
         self.base, self.filled, self.pad = n, 0, pad_total   # staged: the prompt is in the main cache, the staging buffer is empty
         self.position = n
+        self.cache.commit(tokens)
         return logits
 
     # -------------------------------------------------------------------------------------------------- decode
@@ -319,6 +340,7 @@ class PackageRunner:
             masks = protocol.scatter_decode_masks(s, P, pos, self.pad)
             selectors = {"kv_write_index": np.array([self.pad + pos], np.dtype(self.opt.scatter_index_type))}
         logits = self._chain(self.g["decode"], True, hidden, rope, masks, selectors, True, self.decode_group)
+        self.cache.feed(token)
         self.filled += 1
         self.position += 1
         return logits

@@ -24,6 +24,7 @@ from ..frontends.hf_llm.builders import gemma4 as G
 from ..ir import serialize
 from ..ir.interpreter import run
 from . import protocol
+from .kv_reuse import PromptCache
 from .gemma4_package import Gemma4PackageReader
 
 
@@ -117,6 +118,7 @@ class Gemma4Runner:
         return self.reader.ple_rows(token).astype(np.float16)
 
     def reset(self) -> None:
+        self.cache = PromptCache()   # the tokens whose K / V are in the caches (KV reuse across turns)
         s = self.spec
         zeros = lambda i, rows: np.zeros((1, s.decoder_dims(s.layer_types[i]).num_kv_heads, rows, s.decoder_dims(s.layer_types[i]).head_dim), np.float16)  # noqa: E731
         own = [i for i in range(s.num_layers) if self.producer[i] == i]
@@ -218,19 +220,38 @@ class Gemma4Runner:
     def plan(self, token_count: int) -> list:
         return protocol.plan_prefill(self.sizes, token_count, self.fixed_tokens)
 
-    def prefill(self, tokens: list, plan: Optional[list] = None) -> np.ndarray:
+    def reusable(self, tokens: list, reuse: bool = True) -> int:
+        """How many leading tokens of `tokens` the caches already hold (KV reuse across turns): 0 when not reusable (reuse off, tensorScatter pads the prompt in FRONT, window rings)."""
+        if not reuse or self.style == "tensorScatter" or self.ring:
+            return 0
+        return self.cache.match(tokens)
+
+    def _roll_back(self, lcp: int) -> None:
+        """Make the caches hold exactly the first `lcp` tokens (rows >= lcp are stale: masked, overwritten by the prefill). Staged: the newest rows may be in the staging buffer: flush it first."""
+        if self.style == "staged" and self.filled > 0 and lcp > self.base:
+            self._flush()
+        self.position = lcp
+
+    def prefill(self, tokens: list, plan: Optional[list] = None, reuse: bool = True) -> np.ndarray:
+        """reuse: the leading tokens that the caches hold from the last generation are not prefilled again (self.reused); the layers that share K / V and the per-layer embedding rows see the suffix only."""
         s, n, P = self.spec, len(tokens), self.P
-        plan = plan or self.plan(n)
-        if sum(plan) < n or sum(plan[:-1]) >= n:
-            raise ValueError(f"the chunk plan {plan} does not fit a prompt of {n} tokens")
+        lcp = self.reusable(tokens, reuse)
+        m = n - lcp   # the tokens to prefill
+        plan = plan or self.plan(m)
+        if sum(plan) < m or sum(plan[:-1]) >= m:
+            raise ValueError(f"the chunk plan {plan} does not fit a prompt of {m} tokens")
         if n >= P:
             raise ValueError(f"the prompt ({n} tokens) does not fit into the {P}-row cache")
         if self.style == "tensorScatter" and sum(plan) > P:
             raise ValueError(f"the prompt ({n} tokens, {sum(plan)} rows of chunks) does not fit into the {P}-row cache")
-        self.reset()
+        if lcp:
+            self._roll_back(lcp)
+        else:
+            self.reset()
+        self.reused = lcp
         pad_total = protocol.prompt_padding(self.style, plan, n)
         ple_size = s.num_layers * s.ple_dim
-        logits, start = None, 0
+        logits, start = None, lcp
         for index, C in enumerate(plan):
             if self.style == "staged":
                 valid = min(C, n - start)
@@ -254,6 +275,7 @@ class Gemma4Runner:
             logits = self._chain(self.g["prefill"][C], False, hidden, ple_token, rope, masks, selectors, index == len(plan) - 1)
             start += C if self.style == "tensorScatter" else valid
         self.base, self.filled, self.position, self.pad = n, 0, n, pad_total
+        self.cache.commit(tokens)
         return logits
 
     def _flush(self) -> None:
@@ -277,6 +299,7 @@ class Gemma4Runner:
         host = protocol.decode_host_inputs(s, self.style, P, R, pos, self.base, self.filled, self.pad, s.num_kv_heads, np.dtype(self.opt.scatter_index_type), self.ring)
         masks = {**{(t, "own"): m for t, m in host["masks"].items()}, **{(t, "shared"): m for t, m in host["shared_masks"].items()}}
         logits = self._chain(self.g["decode"], True, self._embed(token).reshape(1, 1, -1), self._ple_row(token).reshape(1, 1, -1), rope, masks, host["selectors"], True)
+        self.cache.feed(token)
         self.filled += 1
         self.position += 1
         return logits

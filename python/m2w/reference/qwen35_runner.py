@@ -25,6 +25,7 @@ from ..quantize import dequantize_int4
 from ..ir import serialize
 from ..ir.interpreter import run
 from . import protocol
+from .kv_reuse import PromptCache, vision_key, vision_runs
 from .gemma4_package import Gemma4PackageReader
 
 
@@ -207,6 +208,8 @@ class Qwen35Runner:
         zeros = lambda rows: np.zeros((1, d.num_kv_heads, rows, d.head_dim), np.float16)  # noqa: E731
         self.k, self.v = {i: zeros(self.P) for i in full}, {i: zeros(self.P) for i in full}
         self.sk, self.sv = {i: zeros(self.R) for i in full}, {i: zeros(self.R) for i in full}
+        self.cache = PromptCache()   # the tokens whose K / V are in the caches and whose states the linear layers hold (KV reuse across turns)
+        self.snapshots: dict = {}    # position -> (conv, rec) states of the linear layers at that position (the arrays are never changed in place: a snapshot is a shallow copy of the dicts)
         self.conv, self.rec = {}, {}
         if s.linear:
             ld = Q.linear_dims(s)
@@ -281,46 +284,57 @@ class Qwen35Runner:
     def plan(self, token_count: int) -> list:
         return protocol.plan_prefill(self.sizes, token_count, self.fixed_tokens)
 
-    def prefill(self, tokens: list, plan: Optional[list] = None, images: Optional[list] = None, videos: Optional[list] = None) -> np.ndarray:
+    def prefill(self, tokens: list, plan: Optional[list] = None, images: Optional[list] = None, videos: Optional[list] = None, reuse: bool = True) -> np.ndarray:
         """images: [(patches [N, patch_vector], grid)] in the order of the <|image_pad|> tokens of `tokens` (protocol.prepare_image makes them).
         videos: [[(patches, grid) of every temporal group] of every video] (protocol.prepare_video: its "groups"); `tokens` already holds the prompt of the video (protocol.video_prompt_text: "<t seconds>"
         + start + one <|video_pad|> per group token + end per temporal group, tokenized by the caller): every run of <|video_pad|> takes the output of the image tower for the next group.
-        self.prompt = the expanded token list."""
+        An entry may be (patches, grid, key) and, for a picture / group whose tokens are in the cache from the last generation, patches may be None (the key identifies it; no pixel data is needed).
+        reuse: the leading tokens that the caches and the linear-attention states hold from the last generation are not prefilled again (self.reused, KV reuse across turns). self.prompt = the expanded token list."""
         s, P = self.spec, self.P
-        positions, delta, rows = None, 0, {}
+        positions, delta, runs, entries = None, 0, [], {}
         if images or videos:
             if self.vision is None:
                 raise ValueError("this package has no image tower (compile it with a vision checkpoint, or `m2w add-vision`)")
-            image_grids = [tuple(g) for _, g in images or []]
+            image_grids = [tuple(e[1]) for e in images or []]
             groups = [group for video in videos or [] for group in video]
             if groups and s.vision.get("video_token_id") is None:
                 raise ValueError("this package's model.json has no video_token_id (compiled before video input: `m2w refresh-vision`)")
             tokens = protocol.expand_image_tokens(s, tokens, image_grids)
-            ordered = protocol.ordered_grids(s, tokens, image_grids, [tuple(g) for _, g in groups])
+            ordered = protocol.ordered_grids(s, tokens, image_grids, [tuple(e[1]) for e in groups])
             positions, delta = protocol.mrope_positions(s, tokens, ordered)
-            embeds = {"image": [self.vision.encode(np.asarray(p, np.float16), g) for p, g in images or []], "video": [self.vision.encode(np.asarray(p, np.float16), g) for p, g in groups]}
-            used, i = {"image": 0, "video": 0}, 0
-            pad_id = {s.vision["image_token_id"]: "image", s.vision.get("video_token_id", -1): "video"}
-            while i < len(tokens):   # a run of pad tokens takes the rows of the next image / temporal group
-                kind = pad_id.get(tokens[i])
-                if kind is None:
-                    i += 1
-                    continue
-                run = embeds[kind][used[kind]]
-                used[kind] += 1
-                for r in range(len(run)):
-                    rows[i + r] = run[r]
-                i += len(run)
+            entries = {"image": list(images or []), "video": groups}
+            key_of = lambda e: e[2] if len(e) > 2 else vision_key(e[0])   # noqa: E731
+            pads = {s.vision["image_token_id"]: "image", s.vision.get("video_token_id", -1): "video"}
+            runs = vision_runs(tokens, pads, {kind: [key_of(e) for e in es] for kind, es in entries.items()})
         self.prompt, n = list(tokens), len(tokens)
-        plan = plan or self.plan(n)
-        if sum(plan) < n or sum(plan[:-1]) >= n:
-            raise ValueError(f"the chunk plan {plan} does not fit a prompt of {n} tokens")
+        lcp = self._reuse_point(tokens, runs, reuse)
+        m = n - lcp   # the tokens to prefill
+        plan = plan or self.plan(m)
+        if sum(plan) < m or sum(plan[:-1]) >= m:
+            raise ValueError(f"the chunk plan {plan} does not fit a prompt of {m} tokens")
         if n >= P or (self.style == "tensorScatter" and sum(plan) > P):
             raise ValueError(f"the prompt ({n} tokens, {sum(plan)} rows of chunks) does not fit into the {P}-row cache")
-        self.reset()
+        rows = {}
+        for start, length, key, kind, index in runs:   # the tower runs for the pictures / groups that have a token past the reused prefix
+            if start + length <= lcp:
+                continue
+            patches, grid = entries[kind][index][:2]
+            if patches is None:
+                raise ValueError(f"the {kind} {index + 1} has no pixel data but its tokens are not in the cache (reused: {lcp} tokens, it starts at {start})")
+            embeds = self.vision.encode(np.asarray(patches, np.float16), grid)
+            for r in range(len(embeds)):
+                rows[start + r] = embeds[r]
+        if lcp:
+            self._roll_back(lcp)   # (the linear states were restored by _reuse_point)
+        else:
+            self.reset()
+        self.reused = lcp
         pad_total = protocol.prompt_padding(self.style, plan, n)
-        logits, start = None, 0
+        snapshots = {lcp: (dict(self.conv), dict(self.rec))} if lcp and self.style != "tensorScatter" else {}   # the state at the start of the suffix: editing the last message resumes from it
+        logits, start = None, lcp
         for index, C in enumerate(plan):
+            if index == len(plan) - 1 and index > 0 and self.style != "tensorScatter":
+                snapshots[start] = (dict(self.conv), dict(self.rec))   # before the last chunk: regenerating the same prompt resumes from it and prefills one chunk
             host = protocol.prefill_host_inputs(s, self.style, P, C, start, n, pad_total, s.num_kv_heads, np.dtype(self.opt.scatter_index_type))
             valid, pad, first = host["valid"], host["pad"], host["first"]   # the pad rows are in front of the chunk (the last chunk; with tensorScatter the first chunk(s) of the prompt)
             hidden = np.zeros((1, C, s.hidden), np.float16)
@@ -330,8 +344,30 @@ class Qwen35Runner:
             valid_mask, conv_perm = protocol.linear_prefill_controls(C, valid)   # a pad row is a no-op of the Gated DeltaNet recurrence and skipped by the conv state, wherever it is in front
             logits = self._chain(self.g["prefill"][C], False, hidden, rope, host["masks"], host["selectors"], {"valid_mask": valid_mask, "conv_perm": conv_perm}, index == len(plan) - 1)
             start += C if self.style == "tensorScatter" else valid
+        self.snapshots = snapshots
         self.base, self.filled, self.position, self.rope_delta, self.pad = n, 0, n, delta, pad_total
+        self.cache.commit(tokens, runs)
         return logits
+
+    def _reuse_point(self, tokens: list, runs: list, reuse: bool) -> int:
+        """How many leading tokens the caches AND the linear-attention states hold. The states advance with every token: a continuation (the whole cache is a prefix of the prompt) needs nothing, otherwise the
+        states at the cut are needed: the largest snapshot position <= the common prefix (restored here), else nothing is reused."""
+        if not reuse or self.style == "tensorScatter":
+            return 0
+        lcp = self.cache.match(tokens, runs)
+        if lcp and lcp != len(self.cache.tokens):
+            usable = [p for p in self.snapshots if p <= lcp]
+            lcp = max(usable, default=0)
+            if lcp:
+                conv, rec = self.snapshots[lcp]
+                self.conv, self.rec = dict(conv), dict(rec)
+        return lcp
+
+    def _roll_back(self, lcp: int) -> None:
+        """Make the KV caches hold exactly the first `lcp` tokens (rows >= lcp are stale: masked, overwritten by the prefill). Staged: the newest rows may be in the staging buffer: flush it first."""
+        if self.style == "staged" and self.filled > 0 and lcp > self.base:
+            self._flush()
+        self.position = lcp
 
     def _flush(self) -> None:
         keep, selector = protocol.flush_selectors(self.P, self.R, self.base)
@@ -351,6 +387,7 @@ class Qwen35Runner:
         rope = protocol.rope_tables(s, [pos + self.rope_delta], 1, 0)   # the rope position of a text token after an image is shifted by rope_delta; the cache rows / masks use the sequence index
         host = protocol.decode_host_inputs(s, self.style, P, R, pos, self.base, self.filled, self.pad, s.num_kv_heads, np.dtype(self.opt.scatter_index_type))
         logits = self._chain(self.g["decode"], True, self._embed(token).reshape(1, 1, -1), rope, host["masks"], host["selectors"], {}, True)
+        self.cache.feed(token)
         self.filled += 1
         self.position += 1
         return logits
