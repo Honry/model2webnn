@@ -1,6 +1,7 @@
-"""Executes the COMPILED Qwen3.5 graphs (HEAD / BLOCK per kind / TAIL / lm_head / flush) with the numpy interpreter and the packed weights, following the runtime protocol (staged KV for the
-full attention layers, a conv state and a recurrent state for the Gated DeltaNet layers, chunked prefill with a left-padded last chunk): the executable specification of how the browser runtime
-drives them. `Qwen35PackageReader.hf_state_dict()` gives the dequantized weights under the HF names, to feed the transformers model as the independent reference.
+"""Executes the COMPILED Qwen3.5 graphs (HEAD / BLOCK per kind / TAIL / lm_head / flush) with the numpy interpreter and the packed weights, following the runtime protocol (any KV protocol of
+opt.kv_style for the full attention layers: staged / onehot / tensorScatter / scatterND, see protocol.prefill_host_inputs; a conv state and a recurrent state for the Gated DeltaNet layers, chunked
+prefill with a left-padded last chunk, or, with tensorScatter, a prompt padded in front: the pad rows are no-ops of the recurrence in every case, `linear_prefill_controls` of the real rows of the
+chunk): the executable specification of how the browser runtime drives them. `Qwen35PackageReader.hf_state_dict()` gives the dequantized weights under the HF names, to feed the transformers model as the independent reference.
 
 BLOCK i = feed-forward half of layer i + attention half of layer i + 1 (the graph of ITS kind); HEAD = attention half of layer 0; TAIL = feed-forward half of the last layer + final norm.
 
@@ -117,6 +118,7 @@ class Qwen35Runner:
         self.group = blocks_per_graph   # decode block groups (the prefill chain always runs one dispatch per block)
         self.opt = opt or D.GraphOptions(kv_style="staged", staging_rows=staging_rows)
         self.R, self.P = self.opt.staging_rows, max_length - 1
+        self.style = self.opt.kv_style
         self.sizes = sorted(set(chunk_sizes))
         self.fixed_tokens = prefill_fixed_tokens
         self.reader = Qwen35PackageReader(spec, weights_dir)
@@ -133,8 +135,9 @@ class Qwen35Runner:
     def _build_graphs(self) -> dict:
         s, opt, P = self.spec, self.opt, self.P
         kinds = sorted(set(s.layer_kind(i) for i in range(1, s.num_layers)))
-        decode = {"head": Q.build_head_graph(s, opt, seq=1, past_len=P), "blocks": {k: Q.build_block_graph(s, opt, k, seq=1, past_len=P) for k in kinds}, "tail": Q.build_tail_graph(s, opt, seq=1),
-                  "flush": Q.build_flush_graph(s, staging_rows=self.R, past_len=P)}
+        decode = {"head": Q.build_head_graph(s, opt, seq=1, past_len=P), "blocks": {k: Q.build_block_graph(s, opt, k, seq=1, past_len=P) for k in kinds}, "tail": Q.build_tail_graph(s, opt, seq=1)}
+        if opt.kv_style == "staged":
+            decode["flush"] = Q.build_flush_graph(s, staging_rows=self.R, past_len=P)
         if self.group > 1:
             decode["groups"], built = [], {}   # the schedule: (first block, blocks, graph)
             for first, blocks in Q.block_group_schedule(s, self.group):
@@ -158,7 +161,9 @@ class Qwen35Runner:
         sizes = sorted(chunk_sizes or [min(int(c) for c in table["prefill"][str(L)])])
         load = lambda path: serialize.load(package / path)   # noqa: E731
         d = table["decode"][str(L)]
-        decode = {"head": load(d["head"]), "tail": load(d["tail"]), "blocks": {k: load(p) for k, p in d["blocks"].items()}, "flush": load(d["flush"])}
+        decode = {"head": load(d["head"]), "tail": load(d["tail"]), "blocks": {k: load(p) for k, p in d["blocks"].items()}}
+        if d.get("flush"):
+            decode["flush"] = load(d["flush"])
         if decode_group > 1:
             if str(decode_group) not in d.get("block_groups", {}):
                 raise ValueError(f"the package has no decode block groups of {decode_group} blocks (it has {', '.join(d.get('block_groups', {})) or 'none'})")
@@ -168,8 +173,8 @@ class Qwen35Runner:
         for C in sizes:
             f = table["prefill"][str(L)][str(C)]
             prefill[C] = {"head": load(f["head"]), "tail": load(f["tail"]), "blocks": {k: load(p) for k, p in f["blocks"].items()}}
-        opt = D.GraphOptions(**{**{k: v for k, v in plan["profile"].items() if k in D.GraphOptions.__dataclass_fields__}, "compute_type": info["compute_type"], "kv_style": "staged",
-                                "staging_rows": info.get("staging_rows", 64)})
+        opt = D.GraphOptions(**{**{k: v for k, v in plan["profile"].items() if k in D.GraphOptions.__dataclass_fields__}, "compute_type": info["compute_type"], "kv_style": info["kv_style"],
+                                "staging_rows": info.get("staging_rows", 64), "scatter_index_type": info.get("scatter_index_type", "int32")})
         runner = cls(spec, package / "weights", max_length=L, chunk_sizes=sizes, opt=opt, prefill_fixed_tokens=prefill_fixed_tokens, blocks_per_graph=decode_group,
                      graphs={"decode": decode, "prefill": prefill, "lm_head": load(table["lm_head"])})
         if "vision" in plan and spec.vision:
@@ -209,17 +214,19 @@ class Qwen35Runner:
                 if s.layer_types[i] == "linear_attention":
                     self.conv[i] = np.zeros((1, Q.CONV_TAPS - 1, ld["conv_width"]), np.float16)
                     self.rec[i] = np.zeros((1, ld["v_heads"], ld["k_dim"], ld["v_dim"]), np.float16)
-        self.base = self.filled = self.position = 0
+        self.base = self.filled = self.position = self.pad = 0
         self.rope_delta = 0
 
     @property
     def cache_full(self) -> bool:
-        return self.position >= self.P
+        """No row left for the next decode step (tensorScatter: the padding rows in front of the prompt are used too)."""
+        return self.position + (self.pad if self.style == "tensorScatter" else 0) >= self.P
 
     # ----------------------------------------------------------------------------------------------- one forward pass
     def _chain(self, graphs: dict, decode: bool, hidden, rope, masks, selectors, controls, last: bool):
         s, N = self.spec, self.spec.num_layers
-        shared_inputs = {"rope_cos", "rope_sin", "attention_mask", "staging_rows_to_keep", "staging_row_selector"}
+        shared_inputs = {"rope_cos", "rope_sin", "attention_mask", "staging_rows_to_keep", "staging_row_selector", "rows_to_keep", "row_selector", "kv_indices", "kv_write_index"}
+        staged_decode = decode and self.style == "staged"
 
         def feeds_for(layer: int) -> dict:
             kind = self.kinds[layer]
@@ -228,14 +235,14 @@ class Qwen35Runner:
                 return {"conv_state": self.conv[layer], "recurrent_state": self.rec[layer], **controls, **weights}
             cos, sin = rope["full_attention"]
             feeds = {"rope_cos": cos, "rope_sin": sin, "attention_mask": masks["full_attention"], "past_key": self.k[layer], "past_value": self.v[layer], **selectors, **weights}
-            if decode:
+            if staged_decode:
                 feeds.update(staging_key=self.sk[layer], staging_value=self.sv[layer])
             return feeds
 
         def store(layer: int, out: dict) -> None:
             if self.kinds[layer] == "linear_attention":
                 self.conv[layer], self.rec[layer] = out["new_conv_state"], out["new_recurrent_state"]
-            elif decode:
+            elif staged_decode:
                 self.sk[layer], self.sv[layer] = out["updated_key"], out["updated_value"]
             else:
                 self.k[layer], self.v[layer] = out["updated_key"], out["updated_value"]
@@ -292,24 +299,22 @@ class Qwen35Runner:
         plan = plan or self.plan(n)
         if sum(plan) < n or sum(plan[:-1]) >= n:
             raise ValueError(f"the chunk plan {plan} does not fit a prompt of {n} tokens")
-        if n >= P:
-            raise ValueError(f"the prompt ({n} tokens) does not fit into the {P}-row cache")
+        if n >= P or (self.style == "tensorScatter" and sum(plan) > P):
+            raise ValueError(f"the prompt ({n} tokens, {sum(plan)} rows of chunks) does not fit into the {P}-row cache")
         self.reset()
+        pad_total = protocol.prompt_padding(self.style, plan, n)
         logits, start = None, 0
         for index, C in enumerate(plan):
-            valid = min(C, n - start)
-            pad = C - valid
+            host = protocol.prefill_host_inputs(s, self.style, P, C, start, n, pad_total, s.num_kv_heads, np.dtype(self.opt.scatter_index_type))
+            valid, pad, first = host["valid"], host["pad"], host["first"]   # the pad rows are in front of the chunk (the last chunk; with tensorScatter the first chunk(s) of the prompt)
             hidden = np.zeros((1, C, s.hidden), np.float16)
             for i in range(valid):
-                hidden[0, pad + i] = rows[start + i] if start + i in rows else self._embed(tokens[start + i])
-            rope = protocol.rope_tables(s, list(range(start, start + valid)), C, pad) if positions is None else protocol.rope_tables_mrope(s, positions[:, start:start + valid], C, pad)
-            masks = protocol.prefill_masks(s, P, C, start, valid)
-            keep, selector = protocol.prefill_selectors(P, C, start, valid)
-            valid_mask, conv_perm = protocol.linear_prefill_controls(C, valid)
-            logits = self._chain(self.g["prefill"][C], False, hidden, rope, masks, {"rows_to_keep": keep, "row_selector": selector},
-                                 {"valid_mask": valid_mask, "conv_perm": conv_perm}, index == len(plan) - 1)
-            start += valid
-        self.base, self.filled, self.position, self.rope_delta = n, 0, n, delta
+                hidden[0, pad + i] = rows[first + i] if first + i in rows else self._embed(tokens[first + i])
+            rope = protocol.rope_tables(s, list(range(first, first + valid)), C, pad) if positions is None else protocol.rope_tables_mrope(s, positions[:, first:first + valid], C, pad)
+            valid_mask, conv_perm = protocol.linear_prefill_controls(C, valid)   # a pad row is a no-op of the Gated DeltaNet recurrence and skipped by the conv state, wherever it is in front
+            logits = self._chain(self.g["prefill"][C], False, hidden, rope, host["masks"], host["selectors"], {"valid_mask": valid_mask, "conv_perm": conv_perm}, index == len(plan) - 1)
+            start += C if self.style == "tensorScatter" else valid
+        self.base, self.filled, self.position, self.rope_delta, self.pad = n, 0, n, delta, pad_total
         return logits
 
     def _flush(self) -> None:
@@ -324,13 +329,12 @@ class Qwen35Runner:
         s, P, R = self.spec, self.P, self.R
         if self.cache_full:
             raise ValueError("the KV cache is full")
-        if self.filled == R:
+        if self.style == "staged" and self.filled == R:
             self._flush()
         pos = self.position
         rope = protocol.rope_tables(s, [pos + self.rope_delta], 1, 0)   # the rope position of a text token after an image is shifted by rope_delta; the cache rows / masks use the sequence index
-        masks = protocol.decode_masks(s, P, R, pos, self.base, self.filled)
-        keep, selector = protocol.decode_selectors(R, self.filled)
-        logits = self._chain(self.g["decode"], True, self._embed(token).reshape(1, 1, -1), rope, masks, {"staging_rows_to_keep": keep, "staging_row_selector": selector}, {}, True)
+        host = protocol.decode_host_inputs(s, self.style, P, R, pos, self.base, self.filled, self.pad, s.num_kv_heads, np.dtype(self.opt.scatter_index_type))
+        logits = self._chain(self.g["decode"], True, self._embed(token).reshape(1, 1, -1), rope, host["masks"], host["selectors"], {}, True)
         self.filled += 1
         self.position += 1
         return logits

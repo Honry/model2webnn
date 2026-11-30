@@ -108,8 +108,8 @@ def test_compile_a_gemma4_model_into_a_package_and_verify_it(tmp_path, capsys):
     assert set(table["decode"]["64"]["blocks"]) == {"sliding_attention_own", "full_attention_own", "sliding_attention_shared", "full_attention_shared"}
     assert set(table["decode"]["64"]["flush"]) == {"sliding_attention", "full_attention"} and set(table["prefill"]["64"]) == {"8", "16"}
     assert plan["chain"]["kinds"][4:] == ["full_attention_shared", "sliding_attention_shared"]
-    with pytest.raises(ValueError, match="staged"):
-        C.compile_model(str(tmp_path / "hf"), tmp_path / "pkg2", kv_styles=("onehot",), workers=2, progress=lambda m: None)
+    with pytest.raises(ValueError, match="staged KV protocol only"):   # the window cache is staged only (the other styles: tests/test_kv_styles.py)
+        C.compile_model(str(tmp_path / "hf"), tmp_path / "pkg2", kv_styles=("onehot",), sliding_cache="window", workers=2, progress=lambda m: None)
     ids = [int(t) for t in np.random.default_rng(0).integers(3, 300, 19)]
     assert verify_package(out, str(tmp_path / "hf"), prompt="", steps=4, token_ids=ids, variants=["staged-r4-float32"], chunks=[8, 16], skip_float_reference=True) == 0
     assert "RESULT: pipeline OK" in capsys.readouterr().out

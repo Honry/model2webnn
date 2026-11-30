@@ -131,12 +131,14 @@ def main(argv=None) -> int:
         """The graph variants of a package: kv style x staging rows (staged only) x compute type; the first of each list is the default. Weights are shared by all variants."""
         sp.add_argument("--max-length", type=int, nargs="+", default=[1024] if defaults else None, help="KV cache capacities to build graphs for (static shapes)")
         sp.add_argument("--chunk", type=int, nargs="+", default=[64] if defaults else None, help="prefill chunk sizes (several: the runtime plans the chunk sequence of a prompt)")
-        sp.add_argument("--kv-style", nargs="+", choices=["staged", "onehot", "tensorScatter", "scatterND"], default=["staged"], help="KV cache protocols (see plan.json kv_protocols)")
-        sp.add_argument("--staging-rows", type=int, nargs="+", default=[64], help="rows of the staging buffer (staged only)")
-        sp.add_argument("--compute-type", nargs="+", choices=["float32", "float16"], default=["float32"], help="type of the computation inside the graphs (the boundaries stay f16)")
+        keep = "" if defaults else " (default: the variants the package has)"
+        sp.add_argument("--kv-style", nargs="+", choices=["staged", "onehot", "tensorScatter", "scatterND"], default=["staged"] if defaults else None,
+                        help="KV cache protocols, the same for every model family (see plan.json kv_protocols and docs/models/kv-styles.md)" + keep)
+        sp.add_argument("--staging-rows", type=int, nargs="+", default=[64] if defaults else None, help="rows of the staging buffer (staged only)" + keep)
+        sp.add_argument("--compute-type", nargs="+", choices=["float32", "float16"], default=["float32"] if defaults else None, help="type of the computation inside the graphs (the boundaries stay f16)" + keep)
         sp.add_argument("--blocks-per-graph", type=int, nargs="+", default=None, help="also build decode graphs with K blocks each (fewer dispatches, longer compile; Gemma 4 too: groups are cut per sequence of "
                         "attention kinds); default: the single blocks and the recommended K of the model family (rebuild-graphs: the groups the package has)")
-        sp.add_argument("--prefill-blocks-per-graph", type=int, nargs="+", default=[1], help="the same for the prefill graphs (not for Gemma 4)")
+        sp.add_argument("--prefill-blocks-per-graph", type=int, nargs="+", default=[1] if defaults else None, help="the same for the prefill graphs (Qwen3-like models only: Gemma 4 and Qwen3.5 have decode groups only)" + keep)
         sliding_cache_arg(sp, "full" if defaults else None)
 
     def vision_args(sp):

@@ -49,8 +49,9 @@ def variant_id(kv_style: str, staging_rows: int, compute_type: str) -> str:
     return f"staged-r{staging_rows}-{compute_type}" if kv_style == "staged" else f"{kv_style}-{compute_type}"
 
 
-def expand_variants(kv_styles, staging_rows, compute_types) -> list:
-    """The graph variants of a package: kv style x staging rows (staged only) x compute type. Weights are shared by all of them."""
+def expand_variants(kv_styles, staging_rows, compute_types, natural_values: bool = False) -> list:
+    """The graph variants of a package: kv style x staging rows (staged only) x compute type. Weights are shared by all of them.
+    `natural_values`: the hybrid families (Gemma 4, Qwen3.5) have the natural value cache layout in every style (the transposed layout of the one-hot variants of the Qwen3-like family is not built for them)."""
     variants = []
     for kv in _sequence(kv_styles):
         if kv not in ("staged", "onehot", "tensorScatter", "scatterND"):
@@ -63,7 +64,7 @@ def expand_variants(kv_styles, staging_rows, compute_types) -> list:
                 if kv == "tensorScatter":
                     v["scatter_index_type"] = "int32"
                 if kv == "onehot":
-                    v["value_layout"] = "transposed"   # the layout of the hand-written one-hot graphs; faster than natural on the NPU (staged / tensorScatter need natural)
+                    v["value_layout"] = "natural" if natural_values else "transposed"   # the layout of the hand-written one-hot graphs; faster than natural on the NPU (staged / tensorScatter need natural)
                 variants.append(v)
     return variants
 
@@ -209,9 +210,13 @@ def write_graphs_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
     decode only: for every K > 1 of blocks_per_graph the block groups (decode.block_groups[K] = the schedule of the N - 1 blocks, one graph per distinct sequence of kinds)."""
     block_kinds = sorted({spec.layer_kind(i) for i in range(1, spec.num_layers)})
     cache_types = sorted({spec.layer_types[i] for i in range(spec.num_layers) if not spec.kv_producer or spec.kv_producer[i] < 0})
+    if any(v["kv_style"] == "scatterND" for v in variants) and len({spec.decoder_dims(t).num_kv_heads for t in cache_types}) > 1:
+        raise ValueError("scatterND: the layer types have different numbers of K / V heads, kv_indices is one input shared by all layers")
     tables: dict = {}
     for variant in variants:
-        vopt = D.with_options(opt, kv_style="staged", compute_type=variant["compute_type"], staging_rows=variant["staging_rows"])
+        vopt = D.with_options(opt, kv_style=variant["kv_style"], compute_type=variant["compute_type"], staging_rows=variant.get("staging_rows", opt.staging_rows),
+                              scatter_index_type=variant.get("scatter_index_type", opt.scatter_index_type))
+        staged = vopt.kv_style == "staged"
         gdir = out / "graphs" / variant["id"]
         gdir.mkdir(parents=True, exist_ok=True)
 
@@ -226,8 +231,9 @@ def write_graphs_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
             table["decode"][str(L)] = {
                 "head": emit(G.build_head_graph(spec, vopt, seq=1, past_len=past, name=f"decode_head_L{L}")),
                 "blocks": {k: emit(G.build_block_graph(spec, vopt, k, seq=1, past_len=past, name=f"decode_block_{k}_L{L}")) for k in block_kinds},
-                "tail": emit(G.build_tail_graph(spec, vopt, seq=1, name="decode_tail")),
-                "flush": {t: emit(G.build_flush_graph(spec, t, staging_rows=vopt.staging_rows, past_len=past, name=f"kv_flush_{t}_L{L}", opt=vopt)) for t in cache_types}}
+                "tail": emit(G.build_tail_graph(spec, vopt, seq=1, name="decode_tail"))}
+            if staged:   # the other protocols write the new rows inside the attention graphs: no flush
+                table["decode"][str(L)]["flush"] = {t: emit(G.build_flush_graph(spec, t, staging_rows=vopt.staging_rows, past_len=past, name=f"kv_flush_{t}_L{L}", opt=vopt)) for t in cache_types}
             groups = {str(k): _gemma4_block_groups(spec, vopt, k, past, L, emit) for k in blocks_per_graph if k > 1}
             if groups:
                 table["decode"][str(L)]["block_groups"] = groups
@@ -259,6 +265,29 @@ def _gemma4_block_groups(spec: arch.ModelSpec, vopt: D.GraphOptions, count: int,
     return schedule
 
 
+def default_variant_id(spec: arch.ModelSpec, variants: list) -> str:
+    """The default variant of a package: the first one of the KV style the family recommends (families/*.json recommended.kv_style), else the first variant."""
+    style = arch.recommended_session(spec).get("kv_style")
+    return next((v["id"] for v in variants if v["kv_style"] == style), variants[0]["id"])
+
+
+def kv_protocols_doc(note: str, opt: D.GraphOptions, shared: bool = False) -> dict:
+    """plan.kv_protocols of a hybrid family: the same four protocols as the Qwen3-like family, what each does to its full attention layers. `shared`: layers that share K / V (Gemma 4)."""
+    reads = (" A layer that shares K / V reads the cache of its producer: staged decode = its main cache + its staging buffer after this step's update, every other case = the UPDATED cache of the "
+             "producer (an output of the producer's graph; its mask columns are cache rows)." if shared else "")
+    return {
+        "description": "how the KV cache is written and attended, by the kv_style of a variant (cache rows P = max_length - 1; row j holds position j; protocol.py / protocol.ts); " + note + reads,
+        "staged": "prefill: chunks, the last chunk is left-padded, one-hot row selectors write the real rows; decode: the new row goes into a staging buffer (staging_rows rows), attention reads "
+                  "concat(main cache, staging), the flush graph (per layer type with own K / V) moves the staging rows into the main cache every staging_rows steps",
+        **_window_note(opt),
+        "onehot": "prefill as staged; decode: the graph writes the new row into the main cache with one-hot selectors (rows_to_keep / row_selector), attention reads concat(cache, new row)",
+        "scatterND": "prefill and decode: scatterND(cache, kv_indices, new rows) with the (0, head, cache row) of every new row, attention reads the updated cache; the pad rows of the "
+                     "left-padded last chunk are parked behind the real rows",
+        "tensorScatter": "prefill and decode: tensorScatter(cache, new rows, kv_write_index, axis 2), attention reads the updated cache; every chunk is full, the prompt padding is in FRONT "
+                         "of the prompt (cache rows 0..pad-1)",
+    }
+
+
 def _window_note(opt: D.GraphOptions) -> dict:
     """kv_protocols entry of a package with sliding window caches (profile.sliding_cache = window)."""
     if opt.sliding_cache != "window":
@@ -284,7 +313,7 @@ def build_plan_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graph
             "ple_table": ["ple_weight", "ple_scale"],
         },
         "profile": profile_of(opt, skip=("value_layout",)),
-        "variants": variants, "default_variant": variants[0]["id"],
+        "variants": variants, "default_variant": default_variant_id(spec, variants),
         "max_lengths": list(max_lengths), "prefill_chunks": list(chunks), "blocks_per_graph": list(blocks_per_graph), "prefill_blocks_per_graph": [1],
         "graphs": graphs,
         "chain": {
@@ -298,12 +327,7 @@ def build_plan_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graph
                            "the cache it reads (prefill: P, decode: P + staging rows)",
             "inputs": ["rope_cos", "rope_sin", "attention_mask"],
         },
-        "kv_protocols": {
-            "description": "only the staged protocol: prefill = chunks (the last one left-padded) updating the main caches of the layers with K / V of their own; decode = the new row goes into a staging buffer, "
-                           "attention reads concat(main cache, staging), the flush graph (one per layer type) moves the staging rows into the main cache every staging_rows steps. Layers that share K / V read "
-                           "the cache of their producer: decode = its main cache + its staging buffer after this step's update; prefill = its cache after the update of the chunk.",
-            **_window_note(opt),
-        },
+        "kv_protocols": kv_protocols_doc("only the layers with K / V of their own write a cache.", opt, shared=True),
         "host": {"embed_scale": spec.embed_scale, "ple": "per prompt token a row of the ple_table (int8 * row scale, float16) is bound to HEAD's ple_token input; the graph scales it by sqrt(ple_dim)",
                  "logit_softcap": spec.logit_softcap},
         "prefill_planning": "several chunk sizes: protocol plan_prefill() picks the chunk sequence of a prompt with the lowest sum of (fixed tokens + size); fixed tokens default 200",
@@ -334,7 +358,8 @@ def write_graphs_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
     block_kinds = sorted({spec.layer_kind(i) for i in range(1, spec.num_layers)})
     tables: dict = {}
     for variant in variants:
-        vopt = D.with_options(opt, kv_style="staged", compute_type=variant["compute_type"], staging_rows=variant["staging_rows"])
+        vopt = D.with_options(opt, kv_style=variant["kv_style"], compute_type=variant["compute_type"], staging_rows=variant.get("staging_rows", opt.staging_rows),
+                              scatter_index_type=variant.get("scatter_index_type", opt.scatter_index_type))
         gdir = out / "graphs" / variant["id"]
         gdir.mkdir(parents=True, exist_ok=True)
 
@@ -349,8 +374,9 @@ def write_graphs_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
             table["decode"][str(L)] = {
                 "head": emit(Q.build_head_graph(spec, vopt, seq=1, past_len=past, name=f"decode_head_L{L}")),
                 "blocks": {k: emit(Q.build_block_graph(spec, vopt, k, seq=1, past_len=past, name=f"decode_block_{k}_L{L}")) for k in block_kinds},
-                "tail": emit(Q.build_tail_graph(spec, vopt, seq=1, name="decode_tail")),
-                "flush": emit(Q.build_flush_graph(spec, staging_rows=vopt.staging_rows, past_len=past, name=f"kv_flush_L{L}"))}
+                "tail": emit(Q.build_tail_graph(spec, vopt, seq=1, name="decode_tail"))}
+            if vopt.kv_style == "staged":   # the other protocols write the new rows inside the attention graphs: no flush
+                table["decode"][str(L)]["flush"] = emit(Q.build_flush_graph(spec, staging_rows=vopt.staging_rows, past_len=past, name=f"kv_flush_L{L}"))
             groups = {str(k): _qwen35_block_groups(spec, vopt, k, past, L, emit) for k in blocks_per_graph if k > 1}
             if groups:
                 table["decode"][str(L)]["block_groups"] = groups
@@ -393,7 +419,7 @@ def build_plan_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graph
             "embedding": [n for n, _, _ in Q.lm_head_weight_specs(spec)],
         },
         "profile": profile_of(opt, skip=("value_layout",)),
-        "variants": variants, "default_variant": variants[0]["id"],
+        "variants": variants, "default_variant": default_variant_id(spec, variants),
         "max_lengths": list(max_lengths), "prefill_chunks": list(chunks), "blocks_per_graph": list(blocks_per_graph), "prefill_blocks_per_graph": [1],
         "graphs": graphs,
         "chain": {
@@ -414,10 +440,8 @@ def build_plan_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graph
             "conv_channels": dims.get("conv_width"), "v_heads": dims.get("v_heads"), "k_dim": dims.get("k_dim"), "v_dim": dims.get("v_dim"),
             "layers": [i for i in range(spec.num_layers) if spec.layer_types[i] == "linear_attention"],
         },
-        "kv_protocols": {
-            "description": "only the staged protocol, for the full attention layers (a Gated DeltaNet layer has no KV cache): prefill = chunks (the last one left-padded) updating the main caches; decode = the new row "
-                           "goes into a staging buffer, attention reads concat(main cache, staging), the flush graph moves the staging rows into the main cache every staging_rows steps.",
-        },
+        "kv_protocols": kv_protocols_doc("for the full attention layers only (a Gated DeltaNet layer has no KV cache: its state protocol is the same in every style; the pad rows of a chunk "
+                                         "(in front of the last chunk, or of the whole prompt with tensorScatter) are no-ops of the recurrence and skipped by the conv state).", opt),
         "prefill_planning": "several chunk sizes: protocol plan_prefill() picks the chunk sequence of a prompt with the lowest sum of (fixed tokens + size); fixed tokens default 200",
         "logits": {"padded_vocab": spec.vocab_padded, "vocab": spec.vocab, "note": "argmax / sampling over the first `vocab` entries only"},
     }
@@ -480,6 +504,9 @@ def recommended_for(spec: arch.ModelSpec, plan: dict) -> dict:
     chunks = [int(c) for c in rec.get("prefill_chunks", []) if int(c) in set(plan.get("prefill_chunks", []))]   # the prefill chunk sizes of the family's choice that the package has (none of them: the runtime picks the smallest)
     if chunks:
         out["prefill_chunks"] = chunks
+    styles = {v["kv_style"] for v in plan.get("variants", [])}   # the KV protocol the family runs best with (when the package has a variant of it): the runtime's default variant
+    if rec.get("kv_style") in styles:
+        out["kv_style"] = rec["kv_style"]
     if rec.get("sampling"):   # the sampling parameters of the model card (greedy decoding of these models falls into repetition loops): the runtime uses them when the caller does not choose
         out["sampling"] = dict(rec["sampling"])
     return out
@@ -497,15 +524,11 @@ def _graphs_and_plan(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, varia
 def _graphs_and_plan_core(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph):
     opt = resolve_sliding_cache(spec, opt, variants, chunks, prefill_blocks_per_graph)   # the ring size of a window package
     if spec.builder == "qwen35":
-        if any(v["kv_style"] != "staged" for v in variants):
-            raise ValueError("Qwen3.5 packages support the staged KV protocol only")
         if any(k > 1 for k in prefill_blocks_per_graph):
             raise ValueError("block groups of Qwen3.5 packages are for decode only: prefill blocks per graph must be 1")
         graphs = write_graphs_qwen35(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph)
         return graphs, build_plan_qwen35(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph)
     if spec.builder == "gemma4":
-        if any(v["kv_style"] != "staged" for v in variants):
-            raise ValueError("Gemma 4 packages support the staged KV protocol only")
         if any(k > 1 for k in prefill_blocks_per_graph):
             raise ValueError("block groups of Gemma 4 packages are for decode only: prefill blocks per graph must be 1 (prefill grouping gave no TTFT gain)")
         graphs = write_graphs_gemma4(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph)
@@ -529,7 +552,7 @@ def build_plan(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graphs: dict
             "embedding": [n for n, _, _ in D.lm_head_weight_specs(dims, opt)],
         },
         "profile": profile_of(opt),
-        "variants": variants, "default_variant": variants[0]["id"],
+        "variants": variants, "default_variant": default_variant_id(spec, variants),
         "block_group_controls": "per_block" if len(set(spec.layer_types)) > 1 else "shared",
         "max_lengths": list(max_lengths), "prefill_chunks": list(chunks), "blocks_per_graph": list(blocks_per_graph), "prefill_blocks_per_graph": list(prefill_blocks_per_graph),
         "graphs": graphs,
@@ -663,7 +686,7 @@ def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=(64,), kv_
         raise ValueError("block groups of Gemma 4 packages are for decode only: prefill blocks per graph must be 1")
     hybrid = spec.builder in ("gemma4", "qwen35")
     opt = D.GraphOptions(merge_projections=merge_projections or hybrid, lm_head_format="int8-sym" if hybrid else lm_head_format, sliding_cache=sliding_cache)
-    variants = expand_variants(kv_styles, staging_rows, compute_types)
+    variants = expand_variants(kv_styles, staging_rows, compute_types, natural_values=hybrid)
     progress(f"{spec.architecture}: {spec.num_layers} layers, hidden {spec.hidden}, {spec.num_heads}/{spec.num_kv_heads} heads, vocab {spec.vocab} (padded {spec.vocab_padded}), "
              f"layer types {sorted(set(spec.layer_types))}")
 
@@ -694,10 +717,10 @@ def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=(64,), kv_
     return out
 
 
-def rebuild_graphs(package_dir, *, max_lengths=None, chunks=None, kv_styles=("staged",), staging_rows=(64,), compute_types=("float32",), blocks_per_graph=None,
-                   prefill_blocks_per_graph=(1,), sliding_cache: Optional[str] = None, progress: Callable[[str], None] = print) -> Path:
+def rebuild_graphs(package_dir, *, max_lengths=None, chunks=None, kv_styles=None, staging_rows=None, compute_types=None, blocks_per_graph=None,
+                   prefill_blocks_per_graph=None, sliding_cache: Optional[str] = None, progress: Callable[[str], None] = print) -> Path:
     """Rewrite graphs/, plan.json and the file index of an existing package with other graph variants; the weights, tokenizer and model.json stay (no quantization).
-    max_lengths / chunks default to those of the package; sliding_cache (full | window) to the one of the package."""
+    Whatever is not given stays as the package has it: max_lengths, chunks, the KV styles / staging rows / compute types of its variants, the block groups, the sliding cache (full | window)."""
     out = Path(package_dir)
     old = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     index_old = json.loads((out / "m2w.json").read_text(encoding="utf-8"))
@@ -705,11 +728,16 @@ def rebuild_graphs(package_dir, *, max_lengths=None, chunks=None, kv_styles=("st
     manifest = json.loads((out / "weights" / "manifest.json").read_text(encoding="utf-8"))
     max_lengths, chunks = tuple(max_lengths or old["max_lengths"]), tuple(chunks or old["prefill_chunks"])
     blocks_per_graph = tuple(blocks_per_graph) if blocks_per_graph is not None else tuple(old.get("blocks_per_graph", [1]))   # not given: keep the groups the package has
+    prefill_blocks_per_graph = tuple(prefill_blocks_per_graph) if prefill_blocks_per_graph is not None else tuple(old.get("prefill_blocks_per_graph", [1]))
+    unique = lambda values: tuple(dict.fromkeys(values))   # noqa: E731  (in order)
+    kv_styles = tuple(kv_styles) if kv_styles is not None else unique(v["kv_style"] for v in old["variants"])   # not given: the variants the package has
+    staging_rows = tuple(staging_rows) if staging_rows is not None else unique(v["staging_rows"] for v in old["variants"] if "staging_rows" in v) or (64,)
+    compute_types = tuple(compute_types) if compute_types is not None else unique(v["compute_type"] for v in old["variants"])
     _check_lengths(spec, max_lengths, progress)
     opt = D.GraphOptions(**{k: v for k, v in old["profile"].items() if k in D.GraphOptions.__dataclass_fields__})
     if sliding_cache:
         opt = D.with_options(opt, sliding_cache=sliding_cache)
-    variants = expand_variants(kv_styles, staging_rows, compute_types)
+    variants = expand_variants(kv_styles, staging_rows, compute_types, natural_values=spec.builder in ("gemma4", "qwen35"))
     shutil.rmtree(out / "graphs", ignore_errors=True)
     old_vision = old.get("vision")   # the image tower graphs of the package are rewritten too (same weights format and grids; the compute type is kept)
     vision_opt = {"weights": old_vision["weights"], "grids": [tuple(p["grid"]) for p in old_vision["presets"]], "compute_type": old_vision["compute_type"]} if old_vision and spec.vision else None

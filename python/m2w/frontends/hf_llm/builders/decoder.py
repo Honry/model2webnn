@@ -251,6 +251,34 @@ def update_kv_cache(c: Ctx, past_key, past_value, key, value, past_len: int, seq
             b.add(b.mul(past_value, rows_to_keep), b.matmul(row_selector, present_value)))
 
 
+def kv_total(opt: GraphOptions, past_len: int, seq: int) -> int:
+    """Columns of the attention mask of a layer with K / V of its own (the length of what its attention reads): tensorScatter / scatterND read the UPDATED cache (past_len); staged decode reads
+    concat(main cache, staging buffer); staged prefill and onehot read concat(cache, the new rows)."""
+    if opt.kv_style in ("tensorScatter", "scatterND"):
+        return past_len
+    if opt.kv_style == "staged" and seq == 1:
+        return past_len + opt.staging_rows
+    return past_len + seq
+
+
+def kv_attend(c: Ctx, past_key: Value, past_value: Value, key: Value, value: Value, past_len: int, seq: int, prefix: str = ""):
+    """The KV protocol (opt.kv_style) of one layer with K / V of its own, for the hybrid families (Gemma 4, Qwen3.5; decoder.attention_half has the same logic inline, plus the transposed value layout):
+    writes the new rows and returns (pieces, kv_out): pieces = [(keys, values, rows)] in the compute type, in the order of the attention columns (one piece: the updated cache; two: cache + new
+    rows / staging buffer), kv_out = what the graph outputs ({updated_key, updated_value}: the updated cache, or the updated staging buffer of a staged decode step). The value cache has the natural layout."""
+    d, opt, to_c = c.dims, c.opt, c.to_compute
+    if opt.kv_style in ("tensorScatter", "scatterND"):
+        updated_key, updated_value = update_kv_cache(c, past_key, past_value, key, value, past_len, seq, style=opt.kv_style)
+        return [(to_c(updated_key), to_c(updated_value), past_len)], {"updated_key": updated_key, "updated_value": updated_value}
+    if opt.kv_style == "staged" and seq == 1:
+        rows = opt.staging_rows
+        staging_key = c.declare(prefix + "staging_key", "float16", [1, d.num_kv_heads, rows, d.head_dim], "kv")
+        staging_value = c.declare(prefix + "staging_value", "float16", [1, d.num_kv_heads, rows, d.head_dim], "kv")
+        updated_key, updated_value = update_kv_cache(c, staging_key, staging_value, key, value, rows, seq, selector_prefix="staging_")
+        return [(to_c(past_key), to_c(past_value), past_len), (to_c(updated_key), to_c(updated_value), rows)], {"updated_key": updated_key, "updated_value": updated_value}
+    updated_key, updated_value = update_kv_cache(c, past_key, past_value, key, value, past_len, seq)   # staged prefill / onehot: past * rows_to_keep + row_selector @ new
+    return [(to_c(past_key), to_c(past_value), past_len), (to_c(key), to_c(value), seq)], {"updated_key": updated_key, "updated_value": updated_value}
+
+
 def attention_half(c: Ctx, residual: Value, w: dict, seq: int, past_len: int, mask_dtype: str, prefix: str = ""):
     """One layer's attention. Returns (attention_output f16 [1,S,attention_width], kv_outputs {name: Value})."""
     b, d, opt = c.b, c.dims, c.opt

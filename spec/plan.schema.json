@@ -43,7 +43,7 @@
     "blocks_per_graph": { "type": "array", "items": { "type": "integer" }, "description": "decode block groups the package contains" },
     "prefill_blocks_per_graph": { "type": "array", "items": { "type": "integer" } },
     "recommended": { "type": "object", "description": "the session options the model family runs best with (decode blocks per graph ...): the runtime and the pages use them when the caller does not choose",
-                     "properties": { "blocks_per_graph": { "type": "integer" }, "prefill_blocks_per_graph": { "type": "integer" }, "prefill_chunks": { "type": "array", "items": { "type": "integer" }, "description": "prefill chunk sizes to load together (the runtime plans every prompt with them)" },
+                     "properties": { "kv_style": { "enum": ["staged", "onehot", "tensorScatter", "scatterND"], "description": "the KV protocol the family runs best with: the default variant of the package and of the runtimes (when the package has a variant of it)" }, "blocks_per_graph": { "type": "integer" }, "prefill_blocks_per_graph": { "type": "integer" }, "prefill_chunks": { "type": "array", "items": { "type": "integer" }, "description": "prefill chunk sizes to load together (the runtime plans every prompt with them)" },
                                       "sampling": { "type": "object", "description": "sampling parameters of the model card used when the caller passes no temperature",
                                                     "properties": { "temperature": { "type": "number" }, "top_p": { "type": "number" }, "top_k": { "type": "integer" }, "presence_penalty": { "type": "number" } } } } },
     "weights": {

@@ -412,3 +412,57 @@ def rope_tables_mrope(spec: ModelSpec, positions: np.ndarray, rows: int, pad: in
         index = np.maximum(0, np.arange(rows) - pad)
         out[ltype] = (cos[index][None, None].astype(np.float16), sin[index][None, None].astype(np.float16))
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the KV protocols of the hybrid families (Gemma 4, Qwen3.5): what a runner writes into the inputs of a prefill chunk / a decode step in each style (docs/models/kv-styles.md)
+# ---------------------------------------------------------------------------------------------------------------------
+KV_STYLES = ("staged", "onehot", "tensorScatter", "scatterND")
+
+
+def prompt_padding(style: str, plan: list, n: int) -> int:
+    """Pad rows IN FRONT of the whole prompt: only tensorScatter (every chunk is full: the padding of the last chunk moves to the front of the prompt, cache rows 0..pad-1); 0 otherwise."""
+    return sum(plan) - n if style == "tensorScatter" else 0
+
+
+def chunk_rows(style: str, C: int, start: int, n: int, pad_total: int) -> tuple:
+    """(real rows, pad rows in front of the chunk, index of its first real token) of a prefill chunk of C rows. `start`: the number of tokens already processed (staged / onehot / scatterND: the last
+    chunk is left-padded) or the first cache row of the chunk (tensorScatter: the prompt is padded in front: token i sits in cache row pad_total + i, a chunk may hold no real row at all)."""
+    if style == "tensorScatter":
+        pad = min(C, max(0, pad_total - start))
+        return C - pad, pad, max(0, start - pad_total)
+    valid = min(C, n - start)
+    return valid, C - valid, start
+
+
+def prefill_host_inputs(spec: ModelSpec, style: str, P: int, C: int, start: int, n: int, pad_total: int, kv_heads: int, scatter_index_dtype=np.int32) -> dict:
+    """The host inputs of a prefill chunk in a style (no window ring): {"masks": layer type -> mask of a layer with K / V of its own, "shared_masks": the same for a layer that reads the cache of
+    another layer after the update of the chunk, "selectors": {input name: array}, "valid", "pad", "first"}. Row r < pad of the chunk is a pad row."""
+    valid, pad, first = chunk_rows(style, C, start, n, pad_total)
+    if style == "tensorScatter":
+        masks = scatter_prefill_masks(spec, P, C, start, pad_total)
+        return {"masks": masks, "shared_masks": masks, "selectors": {"kv_write_index": np.array([start], scatter_index_dtype)}, "valid": valid, "pad": pad, "first": first}
+    if style == "scatterND":
+        masks = scatternd_prefill_masks(spec, P, C, start, valid)
+        return {"masks": masks, "shared_masks": masks, "selectors": {"kv_indices": scatternd_prefill_indices(kv_heads, P, C, start, valid)}, "valid": valid, "pad": pad, "first": first}
+    keep, selector = prefill_selectors(P, C, start, valid)
+    return {"masks": prefill_masks(spec, P, C, start, valid), "shared_masks": incache_prefill_masks(spec, P, C, start, valid), "selectors": {"rows_to_keep": keep, "row_selector": selector},
+            "valid": valid, "pad": pad, "first": first}
+
+
+def decode_host_inputs(spec: ModelSpec, style: str, P: int, R: int, pos: int, base: int, filled: int, pad: int, kv_heads: int, scatter_index_dtype=np.int32, ring: int = 0) -> dict:
+    """The host inputs of the decode step at position `pos` in a style: {"masks": own layers, "shared_masks": layers that read the cache of another layer, "selectors"}. staged: `base` / `filled`
+    describe the staging buffer; tensorScatter: the token goes to cache row pad + pos. onehot: a layer with K / V of its own attends concat(cache, new row), a layer that shares K / V reads the
+    UPDATED cache of its producer (the new row is in cache row pos): its mask has the columns of the cache."""
+    if style == "staged":
+        masks = decode_masks(spec, P, R, pos, base, filled, ring)
+        keep, selector = decode_selectors(R, filled)
+        return {"masks": masks, "shared_masks": masks, "selectors": {"staging_rows_to_keep": keep, "staging_row_selector": selector}}
+    if style == "onehot":
+        keep, selector = decode_selectors_onehot(P, pos)
+        return {"masks": decode_masks_onehot(spec, P, pos), "shared_masks": scatternd_decode_masks(spec, P, pos), "selectors": {"rows_to_keep": keep, "row_selector": selector}}
+    if style == "scatterND":
+        masks = scatternd_decode_masks(spec, P, pos)
+        return {"masks": masks, "shared_masks": masks, "selectors": {"kv_indices": scatternd_decode_indices(kv_heads, pos)}}
+    masks = scatter_decode_masks(spec, P, pos, pad)
+    return {"masks": masks, "shared_masks": masks, "selectors": {"kv_write_index": np.array([pad + pos], scatter_index_dtype)}}

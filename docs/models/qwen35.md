@@ -182,7 +182,7 @@ So the pointwise parts, the projections and the norms follow the OV graph; the r
 ## How the package differs from the other families
 
 * `m2w compile` family `qwen3.5` (`families/qwen35.json`), builder `qwen35`: `builders/qwen35.py`, `pack_qwen35.py`, plan `architecture_kind: "qwen35"`, runtime `Qwen35LLM` (`src/runtime/llm-qwen35.ts`),
-  numpy `reference/qwen35_runner.py`. Staged KV only (for the 8 full attention layers), no block groups yet.
+  numpy `reference/qwen35_runner.py`. Every KV style of [kv-styles.md](kv-styles.md) for the 8 full attention layers (staged is the recommended one), decode block groups.
 * Two BLOCK graphs (kinds `linear_attention` and `full_attention`): BLOCK i = feed-forward half of layer i + attention half of layer i + 1 of its kind. The attention half **includes the output
   projection** (the interface between the halves is `attention_output` [1,S,hidden]).
 * Packing (`pack_qwen35.py`): every RMSNorm weight is stored as `1 + w`; `q_proj` is split into query rows and gate rows and joined with k and v into one int4 projection

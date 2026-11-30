@@ -6,7 +6,8 @@ No loop operator is needed for the Gated DeltaNet layers (OpenVINO's IR uses a `
 What differs from decoder.py:
   * the attention half ends with the output projection, the interface between the halves is `attention_output` [1,S,hidden] (like Gemma 4): x1 = residual + attention_output, then
     post_attention_layernorm -> gate / up -> silu -> down -> + x1;
-  * two kinds of attention half = two BLOCK graphs: `full_attention` (own K / V cache, staged KV protocol, q_proj also yields an output gate, partial rotary on a permuted head layout)
+  * two kinds of attention half = two BLOCK graphs: `full_attention` (own K / V cache, any KV protocol of opt.kv_style: staged / onehot / tensorScatter / scatterND, q_proj also yields an output gate,
+    partial rotary on a permuted head layout)
     and `linear_attention` (Gated DeltaNet: causal conv over 8192 channels with a 3-row state, a [32,128,128] recurrent state; see gated_delta.py);
   * every RMSNorm weight is packed as (1 + w) (Qwen3.5 uses `x * (1 + w)`), except the gated norm inside the linear attention (plain w);
   * a linear attention layer keeps its state in two tensors that the graph reads and writes (`conv_state` -> `new_conv_state`, `recurrent_state` -> `new_recurrent_state`): no staging, no flush.
@@ -20,7 +21,7 @@ import math
 
 from ....ir import GraphBuilder, Value
 from . import gated_delta
-from .decoder import Ctx, DecoderDims, GraphOptions, apply_rotary, build_kv_update_graph, grouped_attention, quantized_linear, repeat_kv, rms_norm, update_kv_cache
+from .decoder import Ctx, DecoderDims, GraphOptions, apply_rotary, build_kv_update_graph, grouped_attention, kv_attend, kv_total, quantized_linear, repeat_kv, rms_norm
 from .gemma4 import build_lm_head_graph, lm_head_parts, lm_head_weight_specs  # noqa: F401  (the same row-block lm_head: the vocabulary is big)
 
 KINDS = ("linear_attention", "full_attention")
@@ -116,8 +117,8 @@ def attention_half_full(c: Ctx, spec, residual: Value, w: dict, seq: int, past_l
     """Full attention with the output gate. -> (attention_output f16 [1,S,hidden], kv_out). `prefix` (block groups): the caches of this layer are <prefix>past_key ...; rope / mask / selectors are shared."""
     b, d = c.b, c.dims
     c.seq = seq
-    decode, R, to_c = seq == 1, opt.staging_rows, c.to_compute
-    total = past_len + R if decode else past_len + seq
+    to_c = c.to_compute
+    total = kv_total(opt, past_len, seq)
     cos = c.shared("rope_cos", "float16", [1, 1, seq, d.head_dim], "control")
     sin = c.shared("rope_sin", "float16", [1, 1, seq, d.head_dim], "control")
     mask = c.shared("attention_mask", mask_dtype, [1, 1, seq, total], "control")
@@ -139,23 +140,18 @@ def attention_half_full(c: Ctx, spec, residual: Value, w: dict, seq: int, past_l
     gate = part(aw, aw)
     key = apply_rotary(c, heads_of(part(2 * aw, kw), d.num_kv_heads, w["key_norm_gamma"]), cos, sin, d.num_kv_heads)
     value = heads_of(part(2 * aw + kw, kw), d.num_kv_heads, None)
-    if decode:
-        staging_key = c.declare(prefix + "staging_key", "float16", [1, d.num_kv_heads, R, d.head_dim], "kv")
-        staging_value = c.declare(prefix + "staging_value", "float16", [1, d.num_kv_heads, R, d.head_dim], "kv")
-        updated_key, updated_value = update_kv_cache(c, staging_key, staging_value, key, value, R, seq, selector_prefix="staging_")
-        pieces = [(past_key, past_value, past_len), (updated_key, updated_value, R)]
-    else:
-        updated_key, updated_value = update_kv_cache(c, past_key, past_value, key, value, past_len, seq)
-        pieces = [(past_key, past_value, past_len), (key, value, seq)]
-    split = opt.attn_split and opt.gqa == "repeat"
-    if not split:
-        all_keys, all_values = b.concat([to_c(pieces[0][0]), to_c(pieces[1][0])], 2), b.concat([to_c(pieces[0][1]), to_c(pieces[1][1])], 2)
+    pieces, kv_out = kv_attend(c, past_key, past_value, key, value, past_len, seq, prefix)
+    split = opt.attn_split and opt.gqa == "repeat" and len(pieces) > 1   # the scatter protocols attend over ONE tensor, the updated cache
+    if len(pieces) == 1:
+        all_keys, all_values = pieces[0][0], pieces[0][1]
+    elif not split:
+        all_keys, all_values = b.concat([pieces[0][0], pieces[1][0]], 2), b.concat([pieces[0][1], pieces[1][1]], 2)
     scaled = b.mul(query, c.scalar(1.0 / math.sqrt(d.head_dim), 4))
     if split:   # scores of every piece (the cache is not copied), joined along the key axis; the context is the sum of the pieces' matmuls
-        scores = b.add(b.concat([b.matmul(to_c(scaled), b.transpose(repeat_kv(c, to_c(k), [n, d.head_dim]), [0, 1, 3, 2])) for k, _, n in pieces], 3), to_c(mask))
+        scores = b.add(b.concat([b.matmul(to_c(scaled), b.transpose(repeat_kv(c, k, [n, d.head_dim]), [0, 1, 3, 2])) for k, _, n in pieces], 3), to_c(mask))
         probabilities, context, offset = b.softmax(scores, 3), None, 0
         for _, v, n in pieces:
-            part_context = b.matmul(b.slice(probabilities, [0, 0, 0, offset], [1, d.num_heads, seq, n]), repeat_kv(c, to_c(v), [n, d.head_dim]))
+            part_context = b.matmul(b.slice(probabilities, [0, 0, 0, offset], [1, d.num_heads, seq, n]), repeat_kv(c, v, [n, d.head_dim]))
             context = part_context if context is None else b.add(context, part_context)
             offset += n
     elif opt.gqa != "repeat":
@@ -167,7 +163,7 @@ def attention_half_full(c: Ctx, spec, residual: Value, w: dict, seq: int, past_l
     context = b.reshape(b.transpose(context, [0, 2, 1, 3]), [1, seq, aw])
     gated = b.mul(context, b.sigmoid(gate))
     projected = quantized_linear(c, gated, w["output_projection_weight"], w["output_projection_scale"], aw, d.hidden, seq)
-    return c.to_f16(projected), {"updated_key": updated_key, "updated_value": updated_value}
+    return c.to_f16(projected), kv_out
 
 
 def attention_half_linear(c: Ctx, spec, residual: Value, w: dict, seq: int, probes: dict | None = None, prefix: str = ""):

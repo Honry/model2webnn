@@ -4,6 +4,8 @@
 Per layer i the attention half has the kind `spec.layer_kind(i)` and the BLOCK graph that runs it is the one of the kind of layer i + 1 (BLOCK i = feed-forward half of layer i +
 attention half of layer i + 1); HEAD is the attention half of layer 0 plus the per-layer-embedding prologue (it outputs ple_0 .. ple_{N-1}). A layer that shares K / V reads the cache
 of its producer layer: in a decode step the main cache and the staging buffer AFTER this step's update, in a prefill chunk the cache after the update of the chunk (mask columns = cache rows).
+KV protocols (opt.kv_style): staged (staging buffer + flush) as described above, onehot / scatterND / tensorScatter write the new rows into the main cache inside the graph; a layer that shares K / V
+then reads the UPDATED cache of its producer (protocol.prefill_host_inputs / decode_host_inputs say which masks and selectors). tensorScatter: every chunk is full, the prompt is padded in front.
 Sliding window caches (opt.sliding_cache = "window"): the caches of the sliding layers are rings of opt.sliding_ring rows (protocol.cache_rows); the masks and the selectors of a prefill chunk / flush
 are built for the rows of the cache of the layer type (the graphs already differ per kind, only their cache length changes).
 """
@@ -33,6 +35,7 @@ class Gemma4Runner:
         self.opt = opt or D.GraphOptions(kv_style="staged", staging_rows=staging_rows)
         self.R, self.P = self.opt.staging_rows, max_length - 1
         self.ring = self.opt.sliding_ring if self.opt.sliding_cache == "window" else 0   # rows of the ring of the sliding layers (0: they hold all P rows)
+        self.style = self.opt.kv_style
         self.sizes = sorted(set(chunk_sizes))
         self.fixed_tokens = prefill_fixed_tokens
         self.reader = Gemma4PackageReader(spec, weights_dir)
@@ -50,7 +53,7 @@ class Gemma4Runner:
     # ----------------------------------------------------------------------------------------------- graphs
     def _build_graphs(self) -> dict:
         s, opt, P = self.spec, self.opt, self.P
-        flush = {t: G.build_flush_graph(s, t, staging_rows=self.R, past_len=P, opt=opt) for t in sorted(set(s.layer_types))}
+        flush = {t: G.build_flush_graph(s, t, staging_rows=self.R, past_len=P, opt=opt) for t in sorted(set(s.layer_types))} if opt.kv_style == "staged" else {}
         decode = {"head": G.build_head_graph(s, opt, seq=1, past_len=P), "blocks": {k: G.build_block_graph(s, opt, k, seq=1, past_len=P) for k in sorted(set(s.layer_kind(i) for i in range(s.num_layers)))},
                   "tail": G.build_tail_graph(s, opt, seq=1), "flush": flush}
         if self.group > 1:
@@ -77,7 +80,7 @@ class Gemma4Runner:
         sizes = sorted(chunk_sizes or [min(int(c) for c in table["prefill"][str(L)])])
         load = lambda path: serialize.load(package / path)   # noqa: E731
         d = table["decode"][str(L)]
-        decode = {"head": load(d["head"]), "tail": load(d["tail"]), "blocks": {k: load(p) for k, p in d["blocks"].items()}, "flush": {t: load(p) for t, p in d["flush"].items()}}
+        decode = {"head": load(d["head"]), "tail": load(d["tail"]), "blocks": {k: load(p) for k, p in d["blocks"].items()}, "flush": {t: load(p) for t, p in d.get("flush", {}).items()}}
         if decode_group > 1:
             if str(decode_group) not in d.get("block_groups", {}):
                 raise ValueError(f"the package has no decode block groups of {decode_group} blocks (it has {', '.join(d.get('block_groups', {})) or 'none'})")
@@ -87,8 +90,8 @@ class Gemma4Runner:
         for C in sizes:
             f = table["prefill"][str(L)][str(C)]
             prefill[C] = {"head": load(f["head"]), "tail": load(f["tail"]), "blocks": {k: load(p) for k, p in f["blocks"].items()}}
-        opt = D.GraphOptions(**{**{k: v for k, v in plan["profile"].items() if k in D.GraphOptions.__dataclass_fields__}, "compute_type": info["compute_type"], "kv_style": "staged",
-                                "staging_rows": info.get("staging_rows", 64)})
+        opt = D.GraphOptions(**{**{k: v for k, v in plan["profile"].items() if k in D.GraphOptions.__dataclass_fields__}, "compute_type": info["compute_type"], "kv_style": info["kv_style"],
+                                "staging_rows": info.get("staging_rows", 64), "scatter_index_type": info.get("scatter_index_type", "int32")})
         return cls(spec, package / "weights", max_length=L, chunk_sizes=sizes, opt=opt, prefill_fixed_tokens=prefill_fixed_tokens, blocks_per_graph=decode_group,
                    graphs={"decode": decode, "prefill": prefill, "lm_head": load(table["lm_head"])})
 
@@ -121,7 +124,7 @@ class Gemma4Runner:
         self.v = {i: zeros(i, self.rows_of(i)) for i in own}
         self.sk = {i: zeros(i, self.R) for i in own}
         self.sv = {i: zeros(i, self.R) for i in own}
-        self.base = self.filled = self.position = 0
+        self.base = self.filled = self.position = self.pad = 0
 
     def rows_of(self, layer: int) -> int:
         """Rows of the K / V cache of a layer (a shared layer: of its producer's, which is of the same type)."""
@@ -129,12 +132,14 @@ class Gemma4Runner:
 
     @property
     def cache_full(self) -> bool:
-        return self.position >= self.P
+        """No row left for the next decode step (tensorScatter: the padding rows in front of the prompt are used too)."""
+        return self.position + (self.pad if self.style == "tensorScatter" else 0) >= self.P
 
     # ----------------------------------------------------------------------------------------------- one forward pass
     def _chain(self, graphs: dict, decode: bool, hidden, ple_token, rope, masks, selectors, last: bool):
         s, N = self.spec, self.spec.num_layers
-        per_type = not decode   # the prefill selectors exist per layer type: selectors = {type: {name: array}} (a ring layer and a full layer write different numbers of rows)
+        staged_decode = decode and self.style == "staged"
+        per_type = not decode and self.style == "staged"   # the staged prefill selectors exist per layer type: selectors = {type: {name: array}} (a ring layer and a full layer write different numbers of rows)
 
         def feeds_for(layer: int) -> dict:
             kind, t = self.kinds[layer], self.types[layer]
@@ -143,14 +148,14 @@ class Gemma4Runner:
             p = self.producer[layer]
             feeds = {"rope_cos": cos, "rope_sin": sin, "attention_mask": masks[(t, mode)], "past_key": self.k[p], "past_value": self.v[p], **(selectors[t] if per_type else selectors),
                      **self._weights(layer, self.attention_names[kind])}
-            if decode:
+            if staged_decode:
                 feeds.update(staging_key=self.sk[p], staging_value=self.sv[p])
             return feeds
 
         def store(layer: int, out: dict) -> None:
             if "updated_key" not in out:   # a shared layer writes nothing
                 return
-            if decode:
+            if staged_decode:
                 self.sk[layer], self.sv[layer] = out["updated_key"], out["updated_value"]
             else:
                 self.k[layer], self.v[layer] = out["updated_key"], out["updated_value"]
@@ -202,11 +207,11 @@ class Gemma4Runner:
             elif name in selectors:
                 feeds[name] = selectors[name]
             elif name not in feeds:
-                c = re.fullmatch(r"(.+)_(rope_cos|rope_sin|attention_mask)", name)
+                c = re.fullmatch(r"(.+)_(rope_cos|rope_sin|attention_mask|attention_mask_shared)", name)
                 if c is None:
                     raise KeyError(f"nothing is bound to the group input {name}")
                 t, control = c.groups()
-                feeds[name] = {"rope_cos": rope[t][0], "rope_sin": rope[t][1], "attention_mask": masks[(t, "own")]}[control]
+                feeds[name] = {"rope_cos": rope[t][0], "rope_sin": rope[t][1], "attention_mask": masks[(t, "own")], "attention_mask_shared": masks[(t, "shared")]}[control]
         return feeds
 
     # ----------------------------------------------------------------------------------------------- prefill / decode
@@ -220,28 +225,35 @@ class Gemma4Runner:
             raise ValueError(f"the chunk plan {plan} does not fit a prompt of {n} tokens")
         if n >= P:
             raise ValueError(f"the prompt ({n} tokens) does not fit into the {P}-row cache")
+        if self.style == "tensorScatter" and sum(plan) > P:
+            raise ValueError(f"the prompt ({n} tokens, {sum(plan)} rows of chunks) does not fit into the {P}-row cache")
         self.reset()
+        pad_total = protocol.prompt_padding(self.style, plan, n)
         ple_size = s.num_layers * s.ple_dim
         logits, start = None, 0
         for index, C in enumerate(plan):
-            valid = min(C, n - start)
-            pad = C - valid
+            if self.style == "staged":
+                valid = min(C, n - start)
+                pad, first = C - valid, start
+                own, shared = protocol.prefill_masks(s, P, C, start, valid, self.ring), protocol.incache_prefill_masks(s, P, C, start, valid, self.ring)
+                selectors = {}
+                for t in s.mask_types():
+                    rows = protocol.cache_rows(t, P, self.ring)
+                    keep, selector = protocol.prefill_selectors(rows, C, start, valid, wrap=rows < P)
+                    selectors[t] = {"rows_to_keep": keep, "row_selector": selector}
+            else:
+                host = protocol.prefill_host_inputs(s, self.style, P, C, start, n, pad_total, s.num_kv_heads, np.dtype(self.opt.scatter_index_type))
+                valid, pad, first, own, shared, selectors = host["valid"], host["pad"], host["first"], host["masks"], host["shared_masks"], host["selectors"]
             hidden = np.zeros((1, C, s.hidden), np.float16)
             ple_token = np.zeros((1, C, ple_size), np.float16)
             for i in range(valid):
-                hidden[0, pad + i] = self._embed(tokens[start + i])
-                ple_token[0, pad + i] = self._ple_row(tokens[start + i])
-            rope = protocol.rope_tables(s, list(range(start, start + valid)), C, pad)
-            own, shared = protocol.prefill_masks(s, P, C, start, valid, self.ring), protocol.incache_prefill_masks(s, P, C, start, valid, self.ring)
+                hidden[0, pad + i] = self._embed(tokens[first + i])
+                ple_token[0, pad + i] = self._ple_row(tokens[first + i])
+            rope = protocol.rope_tables(s, list(range(first, first + valid)), C, pad)
             masks = {**{(t, "own"): m for t, m in own.items()}, **{(t, "shared"): m for t, m in shared.items()}}
-            selectors = {}
-            for t in s.mask_types():
-                rows = protocol.cache_rows(t, P, self.ring)
-                keep, selector = protocol.prefill_selectors(rows, C, start, valid, wrap=rows < P)
-                selectors[t] = {"rows_to_keep": keep, "row_selector": selector}
             logits = self._chain(self.g["prefill"][C], False, hidden, ple_token, rope, masks, selectors, index == len(plan) - 1)
-            start += valid
-        self.base, self.filled, self.position = n, 0, n
+            start += C if self.style == "tensorScatter" else valid
+        self.base, self.filled, self.position, self.pad = n, 0, n, pad_total
         return logits
 
     def _flush(self) -> None:
@@ -258,15 +270,13 @@ class Gemma4Runner:
         s, P, R = self.spec, self.P, self.R
         if self.cache_full:
             raise ValueError("the KV cache is full")
-        if self.filled == R:
+        if self.style == "staged" and self.filled == R:
             self._flush()
         pos = self.position
         rope = protocol.rope_tables(s, [pos], 1, 0)
-        decode_masks = protocol.decode_masks(s, P, R, pos, self.base, self.filled, self.ring)
-        masks = {**{(t, "own"): m for t, m in decode_masks.items()}, **{(t, "shared"): m for t, m in decode_masks.items()}}
-        keep, selector = protocol.decode_selectors(R, self.filled)
-        logits = self._chain(self.g["decode"], True, self._embed(token).reshape(1, 1, -1), self._ple_row(token).reshape(1, 1, -1), rope, masks,
-                             {"staging_rows_to_keep": keep, "staging_row_selector": selector}, True)
+        host = protocol.decode_host_inputs(s, self.style, P, R, pos, self.base, self.filled, self.pad, s.num_kv_heads, np.dtype(self.opt.scatter_index_type), self.ring)
+        masks = {**{(t, "own"): m for t, m in host["masks"].items()}, **{(t, "shared"): m for t, m in host["shared_masks"].items()}}
+        logits = self._chain(self.g["decode"], True, self._embed(token).reshape(1, 1, -1), self._ple_row(token).reshape(1, 1, -1), rope, masks, host["selectors"], True)
         self.filled += 1
         self.position += 1
         return logits

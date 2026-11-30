@@ -7,7 +7,9 @@ What differs from decoder.py (see docs/models/gemma4-e4b.md):
     (BLOCK i = feed-forward half of layer i + attention half of layer i + 1, of the kind of layer i + 1); HEAD = attention half of layer 0 + the PLE prologue; the K / V caches of the
     producer layers are read by the shared layers (decode: main cache + the staging buffer AFTER this step's update; prefill: the updated cache itself, mask columns = cache rows);
   * attention scale 1.0, a weightless v norm, RMSNorm weights used as they are, gelu-tanh, a logit softcap in the lm_head graph.
-Only the staged KV protocol (decode) with the one-hot chunk update (prefill) is built.
+Every KV protocol of opt.kv_style is built (staged / onehot / tensorScatter / scatterND, see decoder.kv_attend): a layer that owns a cache writes it with that protocol; a layer that SHARES K / V
+reads the cache of its producer: staged decode = main cache + the staging buffer after this step's update, everything else = the UPDATED cache of the producer (an output of the producer's graph;
+the mask columns are cache rows). The window caches (below) need the staged protocol.
 Sliding window caches (opt.sliding_cache = "window"): `past_len` is the length of the FULL cache; the layers of a sliding kind hold a ring of cache_rows() rows (a graph of such a kind is
 built with that length: cache inputs, mask columns, selectors). The kinds already separate sliding from full layers, so no graph is shared between the two.
 """
@@ -16,7 +18,7 @@ from __future__ import annotations
 import math
 
 from ....ir import GraphBuilder, Value
-from .decoder import Ctx, DecoderDims, GraphOptions, apply_rotary, build_kv_update_graph, cache_rows, quantized_linear, repeat_kv, rms_norm, update_kv_cache
+from .decoder import Ctx, DecoderDims, GraphOptions, apply_rotary, build_kv_update_graph, cache_rows, kv_attend, kv_total, quantized_linear, repeat_kv, rms_norm, update_kv_cache
 
 KINDS = ("sliding_attention_own", "full_attention_own", "sliding_attention_shared", "full_attention_shared")
 
@@ -27,6 +29,14 @@ def kind_type(kind: str) -> str:
 
 def kind_shared(kind: str) -> bool:
     return kind.endswith("_shared")
+
+
+def mask_columns(kind: str, opt: GraphOptions, past_len: int, seq: int) -> int:
+    """Columns of the attention mask of an attention half of this kind (past_len = the rows of the cache it reads). A layer with K / V of its own: decoder.kv_total. A layer that shares K / V:
+    staged decode reads concat(producer's cache, its staging buffer after the update): past_len + staging rows; every other case reads the updated cache of the producer: past_len."""
+    if not kind_shared(kind):
+        return kv_total(opt, past_len, seq)
+    return past_len + opt.staging_rows if opt.kv_style == "staged" and seq == 1 else past_len
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -101,11 +111,8 @@ def attention_half(c: Ctx, spec, kind: str, residual: Value, w: dict, seq: int, 
     past_len = cache_rows(opt, kind_type(kind), past_len)
     R = opt.staging_rows
     to_c = c.to_compute
-    # which K / V does the attention read, and how long is it
-    if shared:
-        total = past_len + R if decode else past_len
-    else:
-        total = past_len + R if decode else past_len + seq
+    staged_decode = decode and opt.kv_style == "staged"
+    total = mask_columns(kind, opt, past_len, seq)   # which K / V does the attention read, and how long is it
     if bind:
         cos, sin, mask, past_key, past_value = bind["cos"], bind["sin"], bind["mask"], bind["past_key"], bind["past_value"]
     else:
@@ -131,10 +138,10 @@ def attention_half(c: Ctx, spec, kind: str, residual: Value, w: dict, seq: int, 
     if shared:
         q_proj = quantized_linear(c, normalized, w["query_projection_weight"], w["query_projection_scale"], d.hidden, d.attention_width, seq)
         query = apply_rotary(c, heads_of(q_proj, d.num_heads, w["query_norm_gamma"]), cos, sin, d.num_heads)
-        if decode:   # the producer's main cache + its staging buffer after this step's update
+        if staged_decode:   # the producer's main cache + its staging buffer after this step's update
             staging_key, staging_value = staging()
             all_keys, all_values = b.concat([to_c(past_key), to_c(staging_key)], 2), b.concat([to_c(past_value), to_c(staging_value)], 2)
-        else:        # the producer's cache after the update of this chunk
+        else:               # the producer's cache after the update of this chunk / step
             all_keys, all_values = to_c(past_key), to_c(past_value)
     else:
         qkv = quantized_linear(c, normalized, w["qkv_projection_weight"], w["qkv_projection_scale"], d.hidden, d.attention_width + 2 * d.kv_width, seq)
@@ -142,14 +149,13 @@ def attention_half(c: Ctx, spec, kind: str, residual: Value, w: dict, seq: int, 
         query = apply_rotary(c, heads_of(part(0, d.attention_width), d.num_heads, w["query_norm_gamma"]), cos, sin, d.num_heads)
         key = apply_rotary(c, heads_of(part(d.attention_width, d.kv_width), d.num_kv_heads, w["key_norm_gamma"]), cos, sin, d.num_kv_heads)
         value = heads_of(part(d.attention_width + d.kv_width, d.kv_width), d.num_kv_heads, None)
-        if decode:
+        if staged_decode and bind:   # block group: the staging buffer was declared by the group
             staging_key, staging_value = staging()
             updated_key, updated_value = update_kv_cache(c, staging_key, staging_value, key, value, R, seq, selector_prefix="staging_")
-            all_keys, all_values = b.concat([to_c(past_key), to_c(updated_key)], 2), b.concat([to_c(past_value), to_c(updated_value)], 2)
+            pieces, kv_out = [(to_c(past_key), to_c(past_value), past_len), (to_c(updated_key), to_c(updated_value), R)], {"updated_key": updated_key, "updated_value": updated_value}
         else:
-            updated_key, updated_value = update_kv_cache(c, past_key, past_value, key, value, past_len, seq)
-            all_keys, all_values = b.concat([to_c(past_key), to_c(key)], 2), b.concat([to_c(past_value), to_c(value)], 2)
-        kv_out = {"updated_key": updated_key, "updated_value": updated_value}
+            pieces, kv_out = kv_attend(c, past_key, past_value, key, value, past_len, seq)
+        all_keys, all_values = (pieces[0][0], pieces[0][1]) if len(pieces) == 1 else (b.concat([pieces[0][0], pieces[1][0]], 2), b.concat([pieces[0][1], pieces[1][1]], 2))
 
     scaled = query if spec.attention_scale == 1.0 else b.mul(query, c.scalar(spec.attention_scale or 1.0 / math.sqrt(d.head_dim), 4))
     keys_t = b.transpose(repeat_kv(c, all_keys, [total, d.head_dim]), [0, 1, 3, 2])
@@ -259,10 +265,12 @@ def block_group_key(layout: list) -> str:
 def build_block_group_graph(spec, opt: GraphOptions, layout: list, *, seq: int = 1, past_len: int, mask_dtype: str = "float16", name: str | None = None):
     """len(layout) consecutive BLOCKs in one graph (fewer dispatches); decode only. `layout` = block_group_layout(): the kind and the cache OWNER of every block.
     Inputs: residual, attention_output (of the first block), the controls once per layer TYPE (<type>_rope_cos / <type>_rope_sin / <type>_attention_mask: own and shared layers
-    of a type use the same mask in decode), and per block j with the prefix b<j>_: per_layer_input, the weights of the feed-forward half of layer i and of the attention half of
-    layer i + 1 and, for the OWNER of a cache, past_key / past_value (the main cache of the layer whose K / V the block attends over) and staging_key / staging_value (its staging
-    buffer). A block that reads a cache declared by an earlier block has no such inputs. Outputs: next_residual, next_attention_output, b<j>_updated_key / _value of the blocks with
-    K / V of their own."""
+    of a type use the same mask, except with the one-hot protocol, where a layer that shares K / V reads the UPDATED cache (one column less than the own layers' cache + new row):
+    <type>_attention_mask_shared), and per block j with the prefix b<j>_: per_layer_input, the weights of the feed-forward half of layer i and of the attention half of
+    layer i + 1 and, for the OWNER of a cache, past_key / past_value (the main cache of the layer whose K / V the block attends over) and, for the staged protocol, staging_key /
+    staging_value (its staging buffer). A block that reads a cache declared by an earlier block has no such inputs. Outputs: next_residual, next_attention_output, b<j>_updated_key /
+    _value of the blocks with K / V of their own (the staging buffer, or with the other protocols the updated main cache). The selectors (staging_rows_to_keep / ..., rows_to_keep /
+    row_selector, kv_indices, kv_write_index of the protocol) are inputs shared by the blocks."""
     if seq != 1:
         raise ValueError("block groups of Gemma 4 are built for decode only (seq = 1)")
     b = GraphBuilder(name or f"block_x{len(layout)}")
@@ -270,8 +278,11 @@ def build_block_group_graph(spec, opt: GraphOptions, layout: list, *, seq: int =
     c0 = _ctx(b, spec, opt, kind_type(layout[0]["kind"]))
     residual = c0.to_compute(c0.declare("residual", "float16", [1, seq, spec.hidden]))
     attention_output = c0.to_compute(c0.declare("attention_output", "float16", [1, seq, spec.hidden]))
-    controls: dict = {}   # layer type -> {cos, sin, mask}
-    caches: dict = {}     # owner block -> {past_key, past_value, staging_key, staging_value}; the staging entries become the updated buffers once the owner's attention half has been built
+    controls: dict = {}   # layer type -> {cos, sin}
+    masks: dict = {}      # input name -> mask
+    staged = opt.kv_style == "staged"
+    caches: dict = {}     # owner block -> {past_key, past_value, staging_key, staging_value}; once the owner's attention half has been built the staging entries (staged protocol) or the main cache
+    #                       entries (the other protocols) become the updated tensors: that is what a later block that shares K / V reads
     last_attention = None
     for j, item in enumerate(layout):
         kind, owner, prefix = item["kind"], item["owner"], f"b{j}_"
@@ -283,17 +294,24 @@ def build_block_group_graph(spec, opt: GraphOptions, layout: list, *, seq: int =
         attention_weights = c.weights(attention_weight_specs(spec, kind), prefix)
         rows = cache_rows(opt, t, past_len)   # the cache of this layer type (a ring for sliding layers of a window package)
         if t not in controls:
-            controls[t] = {"cos": c.declare(f"{t}_rope_cos", "float16", [1, 1, seq, d.head_dim], "control"), "sin": c.declare(f"{t}_rope_sin", "float16", [1, 1, seq, d.head_dim], "control"),
-                           "mask": c.declare(f"{t}_attention_mask", mask_dtype, [1, 1, seq, rows + R], "control")}
+            controls[t] = {"cos": c.declare(f"{t}_rope_cos", "float16", [1, 1, seq, d.head_dim], "control"), "sin": c.declare(f"{t}_rope_sin", "float16", [1, 1, seq, d.head_dim], "control")}
+        columns = mask_columns(kind, opt, rows, seq)
+        mask_name = f"{t}_attention_mask" + ("_shared" if kind_shared(kind) and columns != kv_total(opt, rows, seq) else "")   # the one-hot protocol: own and shared layers read different lengths
+        if mask_name not in masks:
+            masks[mask_name] = c.declare(mask_name, mask_dtype, [1, 1, seq, columns], "control")
         if owner == j:
             shape, staging = [1, d.num_kv_heads, rows, d.head_dim], [1, d.num_kv_heads, R, d.head_dim]
-            caches[j] = {"past_key": c.declare(prefix + "past_key", "float16", shape, "kv"), "past_value": c.declare(prefix + "past_value", "float16", shape, "kv"),
-                         "staging_key": c.declare(prefix + "staging_key", "float16", staging, "kv"), "staging_value": c.declare(prefix + "staging_value", "float16", staging, "kv")}
+            caches[j] = {"past_key": c.declare(prefix + "past_key", "float16", shape, "kv"), "past_value": c.declare(prefix + "past_value", "float16", shape, "kv")}
+            if staged:
+                caches[j].update(staging_key=c.declare(prefix + "staging_key", "float16", staging, "kv"), staging_value=c.declare(prefix + "staging_value", "float16", staging, "kv"))
         elif owner not in caches:
             raise ValueError(f"block {j} of the group reads the cache of block {owner}, which does not precede it")
-        attention, kv_out = attention_half(c, spec, kind, layer_output, attention_weights, seq, past_len, opt, mask_dtype, bind={**controls[t], **caches[owner]})
-        if kv_out:   # a block with K / V of its own: its updated staging buffer is an output and what the later blocks that share its K / V read
-            caches[j]["staging_key"], caches[j]["staging_value"] = kv_out["updated_key"], kv_out["updated_value"]
+        attention, kv_out = attention_half(c, spec, kind, layer_output, attention_weights, seq, past_len, opt, mask_dtype, bind={**controls[t], "mask": masks[mask_name], **caches[owner]})
+        if kv_out:   # a block with K / V of its own: its updated cache is an output and what the later blocks that share its K / V read
+            if staged:
+                caches[j]["staging_key"], caches[j]["staging_value"] = kv_out["updated_key"], kv_out["updated_value"]
+            else:
+                caches[j]["past_key"], caches[j]["past_value"] = kv_out["updated_key"], kv_out["updated_value"]
             b.output(prefix + "updated_key", kv_out["updated_key"])
             b.output(prefix + "updated_value", kv_out["updated_value"])
         if j < len(layout) - 1:
