@@ -32,6 +32,11 @@ function thumbnail(bitmap, size) {
     canvas.getContext("2d").drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, pixels, pixels);
     return canvas;
 }
+/** an icon-only action button (tooltip + aria-label), e.g. Regenerate / Edit under the last turn */
+export function actionButton(name, label, onClick) {
+    const button = el("button", "act"); button.type = "button"; button.dataset.tip = label; button.setAttribute("aria-label", label); button.append(icon(name)); button.onclick = onClick;
+    return button;
+}
 /** a video's poster (a canvas of its first moments, copied) with a small play badge; the height comes from `size` (px), the width from the clip's aspect ratio */
 export function videoThumb(poster, size) {
     const box = el("span", "vthumb"), canvas = el("canvas", "vposter");

@@ -1,6 +1,6 @@
 // bench/raw/turn-script.js: the scripted follow-up messages of a multi-turn test URL, and the wording of cache reuse.
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_FOLLOWUPS, followupAction, parseFollowups, reuseText, reuseTip, turnLine } from '../../bench/raw/turn-script.js';
+import { DEFAULT_FOLLOWUPS, followupAction, parseFollowups, reuseAvailability, reuseText, reuseTip, turnLine } from '../../bench/raw/turn-script.js';
 
 describe('parseFollowups', () => {
   it('splits on |, trims and drops empty pieces', () => {
@@ -53,5 +53,16 @@ describe('scripted actions', () => {
     const result = { prefillMs: 100, tps: 20, promptTokens: 500, generated: 64, reusedTokens: 499, prefillTokens: 1 };
     expect(turnLine(3, 4, result, 'regen')).toBe('turn 3/4 (regenerate): TTFT 0.10 s · 20.0 tokens/s · prompt 500 (reused 499, prefilled 1) + output 64');
     expect(turnLine(4, 4, result, 'edit')).toMatch(/^turn 4\/4 \(edit last message\): TTFT/);
+  });
+});
+
+describe('reuseAvailability', () => {
+  it('tensorScatter and window caches never reuse the KV cache', () => {
+    expect(reuseAvailability({ kvStyle: 'tensorScatter' })).toEqual({ available: false, note: 'Not available with this KV update' });
+    expect(reuseAvailability({ kvStyle: 'staged', slidingCache: 'window' }).available).toBe(false);
+  });
+  it('the other KV updates can', () => {
+    for (const kvStyle of ['staged', 'onehot', 'scatterND', '']) expect(reuseAvailability({ kvStyle })).toEqual({ available: true, note: '' });
+    expect(reuseAvailability()).toEqual({ available: true, note: '' });
   });
 });

@@ -306,8 +306,12 @@
 
   /* answer bar (answer-view.js): the copy icon (it copies the Markdown source of the answer) */
   .answer-bar { display: inline-flex; align-items: center; }
-  .answer-bar button { display: inline-grid; place-items: center; width: var(--control-h-s); height: var(--control-h-s); padding: 0; border-radius: 6px; border: 0; background: transparent; color: var(--dim); }
-  .answer-bar button:hover { color: var(--text); background: var(--surface2); }
+  .answer-bar button, button.act { display: inline-grid; place-items: center; width: var(--control-h-s); height: var(--control-h-s); padding: 0; border-radius: 6px; border: 0; background: transparent; color: var(--dim); }
+  .answer-bar button:hover, button.act:hover:not(:disabled) { color: var(--text); background: var(--surface2); }
+  button.act:disabled, .answer-bar button:disabled { opacity: .4; cursor: default; }
+  .msg.user { align-items: flex-end; gap: 4px; }   /* the Edit icon sits left of the last message, level with its bottom */
+  .msg.user button.act { flex: none; }
+  #reuseLabel.unavailable { opacity: .65; cursor: default; }   /* off, but the words stay readable */
   .answer-bar button.done { color: var(--green); }
 
   /* rendered Markdown (markdown.js) */
@@ -682,6 +686,8 @@
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M5 3l14 9-14 9V3z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20l4.5-1L19 8.5a2.1 2.1 0 0 0-3-3L5.5 16 4 20z"/><path d="M14.5 7l2.5 2.5"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
@@ -750,6 +756,8 @@
     <details class="adv" id="advanced">
       <summary>Advanced<span id="advancedSummary"></span></summary>
       <div class="advbody">
+        <label class="opt" id="reuseLabel" data-tip="Keeps earlier turns in the model's memory so a follow-up only processes the new message. Turn off to compare, or if answers look odd.&#10;Technical: KV cache reuse across turns (tensorScatter and window caches never reuse)."><input type="checkbox" id="reuseToggle" checked> Reuse earlier turns</label>
+        <div class="fine" id="reuseNote" hidden>Not available with this KV update</div>
         <div class="video-only" hidden>
           <div class="fl">Video frames per second<i class="tip" data-tip="How many frames of a video the model gets per second of the clip. 1 is a good start; 2 follows fast action but uses twice the context. A long clip gets fewer frames, spread over the whole clip, when the context is not large enough. It applies to the next video you attach.&#10;Technical: frames are decoded in the page and paired into temporal groups of 2; every group costs the vision tokens of its grid (Detail) plus about 12 text tokens.">i</i></div>
           <select id="videoFpsSelect" hidden aria-label="Video frames per second"><option value="0.5">0.5</option><option value="1" selected>1</option><option value="2">2</option></select>
@@ -1010,6 +1018,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201o"></script>
+<script type="module" src="chat.js?v=20261201p"></script>
 </body>
 </html>

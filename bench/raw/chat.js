@@ -38,7 +38,7 @@ import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } 
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=21";
+import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=22";
 import { chipGroup, formats } from "./chips.js?v=7";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
@@ -47,7 +47,7 @@ import { createCameraUi } from "./camera-ui.js?v=2";
 import { createFileAttach } from "./file-attach.js?v=3";
 import { createVideoAttach } from "./video-attach.js?v=2";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseFollowups, followupAction, reuseText, reuseTip, turnLine } from "./turn-script.js?v=2";
+import { parseFollowups, followupAction, reuseText, reuseTip, reuseAvailability, turnLine } from "./turn-script.js?v=3";
 import { composeUserText } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=9";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
@@ -74,7 +74,7 @@ const defaultMaxLength = query.get("maxLength") ? +query.get("maxLength") : +par
 
 const layerCount = +param("layers", "L", 36);
 const autoRun = param("autoRun", "auto", "0") === "1";
-const reuseOn = param("reuse", null, "1") !== "0";   // reuse=0: every turn prefills the whole conversation (A/B test of the KV cache reuse)
+const reuseFromUrl = param("reuse", null, "1") !== "0";   // reuse=0 switches "Reuse earlier turns" off at load (every turn then prefills the whole conversation: A/B test of the KV cache reuse)
 const resultTag = param("tag", null, "");
 // profile=1: after a generation, time the decode step in segments (head / blocks / tail / lm_head, each followed by a sync) and as one chain; shown in the "Decode segment profile" card.
 // It makes the residual / final-hidden tensors readable (the syncs read them), so it is a page-load option, not a session option.
@@ -1449,7 +1449,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         runButton.disabled = stopping || (busy && !generating);
         byId("newChatButton").disabled = busy;
     };
-    const setBusy = (value) => { busy = value; byId("loadButton").disabled = value; optionControls.forEach((control) => (control.disabled = value)); if (!value) { generating = false; stopping = false; updateOptionControls(); } renderRunButton(); };
+    const setBusy = (value) => { busy = value; byId("loadButton").disabled = value; optionControls.forEach((control) => (control.disabled = value)); if (!value) { generating = false; stopping = false; updateOptionControls(); } renderRunButton(); updateActions(); };
     // keep the URL in step with the page so that a link to it reproduces the setting (long names only)
     const syncUrl = () => {
         const url = new URL(location.href), { maxLength, chunkSize, options } = selected();
@@ -1608,7 +1608,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             for (const old of omit) conversation.markCameraLeftOut(old.elements[0]);   // their thumbnails turn into a muted "camera view left out"
             const sources = [...plan.kept, turn].flatMap((item) => imagesOf(item, omit)).map((image) => ({ source: image.bitmap, name: image.name, detail: image.detail }));   // the pictures of the history are encoded again with the prompt
             const videoSources = [...plan.kept, turn].flatMap((item) => item.videos ?? []).map((video) => ({ frames: video.frames, runtime: video.plan.runtime, grid: video.grid, detail: video.detail, name: video.name }));   // the videos of the history are encoded again with the prompt, like pictures
-            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, videos: videoSources, reuse: reuseOn, system,
+            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, videos: videoSources, reuse: byId("reuseToggle").checked, system,
                 sampling: greedyBox.checked ? { temperature: 0 } : undefined, autoMax: explicit <= 0,
                 onFirstToken: ({ prefillMs }) => { live.ttftMs = prefillMs; setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", "", { live: true }); },
                 onText: (answer, count) => { if (answer) bubble.setProgress(null); bubble.view.set(answer); noteTokens(count); }, onPrefill: (n, m) => onProgress({ stage: "prefill", loaded: n, total: m }), signal: controller.signal });
@@ -1627,24 +1627,49 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     };
     /** regenerate the last answer (newText null: the same message) or replace the last message by newText and answer that: the last turn leaves the screen and the history, its pictures / videos / files go back into the
      *  composer, and send() runs again. For a package model the engine then forgets the answered turn in its Conversation (pop) and prefills only what differs from the KV cache. */
-    const redoLast = async (newText = null) => {
-        if (busy) return false;
+    const takeBackLast = () => {   // the last answered turn leaves the screen and the history; its message, pictures, videos and files are back in the composer
+        if (busy) return null;
         const last = turns.at(-1);
-        if (!last || last.assistant === undefined) return false;
+        if (!last || last.assistant === undefined) return null;
         turns.pop();
         for (const element of last.elements) element.remove();
         last.bubble?.view.dispose();
-        promptBox.value = newText ?? last.text; attachments?.restore(last.images); fileAttach.restore(last.files); videoAttach?.restore(last.videos ?? []);
+        promptBox.value = last.text; attachments?.restore(last.images); fileAttach.restore(last.files); videoAttach?.restore(last.videos ?? []);
+        scheduleContext(); updateActions();
+        return last;
+    };
+    const redoLast = async (newText = null) => {
+        if (!takeBackLast()) return false;
+        if (newText !== null) promptBox.value = newText;
         await send();
         return true;
     };
+    // Regenerate under the last answer (next to Copy) and Edit next to the last message: icon buttons, off while an answer is written, hidden while the live view runs
+    function updateActions() {
+        for (const button of document.querySelectorAll(".conversation button.act")) button.remove();
+        const last = turns.at(-1), live = !byId("livePanel").hidden;
+        if (!last || last.assistant === undefined || live) return;
+        const off = busy || generating, regenerate = actionButton("refresh", "Regenerate", () => redoLast()), edit = actionButton("pencil", "Edit and resend", () => { if (takeBackLast()) { promptBox.focus(); } });
+        regenerate.disabled = edit.disabled = off;
+        last.bubble?.element.querySelector(".answer-bar")?.append(regenerate);
+        last.elements[0]?.prepend(edit);
+    }
+    new MutationObserver(() => updateActions()).observe(byId("livePanel"), { attributes: true, attributeFilter: ["hidden"] });
+    // the "Reuse earlier turns" switch (Advanced): applies from the next send; off and noted when the KV update never reuses (tensorScatter, window caches)
+    const reuseToggle = byId("reuseToggle");
+    reuseToggle.checked = reuseFromUrl;
+    const showReuseAvailability = () => {
+        const { available, note } = reuseAvailability({ kvStyle: byId("kvStyleSelect").value, slidingCache: packagePeek?.plan?.profile?.sliding_cache });
+        byId("reuseNote").hidden = available; byId("reuseNote").textContent = note; byId("reuseLabel").classList.toggle("unavailable", !available); reuseToggle.disabled = !available;
+    };
+    byId("kvStyleSelect").addEventListener("change", showReuseAvailability); showReuseAvailability();
     runButton.onclick = () => { if (generating) { stopping = true; controller?.abort(); renderRunButton(); setStatus("stopping…"); } else send(); };
     promptBox.addEventListener("input", () => liveUi?.pause("typing"));   // writing a message pauses the live view
     promptBox.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!generating && !busy) send(); } });
     byId("newChatButton").onclick = () => {
         if (busy) return;
         for (const old of turns.splice(0)) { old.images.forEach((image) => image.bitmap.close?.()); (old.videos ?? []).forEach((video) => videoAttach?.release(video)); }
-        conversation.clear(); model?.resetConversation?.(); resetResults(); setHint(baseHint()); updateContext();
+        conversation.clear(); model?.resetConversation?.(); updateActions(); resetResults(); setHint(baseHint()); updateContext();
     };
     byId("loadButton").onclick = loadModel;
     byId("clearCacheButton").onclick = async () => { await (packageMode ? clearPackageCache(packageEntry.url) : clearWeightCache()); log("cache_cleared", "Weight cache (OPFS) cleared"); setHint("Weight cache cleared: the files are downloaded again at the next Load.", true); setTimeout(() => setHint(baseHint()), 4000); };

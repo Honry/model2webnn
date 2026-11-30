@@ -10,7 +10,7 @@
 //   videos.describe(entry, tokenBudget?)    plan the sampling for this budget (the send uses the exact room that is left)
 //   await videos.sample(entry, { signal, onProgress(done, total) })     decode the frames of entry.plan into entry.frames
 import { chooseGrid, videoBudget, videoPromptText, videoTimestamps } from "../../lib/runtime/index.js";
-import { icon, videoThumb } from "./chat-ui.js?v=21";
+import { icon, videoThumb } from "./chat-ui.js?v=22";
 import { planSampling, videoSummary, framesFor, formatDuration, MAX_VIDEO_BYTES } from "./video-plan.js?v=1";
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };

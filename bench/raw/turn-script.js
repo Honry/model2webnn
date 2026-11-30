@@ -3,6 +3,7 @@
 //   parseFollowups(followups, turns)   the scripted user messages that follow the first answer: `followups` is the URL text (messages separated by "|"), `turns` the total number of answers wanted (first one included);
 //                                      -> string[] : the given messages, cut to turns - 1, padded with DEFAULT_FOLLOWUPS up to turns - 1 (turns alone gives defaults; followups alone gives turns = 1 + their count)
 //   reuseText({ reusedTokens, promptTokens })   "reused 1,180 of 1,203 tokens" for the line under an answer, "" when nothing was reused
+//   reuseAvailability({ kvStyle, slidingCache })   { available, note }: tensorScatter and window caches never reuse the KV cache
 //   reuseTip()                          the tooltip that says it in plain words
 //   followupAction(message)             "@regen" -> { kind: "regen" }, "@edit:<text>" -> { kind: "edit", text }, anything else { kind: "send", text }: regenerate the last answer / replace the last message and answer it
 //   turnLine(index, total, result, kind)   one plain line per scripted turn for the result block of the page (to paste into a log); kind regen / edit is named in it
@@ -18,6 +19,7 @@ export function parseFollowups(followups, turns) {
 
 const number = (n) => Math.round(n).toLocaleString("en");
 export const reuseText = ({ reusedTokens = 0, promptTokens = 0 } = {}) => (reusedTokens > 0 ? `reused ${number(reusedTokens)} of ${number(promptTokens)} tokens` : "");
+export const reuseAvailability = ({ kvStyle = "", slidingCache = "" } = {}) => (kvStyle === "tensorScatter" || slidingCache === "window" ? { available: false, note: "Not available with this KV update" } : { available: true, note: "" });
 export const reuseTip = () => "Earlier turns are already in the model's memory, so only the new part is processed.\nTechnical: KV cache reuse: the longest common prefix of the prompt and the cached ids is kept, the rest is prefilled.";
 
 export function followupAction(message) {
