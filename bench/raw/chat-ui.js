@@ -47,7 +47,7 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
         addUser(turn) {
             const message = el("div", "msg user"), bubble = el("div", "bubble");
             for (const image of turn.images ?? []) {
-                const item = el("div", "attached");
+                const item = el("div", "attached"); if (image.camera) item.dataset.camera = "1";
                 item.append(thumbnail(image.bitmap, 56), el("span", "attached-text", `${image.name || "picture"} · ${imageSummary(image)}`));
                 if (onView) { item.tabIndex = 0; item.setAttribute("role", "button"); item.title = "Click to see the picture as the model sees it"; item.onclick = () => onView(image, item); item.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onView(image, item); } }; }
                 bubble.append(item);
@@ -99,6 +99,13 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
             if (!after) return append(notice);
             empty.remove(); after.after(notice); return notice;
         },
+        /** a camera view that is no longer sent with the conversation (only the newest frames stay): its thumbnail turns into a muted placeholder */
+        markCameraLeftOut(element) {
+            for (const item of element?.querySelectorAll?.(".attached[data-camera]:not(.left-out)") ?? []) {
+                item.classList.add("left-out"); item.title = "This camera view is no longer sent with the conversation (only the newest views are)";
+                const text = item.querySelector(".attached-text"); if (text) text.textContent = "camera view left out";
+            }
+        },
         markDropped(elements, on = true) { for (const element of elements) element.classList.toggle("dropped", on); },
         clear() {
             for (const view of views.splice(0)) view.dispose();
@@ -115,9 +122,9 @@ export function createAttachments(host) {
     const chips = byId("composerImages");
     byId("detailSelect").value = state.detail;
 
-    const describe = (bitmap, name, detail) => {
+    const describe = (bitmap, name, detail, extra = {}) => {
         const grid = chooseGrid(state.presets, bitmap.width, bitmap.height, spec.patch_size, detail);
-        return { bitmap, name, detail, grid, tokens: imageTokenCount(grid, spec.merge_size), width: bitmap.width, height: bitmap.height, pixels: `${grid[1] * spec.patch_size}x${grid[0] * spec.patch_size}` };
+        return { bitmap, name, detail, grid, tokens: imageTokenCount(grid, spec.merge_size), width: bitmap.width, height: bitmap.height, pixels: `${grid[1] * spec.patch_size}x${grid[0] * spec.patch_size}`, ...extra };
     };
     // the picture viewer: a lightbox (modal, dimmed backdrop) with the picture as the model sees it (resized to the pixels of its grid) and the image-token blocks; it is open only on request
     const viewer = byId("imagePreview"), canvas = viewer.querySelector("canvas"), title = viewer.querySelector(".lb-title"), caption = viewer.querySelector(".lb-caption"), closeButton = viewer.querySelector(".lb-close");
@@ -184,9 +191,10 @@ export function createAttachments(host) {
     const MAX_IMAGES = 4;   // per message (the runtime takes any number; the cache is what runs out)
     const api = {
         get items() { return state.items; },
-        add(bitmap, name) {
+        /** extra: { camera: true } marks a camera frame (only the newest ones stay in the history of the conversation) */
+        add(bitmap, name, extra = {}) {
             if (state.items.length >= MAX_IMAGES) { bitmap.close?.(); host.log?.("warning", `at most ${MAX_IMAGES} pictures per message`); return; }
-            state.items.push(describe(bitmap, name, state.detail));
+            state.items.push(describe(bitmap, name, state.detail, extra));
             render();
         },
         async addFile(file) { if (file && file.type.startsWith("image/")) api.add(await createImageBitmap(file), file.name); },
@@ -204,7 +212,9 @@ export function createAttachments(host) {
         /** the lightbox for a picture (a pending one or the picture of a sent message) */
         view: openViewer,
         get detail() { return state.detail; },
-        setDetail(detail) { state.detail = detail; byId("detailSelect").value = detail; state.items = state.items.map((image) => describe(image.bitmap, image.name, detail)); render(); },
+        setDetail(detail) { state.detail = detail; byId("detailSelect").value = detail; state.items = state.items.map((image) => describe(image.bitmap, image.name, detail, image.camera ? { camera: true } : {})); render(); },
+        /** what a picture of this size would add to the prompt at the current Detail (no bitmap): { tokens, grid, width, height, ...extra } */
+        estimate(width, height, extra = {}) { return describe({ width, height }, "", state.detail, extra); },
         refresh: render,
     };
 

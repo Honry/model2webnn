@@ -2,7 +2,7 @@
 // by name, shape and dtype; reads return zeros) and the transformers.js CDN import is replaced by a tiny stub tokenizer, so the page logic (DOM, conversation, URL parameters, runtime calls) runs end to end
 // on the tiny Qwen3.5 package (tests/golden/tiny-qwen35-package, linked as bench/packages/tiny-qwen35-pkg). It checks that the page does not crash; numbers and answers are meaningless.
 //
-//   node scripts/page-smoke.mjs "bench/raw/vision-suite.html?model=tiny-qwen35-pkg&maxNewTokens=3" --wait "Done" [--eval "js expression"]... [--screenshot out.png [--width 1280] [--height 1600] [--scheme light|dark]] [--browser path] [--timeout 120]
+//   node scripts/page-smoke.mjs "bench/raw/vision-suite.html?model=tiny-qwen35-pkg&maxNewTokens=3" --wait "Done" [--eval "js expression"]... [--screenshot out.png [--width 1280] [--height 1600] [--scheme light|dark]] [--flag <chrome flag>]... [--browser path] [--timeout 120]
 // prints the text of the page's #log / #out, the console errors, and the result of every --eval (run in the page after --wait matched; a string result is printed as is).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -52,7 +52,7 @@ await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
 const port = 9300 + Math.floor(Math.random() * 500), profile = mkdtempSync(join(tmpdir(), 'smoke-'));
-const chrome = spawn(browser, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', 'about:blank'], { stdio: 'ignore' });
+const chrome = spawn(browser, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', ...option('flag'), 'about:blank'], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 let wsUrl = null;
 for (let i = 0; i < 80 && !wsUrl; i++) {

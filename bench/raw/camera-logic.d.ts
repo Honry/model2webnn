@@ -1,0 +1,15 @@
+export declare const SCENE_SIZE: number;
+export declare const SCENE_CHANGE_THRESHOLD: number;
+export declare const LEFT_OUT_NOTE: string;
+export declare const DEFAULT_LIVE_QUESTION: string;
+export declare const LIVE_SPEEDS: Record<'fast' | 'balanced' | 'detailed', { detail: 'low' | 'auto' | 'high'; length: 'short' | 'normal' | 'long' }>;
+export declare const LIVE_LENGTHS: Record<'short' | 'normal' | 'long', number>;
+export declare const LIVE_INTERVALS: number[];
+export declare const MAX_CAMERA_FRAMES_KEPT: number;
+export declare function cameraErrorText(error: unknown, options?: { secure?: boolean }): string;
+export declare function toGray(rgba: ArrayLike<number>): Uint8Array;
+export declare function meanAbsDiff(a: ArrayLike<number> | null | undefined, b: ArrayLike<number> | null | undefined): number;
+export declare function sceneChanged(previous: ArrayLike<number> | null | undefined, current: ArrayLike<number> | null | undefined, threshold?: number): boolean;
+export declare function parseLiveParams(params: URLSearchParams): { camera: 'off' | 'on' | 'live'; question: string; speed: 'fast' | 'balanced' | 'detailed'; length: 'short' | 'normal' | 'long'; interval: number; skip: boolean };
+export declare function cameraOmissions<T extends { images?: { camera?: boolean }[] }>(history: T[], message: { images?: { camera?: boolean }[] }, keep: number): Set<T>;
+export declare function framesPerMinute(times: number[], now: number): number;

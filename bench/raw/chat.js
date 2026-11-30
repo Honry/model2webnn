@@ -35,9 +35,11 @@ import { looksLikeMemoryError, nextSmallerLength } from "../../lib/runtime/index
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=3";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=12";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=13";
 import { chipGroup, formats } from "./chips.js?v=5";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
+import { createCameraUi } from "./camera-ui.js?v=1";
+import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=5";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
 import { renderPipeline, updatePipelineSession } from "./pipeline.js?v=1";
@@ -977,7 +979,7 @@ async function run() {
         const url = new URL(location.href);
         url.searchParams.set("model", modelSelect.value);
         for (const key of ["maxLength", "prefillChunkSize", "blocksPerGraph", "prefillBlocksPerGraph", "prefillChunkSizes", "kvStyle", "stagingRows", "computeType", "pastLength", "P", "chunk", "bpg", "pbpg", "chunks", "dt"]) url.searchParams.delete(key);
-        location.href = url;
+        cameraUi?.stop(); location.href = url;
     });
     const packageEntry = modelId === "js" ? null : packages.find((entry) => entry.id === modelId);
     const packageMode = !!packageEntry;
@@ -993,7 +995,7 @@ async function run() {
     computeTypeSelect.value = computeType;
     kvStyleSelect.value = kvStyle; stagingRowsSelect.value = urlSessionOptions.stagingRows; blocksSelect.value = urlSessionOptions.blocksPerGraph;
     prefillBlocksSelect.value = urlSessionOptions.prefillBlocksPerGraph || 0; chunkSizesInput.value = urlSessionOptions.chunkSizes.join(",");
-    let chunkGroup = null, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
+    let chunkGroup = null, cameraUi = null, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
     // the image tower (a package that has one): loaded with the model, a picture attached to a message gets the grid preset the runtime chooses from its size and the Detail level; graphs of a preset are built on first use.
     // URL: visionGrids=24x24,16x24 (advanced: only these presets may be chosen)   vision=0 | visionGrids=none (load no image tower)   detail=auto|low|high   image=<url> (attached to the first message)   question=<text> (the message; with autoRun it is sent)   tab=vision (kept: autoRun then needs image=)
     const visionSetting = () => {   // true: every preset of the package | [[h, w], ...] the override | null: no image tower
@@ -1039,6 +1041,8 @@ async function run() {
             const override = visionSetting(), detail = ["low", "auto", "high"].includes(query.get("detail")) ? query.get("detail") : "auto";
             attachments = createAttachments({ byId, overlays, log, spec: peek.model.vision, presets: override === true ? peek.plan.vision.presets.map((p) => p.grid) : override, detail,
                 onChange: () => attachmentsChanged(), onDetail: () => syncUrl(), setText: (text) => { byId("prompt").value = text; byId("promptPreset").value = "custom"; attachmentsChanged(); } });
+            cameraUi = createCameraUi({ byId, attachments, log, onChange: () => attachmentsChanged() });   // the camera: a snapshot is a picture like any other
+            if (parseLiveParams(query).camera !== "off") cameraUi.start();   // camera=1 (or live) opens the preview at load
         }
         byId("pageTitle").textContent = packageEntry.label;
         document.title = `${packageEntry.label} · WebNN chat`;
@@ -1154,6 +1158,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     chipGroup(modelSelect, { variant: "rows", format: formats.model, label: "Model" });
     chipGroup(deviceSelect, { variant: "segmented", format: (option) => ({ main: option.textContent }), label: "Device" });
     chipGroup(maxLengthSelect, { format: formats.maxLength, label: "Max length" });
+    chipGroup(byId("keepFramesSelect"), { label: "Camera frames kept" });
     chunkGroup = chipGroup(chunkSizeSelect, { label: "Prefill chunks", multi: { input: chunkSizesInput } });
     for (const [select, label] of [[blocksSelect, "Decode blocks per graph"], [prefillBlocksSelect, "Prefill blocks per graph"], [computeTypeSelect, "Compute type"], [kvStyleSelect, "KV update"], [stagingRowsSelect, "Staging rows"]]) chipGroup(select, { label });
     chipGroup(presetSelect, { label: "Prompt preset", format: (option) => ({ main: option.textContent, title: option.title || presets[+option.value]?.text?.slice(0, 120) || "" }) });
@@ -1237,9 +1242,12 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     byId("emptyModel").textContent = packageMode ? packageEntry.label : "Qwen3-4B (built-in)";
     setHint(baseHint());
     const liveTurns = () => (model?.multiTurn ? turns.filter((turn) => !turn.dropped) : []);   // what the next prompt contains (the dropped turns stay on the screen only)
-    const runtimeTurn = (turn, answered) => ({ user: turn.text, images: turn.images.length, ...(answered ? { assistant: turn.assistant ?? "" } : {}) });
-    const imageExtra = (list) => list.reduce((n, turn) => n + turn.images.reduce((m, image) => m + image.tokens - 1, 0), 0);   // the pad token of a picture becomes `tokens` tokens
-    const countConversation = (history, message) => model.countTurns([...history.map((turn) => runtimeTurn(turn, true)), runtimeTurn(message, false)], system) + imageExtra([...history, message]);
+    // camera frames in the history: only the newest N stay as pictures (Advanced), older ones are replaced by one line so that the prompt does not grow with every message
+    const keepFrames = () => +byId("keepFramesSelect").value || 1, NO_OMIT = new Set();
+    const imagesOf = (turn, omit) => (omit.has(turn) ? turn.images.filter((image) => !image.camera) : turn.images);
+    const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { user: shown.length < turn.images.length ? `${turn.text}\n${LEFT_OUT_NOTE}` : turn.text, images: shown.length, ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
+    const imageExtra = (list, omit = NO_OMIT) => list.reduce((n, turn) => n + imagesOf(turn, omit).reduce((m, image) => m + image.tokens - 1, 0), 0);   // the pad token of a picture becomes `tokens` tokens
+    const countConversation = (history, message) => { const omit = cameraOmissions(history, message, keepFrames()); return model.countTurns([...history.map((turn) => runtimeTurn(turn, true, omit)), runtimeTurn(message, false, omit)], system) + imageExtra([...history, message], omit); };
     // KV rows: the prompt and the answer must fit. The capacity of a SESSION (the loaded one, or the one a send builds) and the capacity of the max length that is SELECTED now (what the next session will have) come from one rule (context-math.js)
     const capacityOf = (session) => session.pastLength ?? cacheCapacity(session.maxLength);
     const selectedCapacity = () => cacheCapacity(+maxLengthSelect.value, !packageMode && attendInCache);
@@ -1289,7 +1297,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         if (live.active) { setNote(null); const level = contextLevel(live.prompt + live.generated, live.capacity); out.dataset.level = level; setContext(out, live.prompt + live.generated, live.capacity, live.limit); out.title = withTechnical(`The running answer: ${live.prompt} prompt tokens + ${live.generated} generated, of the max length ${live.limit}.${levelHint(level)}`, `${live.prompt + live.generated} of ${live.capacity} KV cache rows.${positionTip(live.capacity, live.limit)}`); return; }
         const capacity = selectedCapacity(), limit = selectedLimit();
         if (!model) { setNote(null); out.dataset.level = "ok"; setContext(out, null, capacity, limit); out.title = withTechnical(`The context holds ${limit} tokens (about ${approxWords(limit)} words): prompt + answer. Token counts appear after the model is loaded.`, `max length ${limit} = ${capacity} KV cache rows`); return; }
-        const explicit = +byId("maxNewTokensInput").value || 0, reserve = reserveOf(capacity, explicit), message = { text: promptBox.value, images: attachments?.items ?? [] };
+        const explicit = +byId("maxNewTokensInput").value || 0, reserve = reserveOf(capacity, explicit), message = { text: promptBox.value, images: [...(attachments?.items ?? []), ...(cameraUi?.auto && cameraUi.active ? [cameraUi.estimate()].filter(Boolean) : [])] };
         const idle = !message.text.trim() && !message.images.length && lastTurn && lastTurn.capacity === capacity;   // nothing being composed: the rows the last turn used
         if (idle) {
             const level = contextLevel(lastTurn.used, capacity);
@@ -1428,6 +1436,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             const session = await model.getSession(maxLength, chunkSize, options);   // (rebuilds the graphs when the options changed since the last turn)
             if (before && session !== before) resetResults();   // another session: the numbers of the old one do not stay
             showSession(`session: ${session.label}`);
+            if (cameraUi?.auto && cameraUi.active) await cameraUi.attachCurrent();   // "send the current camera view with every message"
             const message = { text, images: attachments ? attachments.items.slice() : [] };
             plan = planHistory(session, message, explicit);
             if (!plan.ok) { conversation.addNotice(plan.message, { warn: true, detail: plan.detail }); setHint(plan.message, true, plan.detail); plan = null; return; }
@@ -1447,8 +1456,10 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             turns.push(turn);
             const maxNewTokens = explicit > 0 ? explicit : autoMaxNewTokens(capacityOf(session), plan.used);   // automatic: every row that is left (the end-of-turn token still ends the answer)
             startLive(plan.used, capacityOf(session), session.maxLength);
-            const sources = [...plan.kept, turn].flatMap((item) => item.images).map((image) => ({ source: image.bitmap, name: image.name, detail: image.detail }));   // the pictures of the history are encoded again with the prompt
-            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true)), runtimeTurn(turn, false)], images: sources, system,
+            const omit = cameraOmissions(plan.kept, turn, keepFrames());
+            for (const old of omit) conversation.markCameraLeftOut(old.elements[0]);   // their thumbnails turn into a muted "camera view left out"
+            const sources = [...plan.kept, turn].flatMap((item) => imagesOf(item, omit)).map((image) => ({ source: image.bitmap, name: image.name, detail: image.detail }));   // the pictures of the history are encoded again with the prompt
+            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, system,
                 sampling: greedyBox.checked ? { temperature: 0 } : undefined, autoMax: explicit <= 0,
                 onText: (answer, count) => { if (answer) bubble.setProgress(null); bubble.view.set(answer); noteTokens(count); }, onPrefill: (n, m) => onProgress({ stage: "prefill", loaded: n, total: m }), signal: controller.signal });
             bubble.view.flush(); stopLive();

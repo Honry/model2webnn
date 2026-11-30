@@ -138,7 +138,7 @@
   .cg-segmented .cg-item { flex: 1; justify-content: center; border-radius: 6px; background: transparent; min-height: 28px; padding: 2px 10px; }
   .cg-segmented .cg-item.on { background: var(--surface3); color: var(--text); box-shadow: none; }
   .cg-rows { flex-direction: column; flex-wrap: nowrap; gap: 2px; }
-  .cg-rows .cg-item { width: 100%; justify-content: flex-start; flex-wrap: wrap; padding: 6px 10px; background: transparent; text-align: left; }
+  .cg-rows .cg-item { flex: none; width: 100%; justify-content: flex-start; flex-wrap: wrap; padding: 6px 10px; background: transparent; text-align: left; }
   .cg-rows .cg-item:hover:not(:disabled) { background: var(--surface2); }
   .cg-rows .cg-item.on { background: var(--accent-bg); box-shadow: none; }
   .cg-rows .cg-main { font-size: var(--fs-m); }
@@ -272,6 +272,20 @@
   button.chip-x { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--dim); }
   button.chip-x:hover { color: var(--red); background: var(--surface3); }
 
+  /* the camera: a compact preview docked above the composer (the message list shrinks, the page never scrolls) */
+  .camdock { display: flex; gap: 12px; margin-bottom: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--surface); }
+  .cam-view { position: relative; flex: none; width: 192px; aspect-ratio: 16 / 9; border-radius: var(--r-m); overflow: hidden; background: #000; }
+  .cam-view video { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .cam-view video.mirror { transform: scaleX(-1); }   /* a user-facing camera is shown like a mirror; the captured frame is not mirrored */
+  .cam-error { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; text-align: center; font-size: var(--fs-s); line-height: 1.4; color: var(--text); background: var(--surface2); }
+  .cam-side { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .cam-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .cam-bar .grow { flex: 1; }
+  .cam-note { margin: 0; }
+  .camtag { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; color: var(--red); }
+  .camtag .rec { width: 8px; height: 8px; border-radius: 50%; background: var(--red); animation: pulse 1.4s ease-in-out infinite; }
+  .attached.left-out { opacity: .55; font-style: italic; }
+  .attached.left-out .thumb { filter: grayscale(1); opacity: .35; }
   /* the picture viewer: a modal lightbox, open only on request (overlay.js: Esc, a click outside and any other overlay close it) */
   .lightbox { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: 16px; }
   .lb-backdrop { position: absolute; inset: 0; background: rgba(4, 8, 14, .72); backdrop-filter: blur(3px); }
@@ -459,6 +473,8 @@
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="i-capture" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4" fill="currentColor"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></symbol>
   <!-- status states -->
   <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></symbol>
@@ -475,6 +491,7 @@
   <h1><span id="pageTitle">Qwen3-4B</span><small id="pageSubtitle">WebNN Chat</small></h1>
   <span id="deviceTag" class="devtag" hidden title="WebNN device from the URL (device=npu|gpu|cpu)"></span>
   <span class="grow"></span>
+  <span id="cameraTag" class="camtag" hidden data-tip="Camera on&#10;Frames are processed in your browser and are not uploaded."><i class="rec"></i><svg class="ic"><use href="#i-camera"/></svg></span>
   <div id="status" data-state="idle"><span>Not loaded</span><svg class="ic st"><use href="#i-circle"/></svg></div>
   <button id="hoodButton" class="iconbtn" type="button" aria-expanded="false" aria-label="Under the hood" data-tip="Under the hood&#10;How the answer is produced, step by step, and the log."><svg class="ic"><use href="#i-wrench"/></svg></button>
   <button id="newChatButton" class="iconbtn solid" type="button" aria-label="New chat" data-tip="New chat&#10;Start over: forget this conversation"><svg class="ic"><use href="#i-plus"/></svg></button>
@@ -523,6 +540,10 @@
         <select id="kvStyleSelect" hidden aria-label="KV update"></select>
         <div class="fl">Staging rows<i class="tip" data-tip="Tokens between flushes of the staging buffer (staged only).">i</i></div>
         <select id="stagingRowsSelect" hidden aria-label="Staging rows"></select>
+        <div class="vision-only" hidden>
+          <div class="fl">Camera frames kept<i class="tip" data-tip="How many of the newest camera views stay in the conversation. Older views are replaced by one line, so the prompt does not grow with every message.&#10;Technical: every kept view costs its image tokens (see the Detail tooltip) in each later prompt.">i</i></div>
+          <select id="keepFramesSelect" hidden aria-label="Camera frames kept"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+        </div>
         <div class="fl" id="fixedLabel">Fixed at page load</div>
         <div id="fixedOptions"></div>
       </div>
@@ -549,6 +570,19 @@
 
     <div class="dock">
       <div id="runHint" hidden></div>
+      <section id="camDock" class="camdock" hidden aria-label="Camera">
+        <div class="cam-view"><video id="camVideo" playsinline muted></video><div id="camError" class="cam-error" hidden></div></div>
+        <div class="cam-side">
+          <div class="cam-bar">
+            <button id="camCapture" class="iconbtn solid" type="button" aria-label="Take a picture" data-tip="Take a picture&#10;The frame is added to your message like an attached picture; the camera stays on."><svg class="ic"><use href="#i-capture"/></svg></button>
+            <label class="opt" id="camAutoLabel" data-tip="Send the current camera view with every message. Only the newest views stay in the conversation (see Advanced)."><input type="checkbox" id="camAuto"><svg class="ic"><use href="#i-camera"/></svg> Send camera view</label>
+            <span class="grow"></span>
+            <button id="camClose" class="iconbtn" type="button" aria-label="Close the camera" data-tip="Close the camera"><svg class="ic"><use href="#i-close"/></svg></button>
+          </div>
+          <div id="camDevices" class="cg" hidden></div>
+          <p class="fine cam-note">Frames are processed in your browser and are not uploaded.</p>
+        </div>
+      </section>
       <div id="composer" class="composer">
         <div class="quick" id="quickQuestions" hidden>
           <button type="button" data-question="describe">Describe</button><button type="button" data-question="ocr">Read the text</button><button type="button" data-question="count">Count objects</button><button type="button" data-question="colors">Colors</button>
@@ -558,6 +592,7 @@
         <div class="composer-bar">
           <span class="attach vision-only" hidden>
             <button id="attachButton" type="button" class="iconbtn" title="Add a picture (or drop or paste one)" aria-label="Add a picture"><svg class="ic"><use href="#i-image"/></svg></button>
+            <button id="cameraButton" type="button" class="iconbtn" aria-pressed="false" aria-label="Camera" data-tip="Camera&#10;Take a picture, or send the camera view with your messages."><svg class="ic"><use href="#i-camera"/></svg></button>
             <select id="detailSelect" hidden aria-label="Image detail"><option value="low">Low</option><option value="auto">Auto</option><option value="high">High</option></select>
             <input type="file" id="imageInput" accept="image/*" multiple hidden>
             <input type="checkbox" id="showBlocks" checked hidden>
@@ -700,6 +735,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130j"></script>
+<script type="module" src="chat.js?v=20261130l"></script>
 </body>
 </html>
