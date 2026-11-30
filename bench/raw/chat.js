@@ -30,19 +30,20 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=17";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=18";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=17";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=18";
 import { chipGroup, formats } from "./chips.js?v=7";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
-import { perfLevel, perfGauge, perfLegend, perfTrend } from "./perf-levels.js?v=1";
+import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
+import { createPillRow } from "./pill-row.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=2";
 import { createFileAttach } from "./file-attach.js?v=2";
 import { composeUserText } from "./file-kinds.js?v=1";
-import { createLiveUi } from "./live-ui.js?v=8";
+import { createLiveUi } from "./live-ui.js?v=9";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=7";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
@@ -179,8 +180,11 @@ function tweenNumber(span, to, decimals) {   // the number counts to its new val
     const start = performance.now(), step = (now) => { const t = Math.min(1, (now - start) / 250); span.textContent = (from + (to - from) * t).toFixed(decimals); if (t < 1) span._tween = requestAnimationFrame(step); };
     span._tween = requestAnimationFrame(step);
 }
+/** the value is not known yet (the prompt is still being read): a pulsing "…" instead of the old number */
+const setPending = (id) => { const out = byId(id), chip = out.closest(".stat"); out.innerHTML = '<span class="n">…</span><small></small>'; if (!chip) return; chip.dataset.pending = "1"; delete chip.dataset.level; chip.classList.remove("gauge"); chip.querySelector(".trend")?.remove(); };
 const setMetric = (id, value, unit = "", sub = "", { live = false } = {}) => {
     const out = byId(id), chip = out.closest(".stat"), perf = PERF_OF[id], number = parseFloat(value), isNumber = Number.isFinite(number) && /^[0-9.]+$/.test(String(value));
+    if (chip) delete chip.dataset.pending;
     if (isNumber && unit) {   // the number in its own span (it counts up / down), the unit small after it
         let span = out.querySelector(".n");
         if (!span) { out.innerHTML = `<span class="n"></span><small></small>`; span = out.querySelector(".n"); span.textContent = String(value); }
@@ -190,8 +194,8 @@ const setMetric = (id, value, unit = "", sub = "", { live = false } = {}) => {
     byId(id + "-sub").textContent = sub;
     if (!chip) return;
     const level = perf && isNumber ? perfLevel(perf.metric, perf.toBase(number)) : null;
-    if (level) { chip.dataset.level = level; chip.classList.add("gauge"); chip.style.setProperty("--gauge", perfGauge(perf.metric, perf.toBase(number)).toFixed(3)); }
-    else { delete chip.dataset.level; chip.classList.remove("gauge"); chip.style.removeProperty("--gauge"); }
+    if (level) { chip.dataset.level = level; chip.classList.add("gauge"); }   // the level shows as 1 to 3 small bars in front of the value (a level meter, not an underline: see .stat.gauge .v::before)
+    else { delete chip.dataset.level; chip.classList.remove("gauge"); }
     let trend = chip.querySelector(".trend");
     if (perf && isNumber && !live) {   // a finished turn: the arrow compares it with the previous finished turn
         const direction = perfTrend(perf.metric, lastFinal[id], number); lastFinal[id] = number;
@@ -910,6 +914,7 @@ async function loadSharedModel() {
             if (lastChunk) prefill = result;
         }
         const prefillMs = performance.now() - generationStart;
+        options.onFirstToken?.({ prefillMs });
         log("prefill_finished", `Prefill finished in ${seconds(prefillMs)} (time to first token): ${chunkCount} chunk(s), last chunk host=${rounded(prefill.timing.hostPrepareMs)}ms enqueue=${rounded(prefill.timing.enqueueMs)}ms device wait=${rounded(prefill.timing.deviceWaitMs)}ms`,
             { max_length: session.maxLength, prefill_chunks: chunkCount, prefill_ms: Math.round(prefillMs), ...prefill.timing });
 
@@ -1260,10 +1265,18 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const placePerf = () => placePopover(perfPanel, { anchor: perfToggle, avoid: byId("composer"), bounds: document.querySelector(".main"), top: document.querySelector(".topbar").getBoundingClientRect().bottom + 8, width: 880 });
     const closePerf = () => { perfPanel.hidden = true; perfToggle.setAttribute("aria-expanded", "false"); overlays.release("details"); };
     const openPerf = () => {
-        overlays.open("details", { close: closePerf, contains: (target) => !!target.closest?.("#perfPanel, #perfToggle") });
+        overlays.open("details", { close: closePerf, contains: (target) => !!target.closest?.("#perfPanel, #perfToggle, #pillMore") });
         perfPanel.hidden = false; perfToggle.setAttribute("aria-expanded", "true"); placePerf();
     };
     perfToggle.onclick = () => (perfPanel.hidden ? openPerf() : closePerf());
+    // the bottom row and the live pills are ONE line: what does not fit goes behind a "+N" pill (hover: the list, click: the Details popover, which shows them too)
+    byId("pillMore").onclick = perfToggle.onclick;
+    const overflowBox = byId("overflowNumbers");
+    createPillRow(document.querySelector(".statsbar"), { more: byId("pillMore"), trailing: perfToggle, onOverflow: (hidden) => {
+        overflowBox.hidden = !hidden.length;
+        overflowBox.replaceChildren(...hidden.map((pill) => { const copy = pill.cloneNode(true); copy.classList.remove("pill-off"); copy.removeAttribute("id"); copy.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id")); return copy; }));
+    } });
+    createPillRow(document.querySelector(".live-pills"), { more: byId("liveMore") });
     window.addEventListener("resize", () => { if (!perfPanel.hidden) placePerf(); });
     document.addEventListener("scroll", () => { if (!perfPanel.hidden) placePerf(); }, true);
     // the sample prompts: a popover above the composer (the chips are drawn over the hidden #promptPreset)
@@ -1326,7 +1339,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     let contextTimer = null;
     const scheduleContext = () => { autosize(); clearTimeout(contextTimer); contextTimer = setTimeout(() => updateContext(), 150); };
     // the numbers of the turn that is being answered, updated at most once per frame while tokens stream in (the final values come from the runtime's result)
-    const live = { active: false, prompt: 0, capacity: 0, limit: 0, generated: 0, firstAt: 0, frame: 0 };
+    const live = { active: false, prompt: 0, capacity: 0, limit: 0, generated: 0, firstAt: 0, frame: 0, ttftMs: null };
     let lastTurn = null;   // { used, full, capacity, limit } of the last (or the running) turn: shown in the Cache chip only while its capacity is the one of the selected max length
     const showCache = () => {
         const capacity = selectedCapacity(), limit = selectedLimit(), match = lastTurn && lastTurn.capacity === capacity;
@@ -1353,9 +1366,16 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         if (activeBubble) activeBubble.setNote(contextLevel(used, live.capacity) === "full" ? CACHE_ALMOST_FULL_NOTE : null, "warn");   // dimmed, removed when the turn ends normally
         const speed = liveSpeed(live.generated, performance.now() - live.firstAt);
         if (speed) { setMetric("metric-tpot", rounded(speed.tpotMs), "ms/token", "", { live: true }); setMetric("metric-tps", rounded(speed.tps), "tokens/s", "", { live: true }); }
+        if (activeBubble && live.generated > 0) activeBubble.setMeta(liveMeta(speed));   // TTFT from the first token on, the speed from the second, the tokens as they come
     };
+    // the pills under the answer while it is written: TTFT is known at the FIRST token (the runtime has the prefill time then), pending before
+    const liveMeta = (speed) => [
+        live.ttftMs != null ? { value: seconds(live.ttftMs), label: "TTFT", kind: "ttft", level: perfLevel("ttft", live.ttftMs), tip: `Time to first token: how long the prompt took to process before the first token appeared.\n${perfLegend("ttft")}` } : { label: "TTFT", kind: "ttft", pending: true },
+        speed && { value: String(rounded(speed.tps)), unit: "tokens/s", kind: "speed", level: perfLevel("tps", speed.tps), tip: `Decode speed so far.\n${perfLegend("tps")}` },
+        { value: `${live.prompt} + ${live.generated}`, unit: "tokens", kind: "tokens", tip: "Prompt tokens + generated tokens so far." },
+    ].filter(Boolean);
     const noteTokens = (count) => { if (!live.active || !count) return; live.generated = count; if (!live.firstAt) live.firstAt = performance.now(); if (!live.frame) live.frame = requestAnimationFrame(renderLive); };
-    const startLive = (prompt, capacity, limit) => { Object.assign(live, { active: true, prompt, capacity, limit, generated: 0, firstAt: 0 }); };
+    const startLive = (prompt, capacity, limit) => { Object.assign(live, { active: true, prompt, capacity, limit, generated: 0, firstAt: 0, ttftMs: null }); };
     const stopLive = () => { live.active = false; cancelAnimationFrame(live.frame); live.frame = 0; };
     // the context meter: "Used 53 of 1024" tokens of the chat memory (the real rows are one fewer: lastPositionHint). Before the first load only the capacity is known; while an answer streams it shows the running turn; otherwise the history + the draft in the box (+ attached pictures)
     const updateContext = () => {
@@ -1532,11 +1552,13 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             turns.push(turn);
             const maxNewTokens = explicit > 0 ? explicit : autoMaxNewTokens(capacityOf(session), plan.used);   // automatic: every row that is left (the end-of-turn token still ends the answer)
             startLive(plan.used, capacityOf(session), session.maxLength);
+            setPending("metric-ttft"); setPending("metric-tps");   // the numbers of the last turn are gone: the new ones come with the first tokens
             const omit = cameraOmissions(plan.kept, turn, keepFrames());
             for (const old of omit) conversation.markCameraLeftOut(old.elements[0]);   // their thumbnails turn into a muted "camera view left out"
             const sources = [...plan.kept, turn].flatMap((item) => imagesOf(item, omit)).map((image) => ({ source: image.bitmap, name: image.name, detail: image.detail }));   // the pictures of the history are encoded again with the prompt
             const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, system,
                 sampling: greedyBox.checked ? { temperature: 0 } : undefined, autoMax: explicit <= 0,
+                onFirstToken: ({ prefillMs }) => { live.ttftMs = prefillMs; setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", "", { live: true }); },
                 onText: (answer, count) => { if (answer) bubble.setProgress(null); bubble.view.set(answer); noteTokens(count); }, onPrefill: (n, m) => onProgress({ stage: "prefill", loaded: n, total: m }), signal: controller.signal });
             bubble.view.flush(); stopLive();
             if (result.stopped && !result.generated) { undo(); setHint("Stopped before the first token: the message is back in the box.", true); return; }
@@ -1549,7 +1571,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             const failed = turn !== null; undo();
             const { summary, detail } = plainError(error, { phase: "answer", memory: looksLikeMemoryError(error) });
             conversation.addNotice(`${summary}${failed ? " Your message is back in the box." : ""}`, { warn: true, detail });
-        } finally { stopLive(); activeBubble = null; bubble?.setProgress(null); setBusy(false); controller = null; updateContext(); showCache(); conversation.scrollToEnd(); }
+        } finally { for (const id of ["metric-ttft", "metric-tps"]) if (byId(id).closest(".stat")?.dataset.pending) setMetric(id, "–", "", ""); stopLive(); activeBubble = null; bubble?.setProgress(null); setBusy(false); controller = null; updateContext(); showCache(); conversation.scrollToEnd(); }
     };
     runButton.onclick = () => { if (generating) { stopping = true; controller?.abort(); renderRunButton(); setStatus("stopping…"); } else send(); };
     promptBox.addEventListener("input", () => liveUi?.pause("typing"));   // writing a message pauses the live view

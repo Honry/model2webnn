@@ -204,6 +204,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         for await (const token of llm.generate(ids, { maxNewTokens, images, signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
             if (stop.has(token)) break;
             generated.push(token);
+            if (generated.length === 1) options.onFirstToken?.({ prefillMs: llm.stats.prefillMs, visionMs: llm.stats.visionMs ?? 0 });   // the runtime has set the prefill time (vision encode included) before it yields the first token
             showText(tokenizer.decode(generated), generated.length);   // the count feeds the live numbers of the page
             setStatus(`decode step ${generated.length}${options.autoMax ? "" : `/${maxNewTokens}`}`);
         }

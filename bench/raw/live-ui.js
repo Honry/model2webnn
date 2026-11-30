@@ -11,7 +11,7 @@ import { createLiveLoop } from "./live-loop.js?v=3";
 import { LIVE_SPEEDS, LIVE_LENGTHS, LIVE_INTERVALS, DEFAULT_LIVE_QUESTION, SCENE_SIZE, sceneChanged, toGray, framesPerMinute } from "./camera-logic.js?v=1";
 import { chipGroup } from "./chips.js?v=7";
 import { withTechnical, plainError } from "./plain-text.js?v=5";
-import { perfLevel, perfGauge, perfLegend } from "./perf-levels.js?v=1";
+import { perfLevel, perfLegend } from "./perf-levels.js?v=1";
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const ms = (value) => `${Math.round(value)} ms`;
@@ -58,14 +58,21 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         }
         byId("liveHistoryCount").textContent = history.length ? `(${history.length})` : "";
     }
+    // the latency pill: pending while the frame is read, the time so far at the first token, the whole time (capture to last token) at the end
+    const latencyPill = () => byId("lv-latency");
+    function clearLatency() { const p = latencyPill(); pill("lv-latency").textContent = "–"; delete p.dataset.level; delete p.dataset.pending; p.classList.remove("gauge"); }
+    function pendingLatency() { const p = latencyPill(); pill("lv-latency").innerHTML = '<span class="n">…</span>'; p.dataset.pending = "1"; delete p.dataset.level; p.classList.remove("gauge"); }
+    function showLatency(ms) {
+        const p = latencyPill(), level = perfLevel("latency", ms);
+        pill("lv-latency").innerHTML = `<span class="n">${(ms / 1000).toFixed(2)} s</span>`; delete p.dataset.pending;
+        if (level) { p.dataset.level = level; p.classList.add("gauge"); }
+    }
     function updatePills(result, latencyMs) {
         const now = performance.now();
         if (result) times.push(now);
         times = times.filter((t) => now - t <= 60000);
         const stats = loop.stats;
-        const latencyPill = byId("lv-latency"), level = result ? perfLevel("latency", latencyMs) : null;
-        pill("lv-latency").innerHTML = result ? `<span class="n">${(latencyMs / 1000).toFixed(2)} s</span>` : "–";
-        if (level) { latencyPill.dataset.level = level; latencyPill.classList.add("gauge"); latencyPill.style.setProperty("--gauge", perfGauge("latency", latencyMs).toFixed(3)); } else { delete latencyPill.dataset.level; latencyPill.classList.remove("gauge"); }
+        if (result) showLatency(latencyMs); else clearLatency();
         if (result) byId("lv-latency").dataset.tip = `${perfLegend("latency")}\n` + withTechnical("Time from capturing the frame to the last token of its caption.", `capture + preprocess ${ms((result.captureMs ?? 0) + (result.preprocessMs ?? 0))} · vision encode ${ms(result.visionMs ?? 0)} · TTFT ${ms(result.prefillMs ?? 0)} (includes the encode) · ${Math.round((result.tps ?? 0) * 10) / 10} tokens/s · ${result.generated} tokens`);
         pill("lv-fpm").textContent = String(framesPerMinute(times, now));
         pill("lv-dropped").textContent = String(stats.dropped); pill("lv-skipped").textContent = String(stats.skipped);
@@ -87,12 +94,19 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         const gray = toGray(grayContext.getImageData(0, 0, SCENE_SIZE, SCENE_SIZE).data);
         lastBitmap?.close?.();
         const image = lastBitmap = await createImageBitmap(video);
-        return { image, gray, index, captureMs: performance.now() - started };
+        return { image, gray, index, captureMs: performance.now() - started, startedAt: started };
     }
     const sleep = (wait, signal) => new Promise((resolve) => { if (signal?.aborted) return resolve(); const timer = setTimeout(resolve, wait); signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true }); });
 
     async function ask(frame, signal, onText) {
-        const s = settings(), result = await host.ask({ frame, grid: locked.grid, detail: s.detail, maxNewTokens: s.maxNewTokens, instruction: s.instruction, signal, onText });
+        pendingLatency();
+        let first = false;
+        const seen = (text) => { if (!first && text) { first = true; showLatency(performance.now() - frame.startedAt); } onText(text); };   // the first token: the time so far
+        const s = settings();
+        let result;
+        try { result = await host.ask({ frame, grid: locked.grid, detail: s.detail, maxNewTokens: s.maxNewTokens, instruction: s.instruction, signal, onText: seen }); }
+        catch (error) { clearLatency(); throw error; }   // no pill stays "pending"
+        if (!first) clearLatency();
         return { ...result, captureMs: frame.captureMs };
     }
     // the only button of the live panel besides the history: pause while it runs, resume while it is paused (the Live switch starts and stops)

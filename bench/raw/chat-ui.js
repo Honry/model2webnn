@@ -87,6 +87,7 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                         const iconName = { ttft: "stopwatch", speed: "bolt", tokens: "stack" }[part.kind] ?? (part.warn ? "alert" : "");
                         if (iconName) chip.append(icon(iconName));
                         if (part.level) chip.dataset.level = part.level;   // green / amber / red value (perf-levels.js)
+                        if (part.pending) { chip.dataset.pending = "1"; chip.append(el("b", "", "…")); }   // not known yet (the prompt is still being read): a quiet pulse instead of a value
                         if (part.value !== undefined) chip.append(el("b", "", part.value));
                         if (part.unit) chip.append(part.unit);
                         if (part.label) chip.append(el("span", "k", part.label));
