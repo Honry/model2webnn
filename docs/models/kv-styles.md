@@ -33,6 +33,8 @@ Design: [docs/superpowers/specs/2026-11-30-kv-styles-all-models-design.md](../su
 | other state | - | per-layer embeddings (host) | conv / recurrent state of the Gated DeltaNet layers (no style) |
 | image input | - | - | yes, every style |
 
+Default prefill chunks (`plan.recommended.prefill_chunks`, from `families/*.json`, used by the runtimes and the chat page when the caller does not choose, restricted to the sizes the package has): `[64, 256]` for Qwen3, Aion and Gemma 4 and `[64, 128]` for Qwen3.5, so the short suffix of a later chat turn runs a small chunk (see [kv-reuse.md](kv-reuse.md)); `m2w recommend <package>` rewrites it in an existing package without rebuilding graphs.
+
 Restrictions that apply in every family:
 * the window cache (`--sliding-cache window`) needs the staged protocol and no prefill block groups;
 * `scatterND` needs the same number of K / V heads in every layer type;

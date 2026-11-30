@@ -30,7 +30,7 @@ export interface SessionOptions {
   kvInPlace?: boolean;             // scatterND / tensorScatter: the updated cache is written into the SAME MLTensor that is the input (no spare cache; the WebNN implementation has to allow it); ignored for the other protocols
   computeType?: 'float32' | 'float16';
   stagingRows?: number;            // staged only
-  chunkSizes?: number[];           // prefill chunk sizes (the package's prefill chunks); several: the chunk sequence of a prompt is planned (planPrefill); default: the smallest
+  chunkSizes?: number[];           // prefill chunk sizes (the package's prefill chunks); several: the chunk sequence of a prompt is planned (planPrefill); default: plan.recommended.prefill_chunks (the sizes the package has), else the smallest
   chunkSize?: number;              // shorthand for chunkSizes: [chunkSize]
   prefillFixedTokens?: number;     // planning cost of one prefill dispatch in tokens (default 200: the int4 weights are dequantized again by every dispatch)
   blocksPerGraph?: number;         // decode: K consecutive blocks per dispatch (needs a package built with --blocks-per-graph K)
@@ -166,7 +166,8 @@ export class LLM {
     const variant = resolveVariant(plan, o), table = plan.graphs[variant.id];
     if (!table.decode[key]) throw new Error(`the package has no graphs for max length ${key} (it has ${plan.max_lengths.join(', ')})`);
     const available = Object.keys(table.prefill[key]).map(Number).sort((a, b) => a - b);
-    const sizes = [...new Set(o.chunkSizes?.length ? o.chunkSizes : [o.chunkSize ?? available[0]])].sort((a, b) => a - b);
+    const recommendedChunks = (plan.recommended?.prefill_chunks ?? []).filter((c) => available.includes(c));   // not chosen by the caller: the recommended chunk sizes of the package (a short suffix of a later turn runs a small chunk), else the smallest
+    const sizes = [...new Set(o.chunkSizes?.length ? o.chunkSizes : o.chunkSize !== undefined ? [o.chunkSize] : recommendedChunks.length ? recommendedChunks : [available[0]])].sort((a, b) => a - b);
     for (const size of sizes) if (!available.includes(size)) throw new Error(`the package has no prefill graphs for chunk ${size} at max length ${key} (it has ${available.join(', ')})`);
     // not chosen by the caller: the recommended group sizes of the package (when this variant / max length / chunk has them)
     const rec = plan.recommended ?? {}, groupsOfTable = (t: GraphTable) => Object.keys(t.block_groups ?? {}).map(Number);

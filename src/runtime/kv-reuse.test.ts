@@ -201,6 +201,25 @@ describe.each(KINDS)('KV reuse across turns: $kind', ({ kind, name, cacheLayers,
   });
 });
 
+describe('the default prefill chunks (plan.recommended.prefill_chunks): a short suffix of a later turn runs a small chunk', () => {
+  const withRecommended = (name: string, recommended: object): PackageSource => {
+    const base = sourceOf(name);
+    return { ...base, id: `${name}-recommended`, text: async (path) => (path === 'plan.json' ? JSON.stringify({ ...JSON.parse(await base.text(path)), recommended }) : base.text(path)) };
+  };
+  it.each([['generic', 'tiny-package'], ['gemma4', 'tiny-gemma4-package']] as const)('%s', async (kind, name) => {
+    const sizes = async (source: PackageSource, extra: LoadOptions = {}) => {
+      installMockBuilder();
+      const llm: any = await (kind === 'generic' ? LLM : Gemma4LLM).load(source, { context: new MockContext(), cache: false, blocksPerGraph: 1, ...extra });
+      return llm.chunkSizes;
+    };
+    expect(await sizes(sourceOf(name))).toEqual([8]);                                                                  // no recommendation: the smallest chunk
+    expect(await sizes(withRecommended(name, { prefill_chunks: [8, 16] }))).toEqual([8, 16]);                         // the recommended set
+    expect(await sizes(withRecommended(name, { prefill_chunks: [8, 16] }), { chunkSize: 16 })).toEqual([16]);          // the caller chose
+    expect(await sizes(withRecommended(name, { prefill_chunks: [8, 16] }), { chunkSizes: [16] })).toEqual([16]);
+    expect(await sizes(withRecommended(name, { prefill_chunks: [64, 256] }))).toEqual([8]);                            // the package has neither: no error for a default
+  });
+});
+
 describe('window caches are not reused', () => {
   it.each([['generic', 'tiny-window-package'], ['gemma4', 'tiny-gemma4-window-package']] as const)('%s', async (kind, name) => {
     const { llm } = await load(kind as Kind, name);
