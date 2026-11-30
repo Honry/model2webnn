@@ -12,7 +12,7 @@
 // Sliding window caches (a package built with --sliding-cache window, plan.profile.sliding_cache): the caches of the sliding layers are rings of plan.profile.sliding_ring rows (protocol.ts cacheRows);
 // their masks and the chunk / flush selectors are built for those rows, one selector pair per distinct cache size; the graphs already differ per kind, only the cache length of the sliding kinds changes.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
-import { checkTensorSize, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
+import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
 import { chunkRows, decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
@@ -133,11 +133,9 @@ export class Gemma4LLM {
     const role = (r: ManifestFile['role']) => pkg.manifest.files.filter((f) => f.role === r);
     // weight files in the order they are needed; the per-layer embedding table is NOT downloaded: its rows are read as byte ranges
     const ordered = [...role('embedding'), ...role('final_norm'), ...role('head_extra'), ...role('layer').sort((a, b) => (a.layer as number) - (b.layer as number))];
-    const total = ordered.reduce((s, f) => s + f.bytes, 0), loaded = new Map<string, number>(), cachedBytes = new Map<string, number>(), sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
-    const prefetch = new Prefetcher(ordered.map((f) => f.file), (file, i) => source.bytes(`weights/${file}`, (l, _total, cached) => {
-      loaded.set(file, l); if (cached) cachedBytes.set(file, l);
-      progress({ stage: 'download', loaded: sum(loaded), total, fromCache: sum(cachedBytes), message: ordered[i].file });
-    }, ordered[i].bytes), options.parallelDownloads ?? 4);
+    const tracker = downloadTracker(ordered, progress);
+    await tracker.check(source);   // which weight files the local cache holds: they count as loaded from the start (the files are read lazily, a few ahead of the upload)
+    const prefetch = new Prefetcher(ordered.map((f) => f.file), (file, i) => source.bytes(`weights/${file}`, (l, _total, cached) => tracker.file(file, l, cached), ordered[i].bytes).then((data) => { tracker.file(file, ordered[i].bytes); return data; }), options.parallelDownloads ?? 4);   // a finished read counts as fully loaded, whatever the source reported
 
     const weightsStart = performance.now();
     progress({ stage: 'embedding', message: 'loading the embedding table' });

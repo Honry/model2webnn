@@ -65,7 +65,11 @@ export interface ChatFormat {
 }
 export interface PackageIndex { format: string; version: number; compiler: string; target: string; model: string; plan: string; chat_format: string | null; weights_manifest: string; tokenizer: string[]; files: { path: string; bytes: number; sha256: string }[] }
 
-/** stage: package | download | embedding | build | weights | vision | state | ready | prefill. `loaded` / `total`: bytes for download, graphs for build, layers for weights / vision, chunks for prefill. `fromCache`: bytes of the download that came from the local cache. */
+/** stage: package | download | cache | embedding | build | weights | vision | state | ready | prefill. `loaded` / `total`: bytes for download, graphs for build, layers for weights / vision, chunks for prefill. `fromCache`: bytes of the download that came from the local cache.
+ *  download: the weight files are read lazily (a few ahead of the upload, the graphs are built in between), so the runtime first asks the local cache which of them it holds (PackageSource.coverage, sizes only,
+ *  no file is read) and emits ONE event { stage: 'download', loaded: cached bytes, total: all weight bytes, fromCache: cached bytes, message: 'checked the local cache' } before the first read: loaded == total
+ *  = everything is on this device. The later download events count the cached files as loaded from the start: `loaded` never goes down and never falls below the cached bytes (fully cached: loaded == total in every event).
+ *  cache: { stage: 'cache', message: 'could not store <file> in the local cache (storage full?)' }, at most once per load: the browser refused to keep a downloaded file (quota, private mode), the model is downloaded again next time. */
 export type Progress = (event: { stage: string; message?: string; loaded?: number; total?: number; fromCache?: number }) => void;
 
 export interface PackageSource {
@@ -76,6 +80,10 @@ export interface PackageSource {
   bytes(path: string, progress?: (loaded: number, total: number, cached?: boolean) => void, size?: number): Promise<ArrayBuffer>;
   /** bytes [start, end) of a file, without reading the rest (the per-layer embedding table of Gemma 4 is read one row per token) */
   slice?(path: string, start: number, end: number): Promise<ArrayBuffer>;
+  /** which of these files a local cache holds (name + size checked, no contents read); only a caching source has it */
+  coverage?(paths: string[]): Promise<Map<string, boolean>>;
+  /** set by the runtime: called when a downloaded file could not be stored in the local cache (the page warns once) */
+  onCacheError?: (path: string, error: unknown) => void;
 }
 
 export interface UrlSourceOptions {
@@ -220,9 +228,25 @@ export class CachedSource implements PackageSource {
       await writable.close();
       const prefix = `${encodeURIComponent(path)}@`;   // older versions of this file are garbage now
       for await (const [entry] of (directory as any).entries()) if (entry.startsWith(prefix) && entry !== name) await directory.removeEntry(entry).catch(() => {});
-    } catch { /* quota or private mode: run without the cache */ }
+    } catch (error) { this.onCacheError?.(path, error); }   // quota or private mode: run without the cache (the runtime reports it once)
     return data;
   }
+  /** Which of `paths` are in the cache: the entry exists and has the size the index lists. Looks at names and sizes only (a File handle, never its contents). */
+  async coverage(paths: string[]): Promise<Map<string, boolean>> {
+    const out = new Map<string, boolean>();
+    let directory: any = null;
+    try { directory = await this.directory(false); } catch { /* nothing cached yet */ }
+    for (const path of paths) {
+      const info = this.files.get(path);
+      let hit = false;
+      if (directory && info) {
+        try { hit = (await (await directory.getFileHandle(CachedSource.entryName(path, info.sha256))).getFile()).size === info.bytes; } catch { /* not cached */ }
+      }
+      out.set(path, hit);
+    }
+    return out;
+  }
+  onCacheError?: (path: string, error: unknown) => void;
   async clear() {
     try { await (await navigator.storage.getDirectory()).removeEntry(this.cacheName, { recursive: true }); } catch { /* nothing cached */ }
   }

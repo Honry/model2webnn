@@ -1,4 +1,6 @@
 // Pieces shared by the LLM runtimes (llm.ts: Qwen3-like decoders, llm-gemma4.ts: Gemma 4).
+import type { PackageSource, Progress } from './package.js';
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type ML = any;
 
@@ -15,6 +17,34 @@ export function checkTensorSize(dataType: string, shape: number[], what = 'tenso
 }
 
 export interface Built { name: string; graph: ML; inputs: string[]; outputs: string[] }
+
+/**
+ * The progress of the weight download of a load. The files are read lazily (a few ahead of the upload, graphs are built in between): check() first asks the local cache which of them it holds, counts
+ * those as loaded from the start and emits the first event; file() then reports every read. `loaded` never goes down and (with a cache that holds the files) never below the cached bytes.
+ */
+export function downloadTracker(files: { file: string; bytes: number }[], progress: Progress) {
+  const loaded = new Map<string, number>(), cachedBytes = new Map<string, number>(), total = files.reduce((s, f) => s + f.bytes, 0);
+  const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+  const emit = (message: string) => progress({ stage: 'download', loaded: sum(loaded), total, fromCache: sum(cachedBytes), message });
+  return {
+    total,
+    /** ask the source's cache (when it has one) which weight files it holds; also reports (once) when a download cannot be stored */
+    async check(source: PackageSource): Promise<void> {
+      let warned = false;
+      source.onCacheError = (path) => { if (!warned) { warned = true; progress({ stage: 'cache', message: `could not store ${path.replace(/^weights\//, '')} in the local cache (storage full?)` }); } };
+      if (!source.coverage) return;
+      const covered = await source.coverage(files.map((f) => `weights/${f.file}`));
+      for (const f of files) if (covered.get(`weights/${f.file}`)) { loaded.set(f.file, f.bytes); cachedBytes.set(f.file, f.bytes); }
+      emit('checked the local cache');
+    },
+    /** the source reported `l` bytes of `file` (cached: it came from the local cache) */
+    file(file: string, l: number, cached?: boolean): void {
+      loaded.set(file, Math.max(loaded.get(file) ?? 0, l));
+      if (cached) cachedBytes.set(file, Math.max(cachedBytes.get(file) ?? 0, l));
+      emit(file);
+    },
+  };
+}
 
 /** Per decode step: host = writing the step inputs, enqueue = queueing the dispatches (incl. a flush when due), wait = reading the logits (the device finishing the chain), sampling = picking the token. */
 export interface StepTiming { hostMs: number; enqueueMs: number; waitMs: number; samplingMs: number; totalMs: number }
