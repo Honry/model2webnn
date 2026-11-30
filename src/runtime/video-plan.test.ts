@@ -72,3 +72,17 @@ describe('texts', () => {
     expect(noRoomText({ maxLength: 1024, needed: 180 })).toMatch(/no room for this video in the context \(1024 tokens\): even a short clip needs about 180 tokens/);
   });
 });
+
+// The preset a video gets is chosen from the SOURCE size and Detail (chooseGrid) and handed to prepareVideo as `grid`, so the chip, the budget and the runtime agree.
+import { chooseGrid, imageTokenCount } from './protocol.js';
+describe('the grid of a video per Detail (the 15 presets of the Qwen3.5 vision package)', () => {
+  const presets: [number, number][] = [[16, 16], [24, 24], [32, 32], [16, 24], [24, 16], [24, 32], [32, 24], [16, 32], [32, 16], [24, 36], [36, 24], [18, 32], [32, 18], [24, 42], [42, 24]];
+  const tokens = (w: number, h: number, detail: 'low' | 'auto' | 'high') => imageTokenCount(chooseGrid(presets, w, h, 16, detail), 2);
+  it('a small clip (320x240 = 300 patches) is never upscaled far: low, auto and high land on the same 16x24 preset (96 tokens per group)', () => {
+    for (const detail of ['low', 'auto', 'high'] as const) expect(chooseGrid(presets, 320, 240, 16, detail)).toEqual([16, 24]);
+    expect(tokens(320, 240, 'low')).toBe(96);
+  });
+  it('a large 16:9 clip follows Detail: 96 / 144 / 252 tokens per group', () => {
+    expect([tokens(1280, 720, 'low'), tokens(1280, 720, 'auto'), tokens(1280, 720, 'high')]).toEqual([96, 144, 252]);
+  });
+});

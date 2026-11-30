@@ -70,6 +70,8 @@ export function createVideoAttach({ byId, host }) {
             const chip = el("div", "chip vchip"), text = el("span", "chip-text"), remove = el("button", "chip-x");
             text.append(el("b", "", entry.name), el("small", "", entry.summary));
             chip.title = `${entry.name}\nTechnical: ${entry.plan.count} frames at ${entry.plan.sampled ? "uniform times over the clip" : `${entry.fps} per second`}, ${entry.groups} temporal groups, detail ${entry.detail}, grid ${entry.grid.join("x")} = ${entry.tokensPerGroup} vision tokens per group (+ about 12 text tokens each)`;
+            const same = ["low", "auto", "high"].every((level) => chooseGrid(host.presets, entry.width, entry.height, spec.patch_size, level).join() === entry.grid.join());
+            if (same) chip.title += "\nDetail changes nothing for this clip: it is small, so every level lands on the same preset.";   // a picture is never upscaled far (chooseGrid), whatever the level
             remove.type = "button"; remove.title = "Remove this video"; remove.setAttribute("aria-label", "Remove this video"); remove.append(icon("close"));
             remove.onclick = () => { api.remove(index); };
             chip.append(videoThumb(entry.poster, 40), text, remove);
