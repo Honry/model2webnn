@@ -3,7 +3,7 @@
 // (generate takes the whole conversation: options.turns, the pictures of all its turns in options.images, a signal to stop).
 // What a package offers is fixed when it is compiled (max lengths, prefill chunks, graph variants = KV protocol x compute type x staging rows, blocks per graph): the page offers exactly that,
 // and a change of any session option rebuilds the graphs of the loaded model (LLM.reconfigure) while the weights stay on the device.
-import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
+import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversation, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
 
 import { withTechnical, approxWords } from "./plain-text.js?v=5";
 
@@ -102,6 +102,10 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
     log("tokenizer_loaded", "Tokenizer loaded (transformers.js, from the package)");
     const format = pkg.chatFormat, stop = new Set(pkg.model.eos_token_ids);
     let llm = null, current = null;
+    // KV cache reuse across turns (docs/models/kv-reuse.md): the conversation is kept as the ids that were really fed (Conversation), so that every turn's prompt starts with what the KV cache holds and the runtime prefills only the new part.
+    // `convIds` = the page's turn ids of the answered turns the Conversation holds; when the page's history is not exactly those turns plus a new one (older turns were dropped, a new chat) the prompt is rendered from text once.
+    let conversation = null, convSystem = "", convIds = [];
+    const resetConversation = () => { llm?.resetCache?.(); conversation?.clear(); convIds = []; };
     const model = pkg.model, cacheLayers = (model.kv_producer?.length ? model.kv_producer.filter((p) => p < 0).length : model.num_layers) - model.layer_types.filter((t) => t === "linear_attention").length;
     document.querySelectorAll(".layerCount").forEach((e) => (e.textContent = model.num_layers));
     document.querySelectorAll(".layerCountMinusOne").forEach((e) => (e.textContent = model.num_layers - 1));
@@ -142,7 +146,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         } };
         const reused = !!llm;
         report({ stage: "begin", fresh: !llm });   // a load (download + upload) or a reconfigure (graphs only)
-        if (llm) await llm.reconfigure(session);
+        if (llm) { await llm.reconfigure(session); conversation?.clear(); convIds = []; }   // other graphs: the cache starts empty
         else {
             const query = new URLSearchParams(location.search);   // ?parallelDownloads=4&downloadSegments=4: see download.html for good values
             llm = await loadModel(url, { device: deviceType, parallelDownloads: +query.get("parallelDownloads") || undefined, downloadSegments: +query.get("downloadSegments") || undefined,
@@ -206,7 +210,16 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         }
         let nextVideo = 0;
         const promptTurns = videos.length ? turns.map((turn) => (turn.videos ? { ...turn, videos: Array.from({ length: Array.isArray(turn.videos) ? turn.videos.length : turn.videos }, () => videoTexts[nextVideo++]) } : turn)) : turns;
-        const ids = tokenizer.encode(promptOf(promptTurns, options.system));
+        // the prompt: from the Conversation (the ids that were fed) when the page's history continues it, else rendered from the turns' text (the first turn, after dropped turns, a new chat, the live view)
+        const useConversation = !!format && !quiet && turns.every((turn) => turn.id !== undefined);
+        let ids, continued = false;
+        if (useConversation) {
+            const system = options.system ?? "";
+            if (!conversation || convSystem !== system) { conversation = new Conversation(format, tokenizer, { system: options.system, imagePrompt }); convSystem = system; convIds = []; }
+            continued = convIds.length === turns.length - 1 && convIds.every((id, i) => id === turns[i].id);
+            if (continued) { const last = promptTurns[promptTurns.length - 1]; ids = conversation.prompt(last.user, { images: last.images ?? 0, videos: Array.isArray(last.videos) ? last.videos : undefined }); }
+            else { conversation.clear(); ids = tokenizer.encode(promptOf(promptTurns, options.system)); }
+        } else ids = tokenizer.encode(promptOf(promptTurns, options.system));
         const total = ids.length + images.reduce((n, image) => n + image.tokens - 1, 0);   // the pad token of every image becomes `tokens` tokens
         if (total >= session.maxLength - 1) throw new Error(`prompt has ${total} tokens but max length is ${session.maxLength}`);
         showText("");
@@ -214,26 +227,32 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         log("generation_started", `Generation started: max length ${session.maxLength}, ${total} prompt tokens in ${chunks} chunk(s) (${plan.join("+")}), up to ${maxNewTokens} new tokens`, { max_length: session.maxLength, prompt_tokens: total, prefill_chunks: chunks, prefill_plan: plan, variant: session.variant.id, image_tokens: total - ids.length + images.length, turns: turns.length, images: images.length });
         setStatus("prefill");
         const start = performance.now(), generated = [];
-        for await (const token of llm.generate(ids, { maxNewTokens, images, videos, signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
-            if (stop.has(token)) break;
+        let endedBy = null;
+        for await (const token of llm.generate(ids, { maxNewTokens, images, videos, ...(quiet || options.reuse === false ? { reuse: false } : {}), signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
+            if (stop.has(token)) { endedBy = token; break; }
             generated.push(token);
             if (generated.length === 1) options.onFirstToken?.({ prefillMs: llm.stats.prefillMs, visionMs: llm.stats.visionMs ?? 0 });   // the runtime has set the prefill time (vision encode included) before it yields the first token
             showText(tokenizer.decode(generated), generated.length);   // the count feeds the live numbers of the page
             setStatus(`decode step ${generated.length}${options.autoMax ? "" : `/${maxNewTokens}`}`);
         }
         const stopped = !!options.signal?.aborted, answer = tokenizer.decode(generated);
-        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
+        if (useConversation && (!stopped || generated.length)) {   // a stopped answer counts with the tokens that were generated; one stopped before its first token is undone by the page
+            conversation.commit(ids, endedBy === null ? generated : [...generated, endedBy]);
+            convIds = turns.map((turn) => turn.id);
+        }
+        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, reusedTokens: llm.stats.reusedTokens ?? 0, cachedTokens: llm.stats.cachedTokens ?? 0, prefillTokens: llm.stats.prefillTokens ?? total, reuse: !(quiet || options.reuse === false), continued, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
         if (stopped && !generated.length) {   // stopped during the prefill: no tokens, nothing to report but the prompt
             log("generation_stopped", `Generation stopped during the prefill after ${seconds(performance.now() - start)}`, { max_length: session.maxLength, prompt_tokens: total });
             setStatus("ready");
             return { ...summary, imageTokens: 0, prefillMs: 0, visionMs: 0, buildMs: 0, preprocessMs: 0, tpotMs: 0, tps: 0, inferenceMs: performance.now() - start, grid: null, pixels: "", detail: "" };
         }
         const inferenceMs = performance.now() - start, s = llm.stats, steps = s.steps;
+        const reusedNow = s.reusedTokens ?? 0, prefilledNow = s.prefillTokens ?? total, reuseText = reusedNow > 0 ? `, reused ${reusedNow} of ${total} prompt tokens (prefilled ${prefilledNow})` : options.reuse === false ? ", cache reuse off" : "";
         const avg = (key) => (steps.length ? steps.reduce((sum, step) => sum + step[key], 0) / steps.length : 0);
         const tpot = avg("totalMs"), tps = tpot ? 1000 / tpot : 0, prefillMs = s.prefillMs;
         const dispatches = 1 + Math.ceil((pkg.model.num_layers - 1) / session.blocksPerGraph) + 2, kv = session.variant.kv_style === "staged" ? `KV staged ${session.variant.staging_rows}` : `KV ${session.variant.kv_style}`;
         setCell("sum-build", seconds(session.buildMs), "graph build of this session (all graphs of the package variant)");
-        setCell("sum-prefill", seconds(prefillMs), `${total} prompt tokens in ${chunks} chunk(s): ${plan.join("+")}${images.length || videos.length ? `; image tower ${seconds(llm.stats.visionMs ?? 0)}${llm.stats.visionBuildMs ? ` + graph build ${seconds(llm.stats.visionBuildMs)}` : ""} (inside)` : ""}`);
+        setCell("sum-prefill", seconds(prefillMs), `${total} prompt tokens${reusedNow > 0 ? `, ${reusedNow} reused, ${prefilledNow} prefilled in` : " in"} ${llm.planFor(prefilledNow).length} chunk(s): ${llm.planFor(prefilledNow).join("+")}${images.length || videos.length ? `; image tower ${seconds(llm.stats.visionMs ?? 0)}${llm.stats.visionBuildMs ? ` + graph build ${seconds(llm.stats.visionBuildMs)}` : ""} (inside)` : ""}`);
         setCell("sum-decode", `${rounded(tpot)} ms/token`, `${rounded(tps)} tokens/s over ${steps.length} decode steps`);
         setCell("sum-inference", seconds(inferenceMs));
         setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", `${total} prompt tokens · ${chunks} chunk${chunks > 1 ? "s" : ""}`);
@@ -248,8 +267,8 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
             ["Total = TPOT", rounded(tpot), "time per generated token", "total"],
         ]);
         const first = s.stepMs.slice(0, 4).map(rounded).join(", ");
-        log("generation_finished", `Generated ${generated.length} tokens: TTFT ${seconds(prefillMs)}, TPOT ${rounded(tpot)} ms/token (${rounded(tps)} tokens/s); first decode steps ms: ${first}${stopped ? " (stopped)" : ""}`,
-            { ...(images.length ? { image_tokens: llm.stats.imageTokens, vision_ms: Math.round(llm.stats.visionMs ?? 0), vision_build_ms: Math.round(llm.stats.visionBuildMs ?? 0), grid: imageInfos[0].grid, detail: imageInfos[0].detail, preprocess_ms: Math.round(imageInfos[0].preprocessMs) } : {}), max_length: session.maxLength, prefill_chunk_size: session.chunkSize, prefill_plan: plan, variant: session.variant.id, prompt_tokens: total, prefill_chunks: chunks, ttft_ms: Math.round(prefillMs), tpot_ms: rounded(tpot),
+        log("generation_finished", `Generated ${generated.length} tokens: TTFT ${seconds(prefillMs)}, TPOT ${rounded(tpot)} ms/token (${rounded(tps)} tokens/s)${reuseText}; first decode steps ms: ${first}${stopped ? " (stopped)" : ""}`,
+            { ...(images.length ? { image_tokens: llm.stats.imageTokens, vision_ms: Math.round(llm.stats.visionMs ?? 0), vision_build_ms: Math.round(llm.stats.visionBuildMs ?? 0), grid: imageInfos[0].grid, detail: imageInfos[0].detail, preprocess_ms: Math.round(imageInfos[0].preprocessMs) } : {}), max_length: session.maxLength, prefill_chunk_size: session.chunkSize, prefill_plan: plan, variant: session.variant.id, prompt_tokens: total, reused_tokens: reusedNow, prefilled_tokens: prefilledNow, cache_reuse: options.reuse !== false, prefill_chunks: chunks, ttft_ms: Math.round(prefillMs), tpot_ms: rounded(tpot),
               tokens_per_second: rounded(tps), decode_steps: steps.length, inference_ms: Math.round(inferenceMs), generated_token_ids: generated, text: answer, kv_flushes: s.flushes, package: url, ...(stopped ? { stopped: true } : {}) });
         setStatus("ready");
         return { ...summary, prefillMs, visionMs: llm.stats.visionMs ?? 0, buildMs: imageInfos.reduce((n, i) => n + i.buildMs, 0), preprocessMs: imageInfos.reduce((n, i) => n + i.preprocessMs, 0),
@@ -258,6 +277,8 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
 
     return {
         getSession, currentSession: () => current, generate, sharedBuildMs: 0, pkg,
+        /** a new chat, or anything that makes the cache useless: forget the conversation and the KV cache */
+        resetConversation,
         /** the image tower of the loaded model (null before the first load or without one): grids, chooseGrid(w, h, detail), ensure(grid) builds the graphs of a preset ahead of its first use */
         get vision() { return llm?.vision ?? null; },
         countPromptTokens: (text) => tokenizer.encode(promptOf([{ user: text }])).length,

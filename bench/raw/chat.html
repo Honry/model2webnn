@@ -763,7 +763,7 @@
         <select id="blocksPerGraphSelect" hidden aria-label="Decode blocks per graph"></select>
         <div class="fl">Compute type<i class="tip" data-tip="Type of the computation inside every graph (the boundaries stay f16).&#10;float32 (default): robust everywhere; the NPU compiler narrows it to f16 anyway.&#10;float16: no f32 anywhere; slightly faster to build and run on the NPU, but RMSNorm x² can overflow on backends that do not fuse it (e.g. GPU).">i</i></div>
         <select id="computeTypeSelect" hidden aria-label="Compute type"></select>
-        <div class="fl">KV update<i class="tip" data-tip="staged (default): decode writes a small staging buffer; a flush graph updates the main cache every N tokens.&#10;one-hot: the whole cache is rewritten every step.&#10;scatterND / tensorScatter: in-graph scatter of the new rows.">i</i></div>
+        <div class="fl">KV update<i class="tip" data-tip="staged (default): decode writes a small staging buffer; a flush graph updates the main cache every N tokens.&#10;one-hot: the whole cache is rewritten every step.&#10;scatterND / tensorScatter: in-graph scatter of the new rows.&#10;tensorScatter: not reused across turns (every turn prefills the whole conversation).">i</i></div>
         <select id="kvStyleSelect" hidden aria-label="KV update"></select>
         <div class="fl">Staging rows<i class="tip" data-tip="Tokens between flushes of the staging buffer (staged only).">i</i></div>
         <select id="stagingRowsSelect" hidden aria-label="Staging rows"></select>
@@ -992,6 +992,9 @@
         <tr><td data-tip="Fetch the embedding table and all layers of weights and upload them to device MLTensors (network / disk bound)."><span class="dotted">Load weights</span></td><td id="sum-load">–</td></tr>
         <tr><td data-tip="builder.build of every subgraph (decode + prefill head / block / tail, flush, lm_head)."><span class="dotted">Build (compile) graphs</span></td><td id="sum-build">–</td></tr>
         <tr><td data-tip="Tokenizer + loading the weights + building, until the page was ready."><span class="dotted">Startup total</span></td><td id="sum-startup">–</td></tr>
+        <tr><td data-tip="How many tokens the whole prompt had: the conversation so far + your new message (a picture or video counts with its tokens)."><span class="dotted">Prompt tokens</span></td><td id="sum-prompt">–</td></tr>
+        <tr><td data-tip="Earlier turns are already in the model's memory, so only the new part is processed.&#10;Technical: KV cache reuse (reuse=0 in the URL turns it off)."><span class="dotted">Reused from the previous turn</span></td><td id="sum-reused">–</td></tr>
+        <tr><td data-tip="The tokens of the prompt that were processed now (the rest was reused)."><span class="dotted">Prefilled now</span></td><td id="sum-prefilled">–</td></tr>
         <tr><td data-tip="From your message to the first word: host preparation + all prefill dispatches + reading back the logits (with a picture: including the vision encode). Also called time to first token (TTFT)."><span class="dotted">Prefill (TTFT)</span></td><td id="sum-prefill">–</td></tr>
         </tbody>
         <tbody id="sumImages"></tbody>
@@ -1007,6 +1010,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201m"></script>
+<script type="module" src="chat.js?v=20261201n"></script>
 </body>
 </html>

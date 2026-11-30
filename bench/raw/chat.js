@@ -23,6 +23,8 @@
 // URL parameters (long name | legacy alias; the session options kvStyle, stagingRows, blocksPerGraph, prefillBlocksPerGraph, prefillChunkSizes, computeType can also be picked on the page):
 //   device=npu|gpu     maxLength = 1024 (= pastLength|P + 1)     prefillChunkSize|chunk = 256     maxNewTokens|maxNew = (default: the answer may use the rest of the cache)     layers|L = 36
 //   video=<url, relative to this page or absolute>   a video attached to the message (packages with video input: Qwen3.5 with an image tower; e.g. video=samples/sample-squares.webm)   videoFps=0.5|1|2   frames per second of the clip that are sampled (default 1)
+//   reuse=0   do not reuse the KV cache across turns (default: on; packages with a chat format: every turn prefills only what is new)   turns=<n>   with autoRun: after the first answer send n - 1 scripted follow-ups (one after the other)
+//   followups=<message 1>|<message 2>|...   the follow-up messages (default texts when only turns is given); every turn logs "turn i/n: TTFT .. · tokens/s · prompt .. (reused .., prefilled ..) + output .." in the result block
 //   system=<text>   a system prompt for the whole conversation (packages with a chat format)   question=<text>   the message in the box   image=<url>   a picture attached to it (packages with an image tower)   detail=auto|low|high
 //   prompt=...  |  promptFile=long-prompt.txt&promptChars=N (the first N characters of a text file + an instruction)     autoRun|auto = 1 (load immediately, generate once, finish; otherwise the page waits for the "Load model" button)
 //   kvStyle=staged (default: decode updates a small staging buffer, flushed into the main cache every stagingRows=64 steps) | onehot (whole-cache update) | scatterND (in-graph KV update as scatterND, value cache in natural layout)   kvInPlace=1 (KV update writes into the tensor it reads, no second cache)   tag=<label for the result file>     parallelDownloads=6 (weight files downloaded at the same time into the OPFS cache)
@@ -31,7 +33,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=19";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=20";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -45,6 +47,7 @@ import { createCameraUi } from "./camera-ui.js?v=2";
 import { createFileAttach } from "./file-attach.js?v=3";
 import { createVideoAttach } from "./video-attach.js?v=2";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
+import { parseFollowups, reuseText, reuseTip, turnLine } from "./turn-script.js?v=1";
 import { composeUserText } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=9";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
@@ -71,6 +74,7 @@ const defaultMaxLength = query.get("maxLength") ? +query.get("maxLength") : +par
 
 const layerCount = +param("layers", "L", 36);
 const autoRun = param("autoRun", "auto", "0") === "1";
+const reuseOn = param("reuse", null, "1") !== "0";   // reuse=0: every turn prefills the whole conversation (A/B test of the KV cache reuse)
 const resultTag = param("tag", null, "");
 // profile=1: after a generation, time the decode step in segments (head / blocks / tail / lm_head, each followed by a sync) and as one chain; shown in the "Decode segment profile" card.
 // It makes the residual / final-hidden tensors readable (the syncs read them), so it is a page-load option, not a session option.
@@ -1321,7 +1325,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     // ---- the conversation: the turns stay on the page; every send re-reads the whole history (no KV reuse across turns)
     let model = null;
     const conversation = createConversation(byId("conversation"), { onView: (image, from) => attachments?.view(image, from), jumpButton: byId("jumpLatest") });
-    const turns = [];   // { text, images: [{ bitmap, name, detail, grid, tokens, ... }], assistant (the answer, also a stopped one), dropped, elements: [message elements] }
+    let turnCounter = 0, lastResult = null;
+    const turns = [];   // { id, text, images: [{ bitmap, name, detail, grid, tokens, ... }], assistant (the answer, also a stopped one), dropped, elements: [message elements] }
     const system = query.get("system") || undefined;   // system=<text>: a system prompt for the whole conversation (packages with a chat format)
     const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const setHint = (text, warn = false, detail = "") => {   // a warning shows above the composer (with the technical text behind "Details"); the standing hint is the tooltip of the (i) next to the send button
@@ -1340,7 +1345,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const keepFrames = () => +byId("keepFramesSelect").value || 1, NO_OMIT = new Set();
     const imagesOf = (turn, omit) => (omit.has(turn) ? turn.images.filter((image) => !image.camera) : turn.images);
     const userText = (turn) => composeUserText(turn.text, turn.files ?? []);   // the typed text, then a fenced block per attached file
-    const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { user: shown.length < turn.images.length ? `${userText(turn)}\n${LEFT_OUT_NOTE}` : userText(turn), images: shown.length, ...(turn.videos?.length ? { videos: turn.videos.map((video) => video.prompt) } : {}), ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
+    const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { id: turn.id, user: shown.length < turn.images.length ? `${userText(turn)}\n${LEFT_OUT_NOTE}` : userText(turn), images: shown.length, ...(turn.videos?.length ? { videos: turn.videos.map((video) => video.prompt) } : {}), ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
     const imageExtra = (list, omit = NO_OMIT) => list.reduce((n, turn) => n + imagesOf(turn, omit).reduce((m, image) => m + image.tokens - 1, 0), 0);   // the pad token of a picture becomes `tokens` tokens
     // the prompt room a video may use now: the max length minus the answer's reserve minus the history and the message without its video (before the first load only a guess: the tokenizer is not there yet)
     const videoBudgetNow = () => {
@@ -1493,6 +1498,10 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         const capacity = capacityOf(session), { used, full } = rowsUsed(result.promptTokens, result.generated, capacity);
         setCell("sum-tokens", `${result.promptTokens}${visualLabel(result)} + ${result.generated}`);
         lastTurn = { used, full, capacity, limit: session.maxLength }; showCache();
+        lastResult = result;
+        byId("sum-prompt").textContent = String(result.promptTokens);
+        byId("sum-reused").textContent = result.reuse === undefined ? "–" : String(result.reusedTokens ?? 0);
+        byId("sum-prefilled").textContent = result.prefillTokens === undefined ? String(result.promptTokens) : String(result.prefillTokens);
         byId("chip-images").hidden = !(result.images ?? []).length && !result.videoTokens; byId("chip-images-v").textContent = result.videoTokens ? `${result.videoTokens} video tok` : `${result.imageTokens ?? 0} tok`;
         renderImageRows(byId("sumImages"), result.images ?? [], packagePeek?.model.vision, result.visionMs);
         return full;
@@ -1513,6 +1522,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         result.prefillMs > 0 && { value: seconds(result.prefillMs), label: "TTFT", kind: "ttft", level: perfLevel("ttft", result.prefillMs), tip: `Time to first token: how long the prompt took to process before the first token appeared.\n${perfLegend("ttft")}` },
         result.tps > 0 && { value: String(rounded(result.tps)), unit: "tokens/s", kind: "speed", level: perfLevel("tps", result.tps), tip: `Decode speed.\n${perfLegend("tps")}\nTechnical: TPOT ${rounded(result.tpotMs)} ms/token` },
         { value: `${result.promptTokens}${visualLabel(result)} + ${result.generated}`, unit: "tokens", kind: "tokens", tip: "Prompt tokens + generated tokens." },
+        reuseText(result) && { label: reuseText(result), kind: "reuse", tip: reuseTip() },
         full && { label: "context full: answer cut", warn: true, tip: "The answer stopped because the context (max length) was full." }].filter(Boolean);
 
     /** which turns the next prompt contains: the live history + the new message must fit the cache with the answer reserved; the OLDEST whole turns go first (the system prompt and the newest message never).
@@ -1575,7 +1585,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
                 notice = conversation.addNotice(`Older messages were dropped to fit the context length (${session.maxLength} tokens).`, { after: plan.dropped[plan.dropped.length - 1].elements.at(-1), detail: `Dropped ${plural(plan.dropped.length, "oldest turn", "oldest turns")} to fit max length ${session.maxLength}.` });
                 log("history_trimmed", `Dropped ${plan.dropped.length} oldest turn(s) to fit max length ${session.maxLength}`, { dropped_turns: plan.dropped.length, kept_turns: plan.kept.length, max_length: session.maxLength });
             }
-            turn = { text, files: fileAttach.take(), images: attachments ? attachments.take() : [], videos: videoAttach ? videoAttach.take() : [], assistant: undefined, dropped: false, elements: [] };
+            turn = { id: ++turnCounter, text, files: fileAttach.take(), images: attachments ? attachments.take() : [], videos: videoAttach ? videoAttach.take() : [], assistant: undefined, dropped: false, elements: [] };
             turn.elements.push(conversation.addUser({ text, images: turn.images, files: turn.files, videos: turn.videos }));
             if (plan.room) turn.elements.push(conversation.addNotice(`Only ${plan.room} tokens are left for the answer: it may be cut. A longer max length is applied at Load.`, { after: turn.elements[0], detail: `Max length ${session.maxLength}; ${plan.room} KV cache rows are left after the prompt.` }));
             promptBox.value = ""; scheduleContext();
@@ -1598,7 +1608,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             for (const old of omit) conversation.markCameraLeftOut(old.elements[0]);   // their thumbnails turn into a muted "camera view left out"
             const sources = [...plan.kept, turn].flatMap((item) => imagesOf(item, omit)).map((image) => ({ source: image.bitmap, name: image.name, detail: image.detail }));   // the pictures of the history are encoded again with the prompt
             const videoSources = [...plan.kept, turn].flatMap((item) => item.videos ?? []).map((video) => ({ frames: video.frames, runtime: video.plan.runtime, grid: video.grid, detail: video.detail, name: video.name }));   // the videos of the history are encoded again with the prompt, like pictures
-            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, videos: videoSources, system,
+            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, videos: videoSources, reuse: reuseOn, system,
                 sampling: greedyBox.checked ? { temperature: 0 } : undefined, autoMax: explicit <= 0,
                 onFirstToken: ({ prefillMs }) => { live.ttftMs = prefillMs; setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", "", { live: true }); },
                 onText: (answer, count) => { if (answer) bubble.setProgress(null); bubble.view.set(answer); noteTokens(count); }, onPrefill: (n, m) => onProgress({ stage: "prefill", loaded: n, total: m }), signal: controller.signal });
@@ -1621,13 +1631,14 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     byId("newChatButton").onclick = () => {
         if (busy) return;
         for (const old of turns.splice(0)) { old.images.forEach((image) => image.bitmap.close?.()); (old.videos ?? []).forEach((video) => videoAttach?.release(video)); }
-        conversation.clear(); resetResults(); setHint(baseHint()); updateContext();
+        conversation.clear(); model?.resetConversation?.(); resetResults(); setHint(baseHint()); updateContext();
     };
     byId("loadButton").onclick = loadModel;
     byId("clearCacheButton").onclick = async () => { await (packageMode ? clearPackageCache(packageEntry.url) : clearWeightCache()); log("cache_cleared", "Weight cache (OPFS) cleared"); setHint("Weight cache cleared: the files are downloaded again at the next Load.", true); setTimeout(() => setHint(baseHint()), 4000); };
     renderRunButton();
     // image=<url>: the picture goes into the composer (a package with an image tower)
     const imageLoaded = query.get("image") && attachments ? attachments.addUrl(new URL(query.get("image"), location.href), query.get("image").split("/").pop()).catch((error) => log("fatal", "Image failed: " + error)) : null;
+    const followups = parseFollowups(query.get("followups"), query.get("turns"));   // the scripted follow-up messages of an autoRun (none by default)
     const videoLoaded = query.get("video") && videoAttach ? videoAttach.addUrl(new URL(query.get("video"), location.href).href).catch((error) => { log("fatal", "Video failed: " + error); setHint("The video could not be loaded: " + (error?.message ?? error), true); }) : null;   // video=<url>: the clip goes into the composer
     if (liveUi && parseLiveParams(query).camera === "live") { liveUi.show(true); liveUi.start(); }   // camera=live: the live view starts by itself (it loads the model first)
     if (autoRun) {   // autoRun=1: load the model and send the message in the box once (tab=vision&image=<url>&question=<text>[&detail=high]: one picture question; the picture from a URL: ../raw/vision-suite/ocr-small.png)
@@ -1635,7 +1646,15 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         if (model) {
             await imageLoaded; await videoLoaded;
             if (query.get("tab") === "vision" && !(attachments && attachments.items.length)) log("done", "tab=vision with autoRun needs image=<url>");
-            else await send();
+            else {
+                await send();
+                if (lastResult) log("turn_result", turnLine(1, 1 + followups.length, lastResult));
+                for (const [i, message] of followups.entries()) {   // turns=<n>&followups=a|b: the next scripted messages, each after the previous answer
+                    if (turns.at(-1)?.assistant === undefined) { log("warning", "A scripted turn got no answer: the script stops here."); break; }
+                    lastResult = null; promptBox.value = message; await send();
+                    if (lastResult) log("turn_result", turnLine(i + 2, 1 + followups.length, lastResult));
+                }
+            }
         }
         log("done", "Done");
     }
