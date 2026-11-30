@@ -2,7 +2,7 @@
 
 A chat turn normally starts with the whole conversation as one prompt. The runtime keeps the token ids whose K / V rows are in the KV cache and prefills only what is new: the second turn pays the prefill of the
 new user message instead of the prefill of the whole history, and a Qwen3.5 picture or video of an earlier turn is not encoded again. Decode speed does not change. It works for all four families
-(Qwen3, Aion, Gemma 4, Qwen3.5) and is ON by default. Design: [docs/superpowers/specs/2026-11-30-kv-reuse-design.md](../superpowers/specs/2026-11-30-kv-reuse-design.md).
+(Qwen3, Aion, Gemma 4, Qwen3.5) and is ON by default. Design: [docs/superpowers/specs/2026-11-30-kv-reuse-design.md](../superpowers/specs/2026-11-30-kv-reuse-design.md). The idea in one page: [kv-reuse-explained.md](kv-reuse-explained.md).
 
 ## API
 
