@@ -32,6 +32,12 @@ function thumbnail(bitmap, size) {
     canvas.getContext("2d").drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, pixels, pixels);
     return canvas;
 }
+/** a video's poster (a canvas of its first moments, copied) with a small play badge; the height comes from `size` (px), the width from the clip's aspect ratio */
+export function videoThumb(poster, size) {
+    const box = el("span", "vthumb"), canvas = el("canvas", "vposter");
+    box.style.setProperty("--vh", `${size}px`); canvas.width = poster.width; canvas.height = poster.height; canvas.getContext("2d").drawImage(poster, 0, 0);
+    box.append(canvas, el("span", "play")); return box;
+}
 export const imageSummary = (image) => `${image.tokens} image tokens (${image.grid.join("x")}, ${image.detail})`;
 
 export function createConversation(list, { onView = null, jumpButton = null } = {}) {
@@ -52,6 +58,7 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                 if (onView) { item.tabIndex = 0; item.setAttribute("role", "button"); item.title = "Click to see the picture as the model sees it"; item.onclick = () => onView(image, item); item.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onView(image, item); } }; }
                 bubble.append(item);
             }
+            for (const video of turn.videos ?? []) { const item = el("div", "attached video"); item.append(videoThumb(video.poster, 56), el("span", "attached-text", `${video.name} · ${video.summary}`)); bubble.append(item); }   // the poster with a play badge and the same line as the chip
             for (const file of turn.files ?? []) { const item = el("div", "attached file"); item.append(icon("lines"), el("span", "attached-text", `${file.name} · ${file.tokens} tokens${file.note ? " (cut)" : ""}`)); bubble.append(item); }   // the text of a file is in the prompt, not in the bubble
             bubble.append(el("div", "text", turn.text));
             message.append(bubble);
@@ -174,7 +181,7 @@ export function createAttachments(host) {
     function updateDetailHints() {
         const picture = state.items.at(-1) ?? null, select = byId("detailSelect");
         const hints = detailHints({ presets: state.presets, patch: spec.patch_size, merge: spec.merge_size, budgets: DETAIL_PATCHES, choose: chooseGrid, picture: picture && { width: picture.width, height: picture.height } });
-        select.dataset.tip = hints.group;
+        select.dataset.tip = hints.group + (host.video ? "\nVideo: the same level applies to every frame of a video." : "");
         for (const option of select.options) option.dataset.tip = hints.options[option.value] ?? "";
     }
     function render() {

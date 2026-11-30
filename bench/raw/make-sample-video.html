@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Make the sample video</title>
+<!-- Draws a small deterministic clip on a canvas and records it with MediaRecorder (WebM, no library, no ffmpeg): a coloured square that crosses the picture, a new colour every 3 seconds, and a counter of the seconds.
+     Open it in a browser and press Record (it downloads sample-squares.webm), or let bench/tools/make-sample-video.mjs do it headless and write bench/raw/samples/sample-squares.webm. -->
+<body style="font:14px system-ui;margin:16px">
+<canvas id="c" width="320" height="240" style="border:1px solid #ccc"></canvas>
+<p><button id="rec">Record 12 s</button> <span id="state">ready</span></p>
+<script>
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d"), COLORS = ["#d93025", "#188038", "#1a73e8", "#f9ab00"], NAMES = ["red", "green", "blue", "yellow"];
+function frame(t) {   // t in seconds: everything on the picture is a function of t
+    ctx.fillStyle = "#f1f3f4"; ctx.fillRect(0, 0, 320, 240);
+    ctx.fillStyle = "#dadce0"; ctx.fillRect(0, 200, 320, 40);
+    const k = Math.min(3, Math.floor(t / 3)), x = 20 + ((t % 3) / 3) * 220;
+    ctx.fillStyle = COLORS[k]; ctx.fillRect(x, 100, 60, 60);
+    ctx.fillStyle = "#202124"; ctx.font = "bold 28px sans-serif"; ctx.fillText(`${Math.floor(t)} s`, 16, 42);
+    ctx.font = "16px sans-serif"; ctx.fillText(`${NAMES[k]} square`, 16, 226);
+}
+async function record(seconds = 12) {
+    const stream = canvas.captureStream(10), chunks = [], recorder = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp8", videoBitsPerSecond: 300000 });
+    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    const stopped = new Promise((resolve) => (recorder.onstop = resolve));
+    const start = performance.now(); frame(0); recorder.start();
+    await new Promise((resolve) => { const timer = setInterval(() => { const t = (performance.now() - start) / 1000; if (t >= seconds) { clearInterval(timer); resolve(); } else frame(t); }, 50); });
+    recorder.stop(); await stopped;
+    return new Blob(chunks, { type: "video/webm" });
+}
+window.makeClip = async (seconds) => {   // base64 of the WebM (for the headless script)
+    const blob = await record(seconds), bytes = new Uint8Array(await blob.arrayBuffer());
+    let text = ""; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(text);
+};
+document.getElementById("rec").onclick = async () => {
+    const state = document.getElementById("state"); state.textContent = "recording…";
+    const blob = await record(12), link = document.createElement("a");
+    link.href = URL.createObjectURL(blob); link.download = "sample-squares.webm"; link.click(); state.textContent = `done (${Math.round(blob.size / 1024)} KB)`;
+};
+frame(0);
+</script>

@@ -1,13 +1,13 @@
 export declare const MAX_TEXT_BYTES: number;
 export declare const MAX_PDF_PAGES: number;
 export declare const TEXT_EXTENSIONS: string[];
-export declare const acceptList: (options: { vision: boolean }) => string;
+export declare const acceptList: (options: { vision: boolean; video?: boolean }) => string;
 export declare function fileKind(name: string, mime?: string): 'image' | 'pdf' | 'text' | 'video' | 'audio' | 'unknown';
 export declare function looksBinary(bytes: ArrayLike<number>): boolean;
 export declare function fenceBlock(name: string, content: string): string;
 export declare function composeUserText(text: string, files?: { name: string; text?: string; note?: string }[]): string;
 export declare function truncateToTokens(text: string, max: number, count: (text: string) => number): { text: string; tokens: number; truncated: boolean };
 export declare function parsePageRange(spec: string, total: number, max?: number): number[] | null;
-export declare function rejection(kind: string, options?: { vision?: boolean }): string | null;
+export declare function rejection(kind: string, options?: { vision?: boolean; video?: boolean }): string | null;
 export declare function problemText(problem: string, details?: { name?: string; size?: number }): string;
 export declare function formatSize(bytes: number): string;

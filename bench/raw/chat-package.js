@@ -193,7 +193,20 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
             log("image_prepared", `Image ${prepared.width}x${prepared.height} (detail ${detail}) -> grid ${prepared.grid.join("x")} (${imageInfos.at(-1).pixels} px, ${prepared.tokens} image tokens), preprocessed in ${Math.round(preprocessMs)} ms${buildMs ? `, graphs of the grid built in ${seconds(buildMs)}` : ""}`,
                 { width: prepared.width, height: prepared.height, detail, grid: prepared.grid, image_tokens: prepared.tokens, preprocess_ms: Math.round(preprocessMs), build_ms: Math.round(buildMs) });
         }
-        const ids = tokenizer.encode(promptOf(turns, options.system));
+        // videos: [{ frames (canvases), runtime: { fps, frameIndices }, grid, detail, name }] in the order of the turns' videos (turn.videos: their prompt texts or a count); the prompt text of each comes from the runtime
+        const videos = [], videoInfos = [], videoTexts = [];
+        for (const { frames, runtime, grid, detail = "auto", name = "" } of options.videos ?? []) {
+            if (!llm.vision || !llm.prepareVideo) throw new Error("this model cannot read videos (no image tower, or not a Qwen3.5 package)");
+            const started = performance.now(), prepared = llm.prepareVideo(frames, { fps: runtime.fps, frameIndices: runtime.frameIndices, grid, detail });
+            const preprocessMs = performance.now() - started, buildMs = await llm.vision.ensure(prepared.grid);
+            videos.push(prepared); videoTexts.push(llm.videoPrompt(prepared));
+            videoInfos.push({ name, detail, grid: prepared.grid, frames: frames.length, groups: prepared.groups.length, tokens: prepared.tokens, preprocessMs, buildMs });
+            log("video_prepared", `Video ${frames.length} frames (detail ${detail}) -> ${prepared.groups.length} temporal groups on grid ${prepared.grid.join("x")} (${prepared.tokens} video tokens), preprocessed in ${Math.round(preprocessMs)} ms${buildMs ? `, graphs of the grid built in ${seconds(buildMs)}` : ""}`,
+                { frames: frames.length, detail, grid: prepared.grid, groups: prepared.groups.length, video_tokens: prepared.tokens, preprocess_ms: Math.round(preprocessMs), build_ms: Math.round(buildMs) });
+        }
+        let nextVideo = 0;
+        const promptTurns = videos.length ? turns.map((turn) => (turn.videos ? { ...turn, videos: Array.from({ length: Array.isArray(turn.videos) ? turn.videos.length : turn.videos }, () => videoTexts[nextVideo++]) } : turn)) : turns;
+        const ids = tokenizer.encode(promptOf(promptTurns, options.system));
         const total = ids.length + images.reduce((n, image) => n + image.tokens - 1, 0);   // the pad token of every image becomes `tokens` tokens
         if (total >= session.maxLength - 1) throw new Error(`prompt has ${total} tokens but max length is ${session.maxLength}`);
         showText("");
@@ -201,7 +214,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         log("generation_started", `Generation started: max length ${session.maxLength}, ${total} prompt tokens in ${chunks} chunk(s) (${plan.join("+")}), up to ${maxNewTokens} new tokens`, { max_length: session.maxLength, prompt_tokens: total, prefill_chunks: chunks, prefill_plan: plan, variant: session.variant.id, image_tokens: total - ids.length + images.length, turns: turns.length, images: images.length });
         setStatus("prefill");
         const start = performance.now(), generated = [];
-        for await (const token of llm.generate(ids, { maxNewTokens, images, signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
+        for await (const token of llm.generate(ids, { maxNewTokens, images, videos, signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
             if (stop.has(token)) break;
             generated.push(token);
             if (generated.length === 1) options.onFirstToken?.({ prefillMs: llm.stats.prefillMs, visionMs: llm.stats.visionMs ?? 0 });   // the runtime has set the prefill time (vision encode included) before it yields the first token
@@ -209,7 +222,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
             setStatus(`decode step ${generated.length}${options.autoMax ? "" : `/${maxNewTokens}`}`);
         }
         const stopped = !!options.signal?.aborted, answer = tokenizer.decode(generated);
-        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos };
+        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
         if (stopped && !generated.length) {   // stopped during the prefill: no tokens, nothing to report but the prompt
             log("generation_stopped", `Generation stopped during the prefill after ${seconds(performance.now() - start)}`, { max_length: session.maxLength, prompt_tokens: total });
             setStatus("ready");
@@ -220,7 +233,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         const tpot = avg("totalMs"), tps = tpot ? 1000 / tpot : 0, prefillMs = s.prefillMs;
         const dispatches = 1 + Math.ceil((pkg.model.num_layers - 1) / session.blocksPerGraph) + 2, kv = session.variant.kv_style === "staged" ? `KV staged ${session.variant.staging_rows}` : `KV ${session.variant.kv_style}`;
         setCell("sum-build", seconds(session.buildMs), "graph build of this session (all graphs of the package variant)");
-        setCell("sum-prefill", seconds(prefillMs), `${total} prompt tokens in ${chunks} chunk(s): ${plan.join("+")}${images.length ? `; image tower ${seconds(llm.stats.visionMs ?? 0)}${llm.stats.visionBuildMs ? ` + graph build ${seconds(llm.stats.visionBuildMs)}` : ""} (inside)` : ""}`);
+        setCell("sum-prefill", seconds(prefillMs), `${total} prompt tokens in ${chunks} chunk(s): ${plan.join("+")}${images.length || videos.length ? `; image tower ${seconds(llm.stats.visionMs ?? 0)}${llm.stats.visionBuildMs ? ` + graph build ${seconds(llm.stats.visionBuildMs)}` : ""} (inside)` : ""}`);
         setCell("sum-decode", `${rounded(tpot)} ms/token`, `${rounded(tps)} tokens/s over ${steps.length} decode steps`);
         setCell("sum-inference", seconds(inferenceMs));
         setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", `${total} prompt tokens · ${chunks} chunk${chunks > 1 ? "s" : ""}`);

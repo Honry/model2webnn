@@ -7,7 +7,7 @@
 //   composeUserText(text, files)       the typed text, then one block per file ({ name, text, note? })
 //   truncateToTokens(text, max, count) the longest start of the text with count(start) <= max: { text, tokens, truncated }
 //   parsePageRange(spec, total, max)   "1-3, 5" -> [1, 2, 3, 5] (at most `max` pages, inside 1..total) or null
-//   rejection(kind, { vision })        the plain message for a kind the model cannot read, or null
+//   rejection(kind, { vision, video })  the plain message for a kind the model cannot read, or null
 //   problemText(problem, details)      the plain message for too large / unreadable / binary / empty PDF
 //   formatSize(bytes)                  "12 KB"
 export const MAX_TEXT_BYTES = 2 * 1024 * 1024;   // a text file may be this large
@@ -18,8 +18,8 @@ const TEXT_MIME = /^text\/|^application\/(json|xml|javascript|x-javascript|types
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"], VIDEO_EXTENSIONS = ["mp4", "mov", "webm", "mkv", "avi", "m4v"], AUDIO_EXTENSIONS = ["mp3", "wav", "ogg", "m4a", "flac", "aac", "opus"];
 const extensionOf = (name) => { const base = String(name ?? "").split(/[\\/]/).pop(), dot = base.lastIndexOf("."); return dot >= 0 ? base.slice(dot + 1).toLowerCase() : base.toLowerCase(); };
 
-/** the file input's accept list: text and PDF always, pictures only when the model can read them */
-export const acceptList = ({ vision }) => [...(vision ? ["image/*"] : []), ".pdf", ...TEXT_EXTENSIONS.map((e) => `.${e}`)].join(",");
+/** the file input's accept list: text and PDF always, pictures only when the model can read them, videos only when it can read those (Qwen3.5 with an image tower) */
+export const acceptList = ({ vision, video = false }) => [...(vision ? ["image/*"] : []), ...(video ? ["video/*", ".mp4", ".webm", ".mov", ".m4v"] : []), ".pdf", ...TEXT_EXTENSIONS.map((e) => `.${e}`)].join(",");
 
 export function fileKind(name, mime = "") {
     const ext = extensionOf(name), type = String(mime ?? "").toLowerCase();
@@ -87,8 +87,8 @@ export function parsePageRange(spec, total, max = MAX_PDF_PAGES) {
     return pages.length ? pages.slice(0, max) : null;
 }
 
-export function rejection(kind, { vision = false } = {}) {
-    if (kind === "video") return vision ? "Video input is coming soon." : "This model cannot read video.";
+export function rejection(kind, { vision = false, video = false } = {}) {
+    if (kind === "video") return video ? null : "This model cannot read videos yet — Qwen3.5 can.";
     if (kind === "audio") return "This model cannot read audio.";
     if (kind === "image" && !vision) return "This model cannot read pictures. Pick a model with the image tag.";
     if (kind === "unknown") return "This kind of file is not supported. Text files, PDFs and (for some models) pictures work.";

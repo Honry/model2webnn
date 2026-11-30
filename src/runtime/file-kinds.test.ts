@@ -24,6 +24,8 @@ describe('file kind', () => {
     expect(acceptList({ vision: true })).toMatch(/^image\/\*,\.pdf,\.txt/);
     expect(acceptList({ vision: false })).toMatch(/^\.pdf,\.txt/);
     expect(acceptList({ vision: false })).not.toContain('image/*');
+    expect(acceptList({ vision: true })).not.toContain('video/*');
+    expect(acceptList({ vision: true, video: true })).toMatch(/video\/\*,\.mp4,\.webm,\.mov/);
   });
 });
 
@@ -94,9 +96,10 @@ describe('PDF pages', () => {
 });
 
 describe('plain refusals and problems', () => {
-  it('video: coming soon for a model with an image tower, else a plain no', () => {
-    expect(rejection('video', { vision: true })).toBe('Video input is coming soon.');
-    expect(rejection('video', { vision: false })).toBe('This model cannot read video.');
+  it('video: accepted for a model that reads videos, else a plain no that names the model that can', () => {
+    expect(rejection('video', { vision: true, video: true })).toBeNull();
+    expect(rejection('video', { vision: true })).toBe('This model cannot read videos yet — Qwen3.5 can.');
+    expect(rejection('video', { vision: false })).toBe('This model cannot read videos yet — Qwen3.5 can.');
     expect(rejection('audio', { vision: true })).toBe('This model cannot read audio.');
     expect(rejection('audio', { vision: false })).toBe('This model cannot read audio.');
   });

@@ -22,6 +22,7 @@
 //
 // URL parameters (long name | legacy alias; the session options kvStyle, stagingRows, blocksPerGraph, prefillBlocksPerGraph, prefillChunkSizes, computeType can also be picked on the page):
 //   device=npu|gpu     maxLength = 1024 (= pastLength|P + 1)     prefillChunkSize|chunk = 256     maxNewTokens|maxNew = (default: the answer may use the rest of the cache)     layers|L = 36
+//   video=<url, relative to this page or absolute>   a video attached to the message (packages with video input: Qwen3.5 with an image tower; e.g. video=samples/sample-squares.webm)   videoFps=0.5|1|2   frames per second of the clip that are sampled (default 1)
 //   system=<text>   a system prompt for the whole conversation (packages with a chat format)   question=<text>   the message in the box   image=<url>   a picture attached to it (packages with an image tower)   detail=auto|low|high
 //   prompt=...  |  promptFile=long-prompt.txt&promptChars=N (the first N characters of a text file + an instruction)     autoRun|auto = 1 (load immediately, generate once, finish; otherwise the page waits for the "Load model" button)
 //   kvStyle=staged (default: decode updates a small staging buffer, flushed into the main cache every stagingRows=64 steps) | onehot (whole-cache update) | scatterND (in-graph KV update as scatterND, value cache in natural layout)   kvInPlace=1 (KV update writes into the tensor it reads, no second cache)   tag=<label for the result file>     parallelDownloads=6 (weight files downloaded at the same time into the OPFS cache)
@@ -30,19 +31,21 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=18";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=19";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=20";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=21";
 import { chipGroup, formats } from "./chips.js?v=7";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
 import { createPillRow } from "./pill-row.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=2";
-import { createFileAttach } from "./file-attach.js?v=2";
-import { composeUserText } from "./file-kinds.js?v=1";
+import { createFileAttach } from "./file-attach.js?v=3";
+import { createVideoAttach } from "./video-attach.js?v=1";
+import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
+import { composeUserText } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=9";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=11";
@@ -1034,7 +1037,7 @@ async function run() {
     computeTypeSelect.value = computeType;
     kvStyleSelect.value = kvStyle; stagingRowsSelect.value = urlSessionOptions.stagingRows; blocksSelect.value = urlSessionOptions.blocksPerGraph;
     prefillBlocksSelect.value = urlSessionOptions.prefillBlocksPerGraph || 0; chunkSizesInput.value = urlSessionOptions.chunkSizes.join(",");
-    let chunkGroup = null, cameraUi = null, liveUi = null, fileAttach = null, closeCamOptions = () => {}, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
+    let chunkGroup = null, cameraUi = null, liveUi = null, fileAttach = null, closeCamOptions = () => {}, offerSmaller = () => {}, packageControls = null, attachments = null, videoAttach = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
     // the image tower (a package that has one): loaded with the model, a picture attached to a message gets the grid preset the runtime chooses from its size and the Detail level; graphs of a preset are built on first use.
     // URL: visionGrids=24x24,16x24 (advanced: only these presets may be chosen)   vision=0 | visionGrids=none (load no image tower)   detail=auto|low|high   image=<url> (attached to the first message)   question=<text> (the message; with autoRun it is sent)   tab=vision (kept: autoRun then needs image=)
     const visionSetting = () => {   // true: every preset of the package | [[h, w], ...] the override | null: no image tower
@@ -1078,8 +1081,15 @@ async function run() {
         if (peek.plan.vision && visionSetting() !== null) {   // Qwen3.5 with an image tower: Attach image in the composer
             for (const element of document.querySelectorAll(".vision-only")) element.hidden = false;
             const override = visionSetting(), detail = ["low", "auto", "high"].includes(query.get("detail")) ? query.get("detail") : "auto";
-            attachments = createAttachments({ byId, overlays, log, spec: peek.model.vision, presets: override === true ? peek.plan.vision.presets.map((p) => p.grid) : override, detail,
-                onChange: () => attachmentsChanged(), onDetail: () => syncUrl(), setText: (text) => { byId("prompt").value = text; byId("promptPreset").value = "custom"; attachmentsChanged(); } });
+            attachments = createAttachments({ byId, overlays, log, spec: peek.model.vision, video: peek.model.vision.video_token_id !== undefined, presets: override === true ? peek.plan.vision.presets.map((p) => p.grid) : override, detail,
+                onChange: () => attachmentsChanged(), onDetail: () => { syncUrl(); videoAttach?.refresh(); }, setText: (text) => { byId("prompt").value = text; byId("promptPreset").value = "custom"; attachmentsChanged(); } });
+            if (peek.model.vision.video_token_id !== undefined) {   // Qwen3.5: a video in the composer (video-attach.js); the sampling rate is a small control in Advanced
+                for (const element of document.querySelectorAll(".video-only")) element.hidden = false;
+                chipGroup(byId("videoFpsSelect"), { variant: "segmented", label: "Video frames per second" });
+                byId("videoFpsSelect").value = String(SAMPLE_FPS.includes(+query.get("videoFps")) ? +query.get("videoFps") : 1);
+                videoAttach = createVideoAttach({ byId, host: { spec: peek.model.vision, presets: attachments.presets, detail: () => attachments.detail, fps: () => +byId("videoFpsSelect").value || 1, budget: () => videoBudgetNow(), log, notify: (text, warn) => setHint(text, warn), onChange: () => attachmentsChanged() } });
+                byId("videoFpsSelect").addEventListener("change", () => videoAttach.refresh());
+            }
             cameraUi = createCameraUi({ byId, attachments, log, onChange: () => attachmentsChanged(), onClose: () => { liveUi?.show(false); closeCamOptions(); } });   // the camera: a snapshot is a picture like any other
             const visionSpec = peek.model.vision;
             liveUi = createLiveUi({ byId, camera: cameraUi, attachments, params: parseLiveParams(query), log, host: {   // the live mode: captions of the latest camera frame, no history (live-ui.js, live-loop.js)
@@ -1203,6 +1213,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     else { presetSelect.value = 0; promptBox.value = presets[0].text; }
     if (query.get("question")) { promptBox.value = query.get("question"); presetSelect.value = "custom"; }   // question=<text> (the picture question of the old Vision tab) is the message
     else if (query.get("image") && attachments && !query.get("prompt") && !query.get("promptFile")) { promptBox.value = QUESTIONS.describe; presetSelect.value = "custom"; }
+    else if (query.get("video") && !query.get("prompt") && !query.get("promptFile")) { promptBox.value = "Describe what happens in this video."; presetSelect.value = "custom"; }
     for (const button of document.querySelectorAll("[data-question]")) button.onclick = () => { promptBox.value = QUESTIONS[button.dataset.question]; presetSelect.value = "custom"; scheduleContext(); promptBox.focus(); };
 
     // ---- load progress bars (the stepper in the session card and the empty chat, a line along the top bar) and the bars inside the assistant message while the prompt is read
@@ -1212,6 +1223,10 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         if (p.stage === "begin") { progressUi.begin(p.fresh); return; }
         const visionBuild = p.stage === "build" && /^build vision/.test(p.message ?? "");
         if (activeBubble && p.stage === "prefill") { activeBubble.setProgress(p.total > 1 ? { label: `Reading the prompt · ${p.loaded} / ${p.total}`, fraction: p.loaded / p.total } : { label: "Reading the prompt…", fraction: null }); return; }
+        if (activeBubble && p.stage === "video") {   // the image tower runs once per temporal group: "video 1 of 2: group 3 of 8" (loaded = groups done of all videos)
+            const m = /^video (\d+) of (\d+): group (\d+) of (\d+)/.exec(p.message ?? ""), several = m && +m[2] > 1;
+            activeBubble.setProgress({ label: `Looking at ${several ? `video ${m[1]} of ${m[2]}` : "the video"} · group ${Math.min(p.loaded + 1, p.total)} of ${p.total}`, fraction: p.total ? p.loaded / p.total : null }); return;
+        }
         if (activeBubble && visionBuild) { activeBubble.setProgress({ label: `Preparing the picture · step ${Math.min(p.loaded + 1, p.total)} of ${p.total}`, fraction: p.loaded / p.total }); return; }
         if (!activeBubble) progressUi.event(p);
     };
@@ -1325,8 +1340,14 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const keepFrames = () => +byId("keepFramesSelect").value || 1, NO_OMIT = new Set();
     const imagesOf = (turn, omit) => (omit.has(turn) ? turn.images.filter((image) => !image.camera) : turn.images);
     const userText = (turn) => composeUserText(turn.text, turn.files ?? []);   // the typed text, then a fenced block per attached file
-    const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { user: shown.length < turn.images.length ? `${userText(turn)}\n${LEFT_OUT_NOTE}` : userText(turn), images: shown.length, ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
+    const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { user: shown.length < turn.images.length ? `${userText(turn)}\n${LEFT_OUT_NOTE}` : userText(turn), images: shown.length, ...(turn.videos?.length ? { videos: turn.videos.map((video) => video.prompt) } : {}), ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
     const imageExtra = (list, omit = NO_OMIT) => list.reduce((n, turn) => n + imagesOf(turn, omit).reduce((m, image) => m + image.tokens - 1, 0), 0);   // the pad token of a picture becomes `tokens` tokens
+    // the prompt room a video may use now: the max length minus the answer's reserve minus the history and the message without its video (before the first load only a guess: the tokenizer is not there yet)
+    const videoBudgetNow = () => {
+        const capacity = selectedCapacity(), reserve = reserveOf(capacity, +byId("maxNewTokensInput").value || 0);
+        const own = model ? countConversation(liveTurns(), { text: promptBox.value, files: fileAttach?.files ?? [], images: attachments?.items ?? [], videos: [] }) : 48;
+        return Math.max(0, capacity - reserve - own);
+    };
     const countConversation = (history, message) => { const omit = cameraOmissions(history, message, keepFrames()); return model.countTurns([...history.map((turn) => runtimeTurn(turn, true, omit)), runtimeTurn(message, false, omit)], system) + imageExtra([...history, message], omit); };
     // KV rows: the prompt and the answer must fit. The capacity of a SESSION (the loaded one, or the one a send builds) and the capacity of the max length that is SELECTED now (what the next session will have) come from one rule (context-math.js)
     const capacityOf = (session) => session.pastLength ?? cacheCapacity(session.maxLength);
@@ -1386,8 +1407,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         if (live.active) { setNote(null); const level = contextLevel(live.prompt + live.generated, live.capacity); out.dataset.level = level; setContext(out, live.prompt + live.generated, live.capacity, live.limit); out.title = withTechnical(`The running answer: ${live.prompt} prompt tokens + ${live.generated} generated, of the max length ${live.limit}.${levelHint(level)}`, `${live.prompt + live.generated} of ${live.capacity} KV cache rows.${positionTip(live.capacity, live.limit)}`); return; }
         const capacity = selectedCapacity(), limit = selectedLimit();
         if (!model) { setNote(null); out.dataset.level = "ok"; setContext(out, null, capacity, limit); out.title = withTechnical(`The context holds ${limit} tokens (about ${approxWords(limit)} words): prompt + answer. Token counts appear after the model is loaded.`, `max length ${limit} = ${capacity} KV cache rows`); return; }
-        const explicit = +byId("maxNewTokensInput").value || 0, reserve = reserveOf(capacity, explicit), message = { text: promptBox.value, files: fileAttach?.files ?? [], images: [...(attachments?.items ?? []), ...(cameraUi?.auto && cameraUi.active ? [cameraUi.estimate()].filter(Boolean) : [])] };
-        const idle = !message.text.trim() && !message.images.length && !message.files.length && lastTurn && lastTurn.capacity === capacity;   // nothing being composed: the rows the last turn used
+        const explicit = +byId("maxNewTokensInput").value || 0, reserve = reserveOf(capacity, explicit), message = { text: promptBox.value, files: fileAttach?.files ?? [], images: [...(attachments?.items ?? []), ...(cameraUi?.auto && cameraUi.active ? [cameraUi.estimate()].filter(Boolean) : [])], videos: videoAttach?.items ?? [] };
+        const idle = !message.text.trim() && !message.images.length && !message.files.length && !message.videos.length && lastTurn && lastTurn.capacity === capacity;   // nothing being composed: the rows the last turn used
         if (idle) {
             const level = contextLevel(lastTurn.used, capacity);
             setNote(null); out.dataset.level = level; setContext(out, lastTurn.used, capacity, limit, lastTurn.full);
@@ -1404,13 +1425,13 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             : withTechnical(`The next prompt holds ${preview.used} tokens (history ${Math.max(0, preview.used - alone)} + this message ${alone}) of the max length ${limit}; the answer may use the rest.${shown ? ` Older messages will be dropped to fit (${preview.overflow} tokens).` : ""}${levelHint(level)}`, technical);
     };
     // another max length chip: the capacity everywhere follows at once (meter, Cache chip, the long presets)
-    maxLengthSelect.addEventListener("change", () => { updateContext(); showCache(); });
+    maxLengthSelect.addEventListener("change", () => { updateContext(); showCache(); videoAttach?.refresh(); });
     attachmentsChanged = scheduleContext;
     promptBox.oninput = () => { const preset = presets[+presetSelect.value]; if (!preset || (preset.tokens ? presetCache.get(+presetSelect.value)?.text : preset.text) !== promptBox.value) { presetSelect.value = "custom"; pendingPreset = null; } scheduleContext(); };
     updateContext();
     // files in the composer (all models): text files go into the message as fenced blocks, PDFs become pages as pictures or text; the token counts use the tokenizer once it is loaded
     const countText = (text) => model ? { tokens: Math.max(1, model.countTurns([{ user: text, images: 0 }], system) - model.countTurns([{ user: "", images: 0 }], system)), approx: false } : { tokens: Math.ceil(text.length / 4), approx: true };
-    fileAttach = createFileAttach({ byId, host: { vision: !!attachments, attachments, countText, contextLimit: selectedLimit, log, notify: (text, warn) => setHint(text, warn), onChange: () => attachmentsChanged() } });
+    fileAttach = createFileAttach({ byId, host: { vision: !!attachments, videos: videoAttach, attachments, countText, contextLimit: selectedLimit, log, notify: (text, warn) => setHint(text, warn), onChange: () => attachmentsChanged() } });
 
     const sessionOptionsOnPage = () => ({ kvStyle: kvStyleSelect.value, stagingRows: +stagingRowsSelect.value, blocksPerGraph: +blocksSelect.value, prefillBlocksPerGraph: +prefillBlocksSelect.value, chunkSizes: chunkGroup.selection(), computeType: computeTypeSelect.value });
     const selected = () => ({ maxLength: +maxLengthSelect.value, chunkSize: +chunkSizeSelect.value, maxNewTokens: +byId("maxNewTokensInput").value || 0, options: sessionOptionsOnPage() });   // 0: automatic
@@ -1459,7 +1480,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             byId("loadedLabel").textContent = `Loaded · max length ${maxLength}`;   // not "Ready": that word is the status pill's   // the full session is the tooltip and the session line of the details
             byId("loadedLabel").title = packageMode ? session.label : `max length ${maxLength}, chunk ${session.chunkSizes.join("+")}, kv ${kvStyle}${stagedKv ? ` (${stagingRows} rows)` : ""}, ${computeType}, blocks/graph ${blocksPerGraph}${prefillBlocksPerGraph !== blocksPerGraph ? ` (prefill ${prefillBlocksPerGraph})` : ""}`;
             loadedKey = selectionKey(); fileAttach?.refreshTokens();   // the Load button turns into a quiet "Apply options"; the file chips count with the tokenizer now (renderLoadButton, from setBusy)
-            setStatus("ready"); progressUi.done();
+            setStatus("ready"); progressUi.done(); videoAttach?.refresh();
             if (pendingPreset !== null && presetCache.get(pendingPreset)?.text === promptBox.value) { promptBox.value = presetText(pendingPreset); pendingPreset = null; scheduleContext(); }   // a long preset chosen before the load: counted again with the real tokenizer
             refreshPresets();
         } catch (error) { log("fatal", "Load failed: " + String(error && error.stack ? error.stack : error).slice(0, 1500)); setStatus("FAILED: " + error); showError(error, "load"); offerSmaller(error, +maxLengthSelect.value); }
@@ -1467,11 +1488,12 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     };
 
     // what the page shows about the LAST turn (a text prompt and a prompt with pictures fill the same block; pictures only add rows to the Summary)
+    const visualLabel = (result) => (result.videoTokens ? ` (${result.videoTokens} video)` : result.imageTokens ? ` (${result.imageTokens} image)` : "");   // how much of the prompt the pictures / the video are
     const showRunResult = (result, session) => {
         const capacity = capacityOf(session), { used, full } = rowsUsed(result.promptTokens, result.generated, capacity);
-        setCell("sum-tokens", `${result.promptTokens}${result.imageTokens ? ` (${result.imageTokens} image)` : ""} + ${result.generated}`);
+        setCell("sum-tokens", `${result.promptTokens}${visualLabel(result)} + ${result.generated}`);
         lastTurn = { used, full, capacity, limit: session.maxLength }; showCache();
-        byId("chip-images").hidden = !(result.images ?? []).length; byId("chip-images-v").textContent = `${result.imageTokens ?? 0} tok`;
+        byId("chip-images").hidden = !(result.images ?? []).length && !result.videoTokens; byId("chip-images-v").textContent = result.videoTokens ? `${result.videoTokens} video tok` : `${result.imageTokens ?? 0} tok`;
         renderImageRows(byId("sumImages"), result.images ?? [], packagePeek?.model.vision, result.visionMs);
         return full;
     };
@@ -1490,7 +1512,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const turnMeta = (result, full) => [result.stopped && { label: "stopped", warn: true, tip: "You stopped this answer." },
         result.prefillMs > 0 && { value: seconds(result.prefillMs), label: "TTFT", kind: "ttft", level: perfLevel("ttft", result.prefillMs), tip: `Time to first token: how long the prompt took to process before the first token appeared.\n${perfLegend("ttft")}` },
         result.tps > 0 && { value: String(rounded(result.tps)), unit: "tokens/s", kind: "speed", level: perfLevel("tps", result.tps), tip: `Decode speed.\n${perfLegend("tps")}\nTechnical: TPOT ${rounded(result.tpotMs)} ms/token` },
-        { value: `${result.promptTokens}${result.imageTokens ? ` (${result.imageTokens} image)` : ""} + ${result.generated}`, unit: "tokens", kind: "tokens", tip: "Prompt tokens + generated tokens." },
+        { value: `${result.promptTokens}${visualLabel(result)} + ${result.generated}`, unit: "tokens", kind: "tokens", tip: "Prompt tokens + generated tokens." },
         full && { label: "context full: answer cut", warn: true, tip: "The answer stopped because the context (max length) was full." }].filter(Boolean);
 
     /** which turns the next prompt contains: the live history + the new message must fit the cache with the answer reserved; the OLDEST whole turns go first (the system prompt and the newest message never).
@@ -1522,7 +1544,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             for (const element of turn.elements) element.remove();
             bubble?.view.dispose(); notice?.remove();
             if (plan) { plan.dropped.forEach((old) => { old.dropped = false; }); conversation.markDropped(plan.dropped.flatMap((old) => old.elements), false); }
-            promptBox.value = text; attachments?.restore(turn.images); fileAttach.restore(turn.files);
+            promptBox.value = text; attachments?.restore(turn.images); fileAttach.restore(turn.files); videoAttach?.restore(turn.videos ?? []);
         };
         try {
             const { maxLength, chunkSize, maxNewTokens: explicit, options } = selected();
@@ -1532,7 +1554,15 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             if (before && session !== before) resetResults();   // another session: the numbers of the old one do not stay
             showSession(`session: ${session.label}`);
             if (cameraUi?.auto && cameraUi.active) await cameraUi.attachCurrent();   // "send the current camera view with every message"
-            const message = { text, files: fileAttach.files.slice(), images: attachments ? attachments.items.slice() : [] };
+            const message = { text, files: fileAttach.files.slice(), images: attachments ? attachments.items.slice() : [], videos: videoAttach ? videoAttach.items.slice() : [] };
+            if (message.videos.length) {   // the frames a video may have: the room that is left after the history that stays and this message without its video, shared by the videos
+                const capacity0 = capacityOf(session), base = fitHistory(capacity0, { ...message, videos: [] }, explicit), room = Math.max(0, capacity0 - base.reserve - base.own);
+                for (const video of message.videos) videoAttach.describe(video, Math.floor(room / message.videos.length));
+                if (message.videos.some((video) => !video.plan.fits || video.plan.count < 1)) {
+                    const text0 = noRoomText({ maxLength: session.maxLength, needed: message.videos[0].perGroup });
+                    conversation.addNotice(text0, { warn: true, detail: `${room} prompt tokens are left for the video at max length ${session.maxLength}; one pair of frames needs about ${message.videos[0].perGroup}.` }); setHint(text0, true); return;
+                }
+            }
             plan = planHistory(session, message, explicit);
             if (!plan.ok) {
                 const fileTokens = message.files.reduce((n, f) => n + f.tokens, 0), overflow = plan.overflow, action = fileTokens && overflow > 0 ? { label: "Use the first part of the file", run: () => { if (fileAttach.fitTo(overflow)) { setHint(baseHint()); send(); } else setHint("The file is too long to cut it to fit. Start a new chat or load with a longer max length.", true); } } : null;
@@ -1545,20 +1575,30 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
                 notice = conversation.addNotice(`Older messages were dropped to fit the context length (${session.maxLength} tokens).`, { after: plan.dropped[plan.dropped.length - 1].elements.at(-1), detail: `Dropped ${plural(plan.dropped.length, "oldest turn", "oldest turns")} to fit max length ${session.maxLength}.` });
                 log("history_trimmed", `Dropped ${plan.dropped.length} oldest turn(s) to fit max length ${session.maxLength}`, { dropped_turns: plan.dropped.length, kept_turns: plan.kept.length, max_length: session.maxLength });
             }
-            turn = { text, files: fileAttach.take(), images: attachments ? attachments.take() : [], assistant: undefined, dropped: false, elements: [] };
-            turn.elements.push(conversation.addUser({ text, images: turn.images, files: turn.files }));
+            turn = { text, files: fileAttach.take(), images: attachments ? attachments.take() : [], videos: videoAttach ? videoAttach.take() : [], assistant: undefined, dropped: false, elements: [] };
+            turn.elements.push(conversation.addUser({ text, images: turn.images, files: turn.files, videos: turn.videos }));
             if (plan.room) turn.elements.push(conversation.addNotice(`Only ${plan.room} tokens are left for the answer: it may be cut. A longer max length is applied at Load.`, { after: turn.elements[0], detail: `Max length ${session.maxLength}; ${plan.room} KV cache rows are left after the prompt.` }));
             promptBox.value = ""; scheduleContext();
             bubble = conversation.addAssistant(); turn.elements.push(bubble.element);
             bubble.setProgress({ label: "Getting ready…", fraction: null }); activeBubble = bubble;
             turns.push(turn);
+            for (const video of turn.videos) {   // decode the frames of the new videos (the older ones of the history keep theirs): "Reading the video · frame 5 of 12"
+                if (video.frames) continue;
+                try { await videoAttach.sample(video, { signal: controller.signal, onProgress: (done, total) => bubble.setProgress({ label: `Reading the video · frame ${done} of ${total}`, fraction: done / total }) }); }
+                catch (error) {
+                    if (!controller.signal.aborted) throw error;
+                    undo(); setHint("Stopped before the first token: the message is back in the box.", true); return;
+                }
+            }
+            if (turn.videos.length) bubble.setProgress({ label: "Getting ready…", fraction: null });
             const maxNewTokens = explicit > 0 ? explicit : autoMaxNewTokens(capacityOf(session), plan.used);   // automatic: every row that is left (the end-of-turn token still ends the answer)
             startLive(plan.used, capacityOf(session), session.maxLength);
             setPending("metric-ttft"); setPending("metric-tps");   // the numbers of the last turn are gone: the new ones come with the first tokens
             const omit = cameraOmissions(plan.kept, turn, keepFrames());
             for (const old of omit) conversation.markCameraLeftOut(old.elements[0]);   // their thumbnails turn into a muted "camera view left out"
             const sources = [...plan.kept, turn].flatMap((item) => imagesOf(item, omit)).map((image) => ({ source: image.bitmap, name: image.name, detail: image.detail }));   // the pictures of the history are encoded again with the prompt
-            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, system,
+            const videoSources = [...plan.kept, turn].flatMap((item) => item.videos ?? []).map((video) => ({ frames: video.frames, runtime: video.plan.runtime, grid: video.grid, detail: video.detail, name: video.name }));   // the videos of the history are encoded again with the prompt, like pictures
+            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, videos: videoSources, system,
                 sampling: greedyBox.checked ? { temperature: 0 } : undefined, autoMax: explicit <= 0,
                 onFirstToken: ({ prefillMs }) => { live.ttftMs = prefillMs; setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", "", { live: true }); },
                 onText: (answer, count) => { if (answer) bubble.setProgress(null); bubble.view.set(answer); noteTokens(count); }, onPrefill: (n, m) => onProgress({ stage: "prefill", loaded: n, total: m }), signal: controller.signal });
@@ -1573,14 +1613,14 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             const failed = turn !== null; undo();
             const { summary, detail } = plainError(error, { phase: "answer", memory: looksLikeMemoryError(error) });
             conversation.addNotice(`${summary}${failed ? " Your message is back in the box." : ""}`, { warn: true, detail });
-        } finally { for (const id of ["metric-ttft", "metric-tps"]) if (byId(id).closest(".stat")?.dataset.pending) setMetric(id, "–", "", ""); stopLive(); activeBubble = null; bubble?.setProgress(null); setBusy(false); controller = null; updateContext(); showCache(); conversation.scrollToEnd(); }
+        } finally { videoAttach?.refresh(); for (const id of ["metric-ttft", "metric-tps"]) if (byId(id).closest(".stat")?.dataset.pending) setMetric(id, "–", "", ""); stopLive(); activeBubble = null; bubble?.setProgress(null); setBusy(false); controller = null; updateContext(); showCache(); conversation.scrollToEnd(); }
     };
     runButton.onclick = () => { if (generating) { stopping = true; controller?.abort(); renderRunButton(); setStatus("stopping…"); } else send(); };
     promptBox.addEventListener("input", () => liveUi?.pause("typing"));   // writing a message pauses the live view
     promptBox.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!generating && !busy) send(); } });
     byId("newChatButton").onclick = () => {
         if (busy) return;
-        for (const old of turns.splice(0)) old.images.forEach((image) => image.bitmap.close?.());
+        for (const old of turns.splice(0)) { old.images.forEach((image) => image.bitmap.close?.()); (old.videos ?? []).forEach((video) => videoAttach?.release(video)); }
         conversation.clear(); resetResults(); setHint(baseHint()); updateContext();
     };
     byId("loadButton").onclick = loadModel;
@@ -1588,11 +1628,12 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     renderRunButton();
     // image=<url>: the picture goes into the composer (a package with an image tower)
     const imageLoaded = query.get("image") && attachments ? attachments.addUrl(new URL(query.get("image"), location.href), query.get("image").split("/").pop()).catch((error) => log("fatal", "Image failed: " + error)) : null;
+    const videoLoaded = query.get("video") && videoAttach ? videoAttach.addUrl(new URL(query.get("video"), location.href).href).catch((error) => { log("fatal", "Video failed: " + error); setHint("The video could not be loaded: " + (error?.message ?? error), true); }) : null;   // video=<url>: the clip goes into the composer
     if (liveUi && parseLiveParams(query).camera === "live") { liveUi.show(true); liveUi.start(); }   // camera=live: the live view starts by itself (it loads the model first)
     if (autoRun) {   // autoRun=1: load the model and send the message in the box once (tab=vision&image=<url>&question=<text>[&detail=high]: one picture question; the picture from a URL: ../raw/vision-suite/ocr-small.png)
         await loadModel();
         if (model) {
-            await imageLoaded;
+            await imageLoaded; await videoLoaded;
             if (query.get("tab") === "vision" && !(attachments && attachments.items.length)) log("done", "tab=vision with autoRun needs image=<url>");
             else await send();
         }

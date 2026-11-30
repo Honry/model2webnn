@@ -3,10 +3,10 @@
 // (with the context length) whether the message fits. pdf.js is NOT part of the repo: it is loaded from a CDN module the first time a PDF is attached.
 //
 //   const files = createFileAttach({ byId, host })
-//     host = { vision, attachments (the picture attachments or null), countText(text) -> { tokens, approx }, contextLimit() -> tokens, log(event, message, fields), notify(text, warn), onChange() }
+//     host = { vision, videos (the video attachments or null: a model that reads videos), attachments (the picture attachments or null), countText(text) -> { tokens, approx }, contextLimit() -> tokens, log(event, message, fields), notify(text, warn), onChange() }
 //   files.files        the text entries of the message so far: { name, size, text, tokens, approx, note? }      files.take()   hand them to a sent message (the chips go)      files.restore(list)   back into the composer
 //   files.refreshTokens()   count again (the tokenizer is there after the first load)       files.fitTo(overflowTokens)   cut the largest file by that many tokens (the message did not fit)      files.handle(fileList)
-import { fileKind, looksBinary, fenceBlock, acceptList, truncateToTokens, parsePageRange, rejection, problemText, formatSize, MAX_TEXT_BYTES, MAX_PDF_PAGES } from "./file-kinds.js?v=1";
+import { fileKind, looksBinary, fenceBlock, acceptList, truncateToTokens, parsePageRange, rejection, problemText, formatSize, MAX_TEXT_BYTES, MAX_PDF_PAGES } from "./file-kinds.js?v=2";
 
 const PDFJS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs", PDFJS_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
 let pdfjs = null;
@@ -20,7 +20,7 @@ const RENDER_LONG_SIDE = 1280;   // a PDF page is rendered so that its long side
 export function createFileAttach({ byId, host }) {
     const chips = byId("composerFiles"), input = byId("imageInput"), button = byId("attachButton"), composer = byId("composer"), picker = byId("pdfPicker");
     let files = [], pdf = null;
-    input.accept = acceptList({ vision: host.vision });
+    input.accept = acceptList({ vision: host.vision, video: !!host.videos });
 
     // ---- chips
     const original = (f) => f.original ?? f.tokens;
@@ -129,9 +129,10 @@ export function createFileAttach({ byId, host }) {
     // ---- what to do with each file of a drop / paste / the file picker
     async function handle(list) {
         for (const file of [...list]) {
-            const kind = fileKind(file.name, file.type), refusal = rejection(kind, { vision: host.vision });
+            const kind = fileKind(file.name, file.type), refusal = rejection(kind, { vision: host.vision, video: !!host.videos });
             if (refusal) { host.log?.("attachment_rejected", `Rejected ${kind} file`, { kind, size: file.size }); host.notify(refusal, true); continue; }
             if (kind === "image") { await host.attachments.addFile(file); host.log?.("attachment_added", "Attached a picture", { kind: "image", size: file.size }); }
+            else if (kind === "video") { await host.videos.addFile(file); }
             else if (kind === "text") await addText(file);
             else if (kind === "pdf") await openPdf(file);
         }

@@ -22,10 +22,10 @@ if (!target || !browser) { console.error('usage: node scripts/page-smoke.mjs <pa
 const mockSource = buildSync({ entryPoints: [join(root, 'src/runtime/mock-ml.ts')], bundle: true, format: 'esm', write: false }).outputFiles[0].text;
 const CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 const stubTransformers = `
-const SPECIAL = { '<|vision_start|>': 288, '<|vision_end|>': 289, '<|image_pad|>': 290 };
+const SPECIAL = { '<|vision_start|>': 288, '<|vision_end|>': 289, '<|image_pad|>': 290, '<|video_pad|>': 291 };
 export class PreTrainedTokenizer {
   constructor() {}
-  encode(text) { const out = []; for (const part of String(text).split(/(<\\|vision_start\\|>|<\\|vision_end\\|>|<\\|image_pad\\|>)/)) { if (part in SPECIAL) out.push(SPECIAL[part]); else for (const c of part) out.push(3 + (c.codePointAt(0) % 250)); } return out; }
+  encode(text) { const out = []; for (const part of String(text).split(/(<\\|vision_start\\|>|<\\|vision_end\\|>|<\\|image_pad\\|>|<\\|video_pad\\|>)/)) { if (part in SPECIAL) out.push(SPECIAL[part]); else for (const c of part) out.push(3 + (c.codePointAt(0) % 250)); } return out; }
   decode(ids) { return Array.from(ids).map((t) => String.fromCharCode(97 + (t % 26))).join(''); }
 }
 export const AutoTokenizer = { from_pretrained: async () => new PreTrainedTokenizer() };
