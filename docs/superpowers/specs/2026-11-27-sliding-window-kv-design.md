@@ -3,6 +3,14 @@
 Static graphs give every layer a K / V cache of `max_length - 1` rows. A sliding layer only attends the last `W` (= `sliding_window`) positions, so most of its cache is dead memory
 at long max lengths (Gemma 4: 512 of up to 16383 rows, 35 of 42 layers; Aion: 2048, 21 of 28 layers). This is an opt-in compile option; the default stays `full`.
 
+## Status
+
+* Implemented and tested as an opt-in compile option (`--sliding-cache window`); the default stays `full`. The window variant was compared with the full variant on an NPU at the logits level (teacher forced): the differences are within the device's own f16 noise (a full-vs-full comparison with another prefill chunk size is the noise reference), and the greedy texts differ only where the top two candidates are almost tied.
+* **Deliberately not made the default and not developed further for now** (decision of the maintainer, to be revisited later). Siblings `*-window` of the Gemma 4 and Aion packages can be built with `python/tools/window_sibling.py`; the device check page is `bench/raw/windowcheck.html`.
+* **Applies only to models with sliding-attention layers** (Gemma 4, Aion). It does nothing for Qwen3 (all 36 layers use full attention) and Qwen3.5 (24 Gated DeltaNet layers keep a fixed-size state and have no KV cache; the 8 full-attention layers must see the whole history). Cutting a window out of a full-attention layer would change the model's output.
+* Restrictions of the current implementation: staged KV protocol only (no one-hot / scatterND / tensorScatter variants), no prefill block groups.
+* Ideas for later: window caches together with the in-place KV protocols (tensorScatter writes contiguous rows from one start index, so the ring length would have to be a multiple of the write size and writes aligned so that no write wraps; scatterND has no such limit); int8 KV cache (halves the KV of every model, also Qwen); reuse of the KV across chat turns instead of re-prefilling the history.
+
 ## Idea
 
 RoPE is applied to K before it is cached and softmax does not care about the order of the keys, so the slot a row sits in does not matter, only the mask. A sliding layer keeps a
