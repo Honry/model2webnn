@@ -11,6 +11,7 @@ import { createLiveLoop } from "./live-loop.js?v=3";
 import { LIVE_SPEEDS, LIVE_LENGTHS, LIVE_INTERVALS, DEFAULT_LIVE_QUESTION, SCENE_SIZE, sceneChanged, toGray, framesPerMinute } from "./camera-logic.js?v=1";
 import { chipGroup } from "./chips.js?v=7";
 import { withTechnical, plainError } from "./plain-text.js?v=5";
+import { perfLevel, perfGauge, perfLegend } from "./perf-levels.js?v=1";
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const ms = (value) => `${Math.round(value)} ms`;
@@ -62,8 +63,10 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         if (result) times.push(now);
         times = times.filter((t) => now - t <= 60000);
         const stats = loop.stats;
-        pill("lv-latency").textContent = result ? `${(latencyMs / 1000).toFixed(2)} s` : "–";
-        if (result) byId("lv-latency").dataset.tip = withTechnical("Time from capturing the frame to the last token of its caption.", `capture + preprocess ${ms((result.captureMs ?? 0) + (result.preprocessMs ?? 0))} · vision encode ${ms(result.visionMs ?? 0)} · TTFT ${ms(result.prefillMs ?? 0)} (includes the encode) · ${Math.round((result.tps ?? 0) * 10) / 10} tokens/s · ${result.generated} tokens`);
+        const latencyPill = byId("lv-latency"), level = result ? perfLevel("latency", latencyMs) : null;
+        pill("lv-latency").innerHTML = result ? `<span class="n">${(latencyMs / 1000).toFixed(2)} s</span>` : "–";
+        if (level) { latencyPill.dataset.level = level; latencyPill.classList.add("gauge"); latencyPill.style.setProperty("--gauge", perfGauge("latency", latencyMs).toFixed(3)); } else { delete latencyPill.dataset.level; latencyPill.classList.remove("gauge"); }
+        if (result) byId("lv-latency").dataset.tip = `${perfLegend("latency")}\n` + withTechnical("Time from capturing the frame to the last token of its caption.", `capture + preprocess ${ms((result.captureMs ?? 0) + (result.preprocessMs ?? 0))} · vision encode ${ms(result.visionMs ?? 0)} · TTFT ${ms(result.prefillMs ?? 0)} (includes the encode) · ${Math.round((result.tps ?? 0) * 10) / 10} tokens/s · ${result.generated} tokens`);
         pill("lv-fpm").textContent = String(framesPerMinute(times, now));
         pill("lv-dropped").textContent = String(stats.dropped); pill("lv-skipped").textContent = String(stats.skipped);
     }

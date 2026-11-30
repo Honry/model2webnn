@@ -35,11 +35,12 @@ import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } 
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=15";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=16";
 import { chipGroup, formats } from "./chips.js?v=7";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
+import { perfLevel, perfGauge, perfLegend, perfTrend } from "./perf-levels.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=2";
-import { createLiveUi } from "./live-ui.js?v=7";
+import { createLiveUi } from "./live-ui.js?v=8";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=7";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
@@ -165,9 +166,38 @@ const setStatus = (text) => {
 };
 // summary cell: a short value, the long explanation as a hover tip; headline tile: big value + one line below it
 const setCell = (id, value, tip = "") => { const cell = byId(id); cell.textContent = value; if (tip) cell.dataset.tip = tip; else delete cell.dataset.tip; };
-const setMetric = (id, value, unit = "", sub = "") => {
-    byId(id).innerHTML = unit ? `${value}<small>${unit}</small>` : value; byId(id + "-sub").textContent = sub;
-    const chip = byId(id).closest(".stat"); if (chip) { const tip = chip.dataset.plain ? withTechnical(chip.dataset.plain, sub) : sub; if (tip) chip.dataset.tip = tip; else delete chip.dataset.tip; }   // the tooltip of a stat: what it means, then the exact numbers
+// the speed numbers get a level (green / amber / red by perf-levels.js), a gauge of the value against the thresholds, a legend in the tooltip and, for the stat row, a trend arrow against the previous turn
+const REDUCED_MOTION = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const PERF_OF = { "metric-ttft": { metric: "ttft", toBase: (v) => v * 1000 }, "metric-tps": { metric: "tps", toBase: (v) => v } };   // ttft is shown in seconds, the level is in ms
+const lastFinal = {};   // the previous turn's value of each metric, for the trend arrow
+function tweenNumber(span, to, decimals) {   // the number counts to its new value in ~250 ms
+    const from = parseFloat(span.textContent);
+    cancelAnimationFrame(span._tween);
+    if (REDUCED_MOTION || !Number.isFinite(from) || from === to) { span.textContent = to.toFixed(decimals); return; }
+    const start = performance.now(), step = (now) => { const t = Math.min(1, (now - start) / 250); span.textContent = (from + (to - from) * t).toFixed(decimals); if (t < 1) span._tween = requestAnimationFrame(step); };
+    span._tween = requestAnimationFrame(step);
+}
+const setMetric = (id, value, unit = "", sub = "", { live = false } = {}) => {
+    const out = byId(id), chip = out.closest(".stat"), perf = PERF_OF[id], number = parseFloat(value), isNumber = Number.isFinite(number) && /^[0-9.]+$/.test(String(value));
+    if (isNumber && unit) {   // the number in its own span (it counts up / down), the unit small after it
+        let span = out.querySelector(".n");
+        if (!span) { out.innerHTML = `<span class="n"></span><small></small>`; span = out.querySelector(".n"); span.textContent = String(value); }
+        out.querySelector("small").textContent = unit;
+        tweenNumber(span, number, (String(value).split(".")[1] ?? "").length);
+    } else out.innerHTML = unit ? `<span class="n">${value}</span><small>${unit}</small>` : value;
+    byId(id + "-sub").textContent = sub;
+    if (!chip) return;
+    const level = perf && isNumber ? perfLevel(perf.metric, perf.toBase(number)) : null;
+    if (level) { chip.dataset.level = level; chip.classList.add("gauge"); chip.style.setProperty("--gauge", perfGauge(perf.metric, perf.toBase(number)).toFixed(3)); }
+    else { delete chip.dataset.level; chip.classList.remove("gauge"); chip.style.removeProperty("--gauge"); }
+    let trend = chip.querySelector(".trend");
+    if (perf && isNumber && !live) {   // a finished turn: the arrow compares it with the previous finished turn
+        const direction = perfTrend(perf.metric, lastFinal[id], number); lastFinal[id] = number;
+        if (direction && direction !== "same") { if (!trend) { trend = document.createElement("span"); trend.className = "trend"; chip.append(trend); } trend.dataset.direction = direction; trend.textContent = (direction === "better") === (perf.metric === "tps") ? "↑" : "↓"; trend.title = direction === "better" ? "better than the previous answer" : "worse than the previous answer"; }
+        else trend?.remove();
+    } else if (!perf || !isNumber) { trend?.remove(); if (!isNumber) delete lastFinal[id]; }
+    const parts = [chip.dataset.plain ?? "", perf ? perfLegend(perf.metric) : "", sub ? `Technical: ${sub}` : ""].filter(Boolean);
+    if (parts.length) chip.dataset.tip = parts.join("\n"); else delete chip.dataset.tip;   // the tooltip: what it means, the legend of the levels, the exact numbers
 };
 // rows: [label, ms, tip (hover), kind (colour)]; the last row is the total, every other row gets a bar for its share of it
 function fillTimingTable(rows) {
@@ -1319,7 +1349,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         showCache(); updateContext();
         if (activeBubble) activeBubble.setNote(contextLevel(used, live.capacity) === "full" ? CACHE_ALMOST_FULL_NOTE : null, "warn");   // dimmed, removed when the turn ends normally
         const speed = liveSpeed(live.generated, performance.now() - live.firstAt);
-        if (speed) { setMetric("metric-tpot", rounded(speed.tpotMs), "ms/token", ""); setMetric("metric-tps", rounded(speed.tps), "tokens/s", ""); }
+        if (speed) { setMetric("metric-tpot", rounded(speed.tpotMs), "ms/token", "", { live: true }); setMetric("metric-tps", rounded(speed.tps), "tokens/s", "", { live: true }); }
     };
     const noteTokens = (count) => { if (!live.active || !count) return; live.generated = count; if (!live.firstAt) live.firstAt = performance.now(); if (!live.frame) live.frame = requestAnimationFrame(renderLive); };
     const startLive = (prompt, capacity, limit) => { Object.assign(live, { active: true, prompt, capacity, limit, generated: 0, firstAt: 0 }); };
@@ -1430,8 +1460,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     };
     // the small line under an answer: parts { text, tip, warn } (the plain words first; the exact terms are in the tooltip)
     const turnMeta = (result, full) => [result.stopped && { label: "stopped", warn: true, tip: "You stopped this answer." },
-        result.prefillMs > 0 && { value: seconds(result.prefillMs), label: "TTFT", kind: "ttft", tip: "Time to first token: how long the prompt took to process before the first token appeared." },
-        result.tps > 0 && { value: String(rounded(result.tps)), unit: "tokens/s", kind: "speed", tip: withTechnical("Decode speed.", `TPOT ${rounded(result.tpotMs)} ms/token`) },
+        result.prefillMs > 0 && { value: seconds(result.prefillMs), label: "TTFT", kind: "ttft", level: perfLevel("ttft", result.prefillMs), tip: `Time to first token: how long the prompt took to process before the first token appeared.\n${perfLegend("ttft")}` },
+        result.tps > 0 && { value: String(rounded(result.tps)), unit: "tokens/s", kind: "speed", level: perfLevel("tps", result.tps), tip: `Decode speed.\n${perfLegend("tps")}\nTechnical: TPOT ${rounded(result.tpotMs)} ms/token` },
         { value: `${result.promptTokens}${result.imageTokens ? ` (${result.imageTokens} image)` : ""} + ${result.generated}`, unit: "tokens", kind: "tokens", tip: "Prompt tokens + generated tokens." },
         full && { label: "context full: answer cut", warn: true, tip: "The answer stopped because the context (max length) was full." }].filter(Boolean);
 

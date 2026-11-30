@@ -38,6 +38,7 @@
     --cyan: #184fee; --warn: #7a5000; --green: #2f6d00; --red: #bb0c45; --green-03: rgba(124, 207, 0, .08); --green-2: rgba(124, 207, 0, .4);
     --orange: var(--warn); --amber: var(--warn); --blue: var(--accent2); --violet: var(--accent2); --teal: var(--cyan); --pink: var(--warn);
     --m-ttft: #184fee; --m-speed: #2f6d00; --m-tokens: #6b3fc7; --m-tpot: #4a5a85;   /* the colour of each performance number: the theme's own blue, green and purple */
+    --lv-good-a: #17692b; --lv-good-b: #2b7600; --lv-ok-a: #7f4b00; --lv-ok-b: #945800; --lv-slow-a: #ae0a3d; --lv-slow-b: #bf004c;   /* green / amber / red values of the speed numbers */
     --host: #8a5a1f; --device: #184fee; --helper: #2f6d00;
     --user-bg: #eef2ff; --btn-bg: #ffffff; --btn-fg: #2d2d2d; --btn-border: #d3d8e6;
     --shadow: 0 8px 26px rgba(30, 50, 100, .12); --code: #f5f7ff;
@@ -60,6 +61,7 @@
     --cyan: #a8c7fa; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
     --orange: var(--warn); --amber: var(--warn); --blue: var(--accent2); --violet: var(--accent2); --teal: var(--cyan); --pink: var(--warn);
     --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
+    --lv-good-a: #6dd58c; --lv-good-b: #b9f6ca; --lv-ok-a: #ffd8a1; --lv-ok-b: #f9b508; --lv-slow-a: #f2b8b5; --lv-slow-b: #ff8fb6;
     --host: #e6b073; --device: #a8c7fa; --helper: #6dd58c;
     --user-bg: #282a2c; --btn-bg: transparent; --btn-fg: #e3e3e3; --btn-border: #444746;
     --grad: #a8c7fa; --grad-hover: #c2d7fb; --on-grad: #062e6f; --sel-bg: #0842a0; --sel-fg: #d3e3fd; --sel-hover: #0b57d0; --sel-border: transparent; --row-sel: #37393b;
@@ -75,6 +77,7 @@
     --cyan: #a8c7fa; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
     --orange: var(--warn); --amber: var(--warn); --blue: var(--accent2); --violet: var(--accent2); --teal: var(--cyan); --pink: var(--warn);
     --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
+    --lv-good-a: #6dd58c; --lv-good-b: #b9f6ca; --lv-ok-a: #ffd8a1; --lv-ok-b: #f9b508; --lv-slow-a: #f2b8b5; --lv-slow-b: #ff8fb6;
     --host: #e6b073; --device: #a8c7fa; --helper: #6dd58c;
     --user-bg: #282a2c; --btn-bg: transparent; --btn-fg: #e3e3e3; --btn-border: #444746;
     --grad: #a8c7fa; --grad-hover: #c2d7fb; --on-grad: #062e6f; --sel-bg: #0842a0; --sel-fg: #d3e3fd; --sel-hover: #0b57d0; --sel-border: transparent; --row-sel: #37393b;
@@ -248,6 +251,19 @@
   .msg .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: var(--fs-xs); color: var(--dim); }
   .msg .toolbar .meta { display: contents; }
   .mchip { --c: var(--text2); display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border-radius: 999px; background: color-mix(in srgb, var(--c) 9%, var(--surface2)); font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  @property --gauge { syntax: "<number>"; inherits: false; initial-value: 0; }
+  .stat[data-level=good], .mchip[data-level=good] { --lv-a: var(--lv-good-a); --lv-b: var(--lv-good-b); --c: var(--lv-good-a); }
+  .stat[data-level=ok], .mchip[data-level=ok] { --lv-a: var(--lv-ok-a); --lv-b: var(--lv-ok-b); --c: var(--lv-ok-a); }
+  .stat[data-level=slow], .mchip[data-level=slow] { --lv-a: var(--lv-slow-a); --lv-b: var(--lv-slow-b); --c: var(--lv-slow-a); }
+  /* the VALUE is coloured by how fast it is: a gradient text per level (the unit and the label stay calm) */
+  .stat[data-level=good] .v .n, .stat[data-level=ok] .v .n, .stat[data-level=slow] .v .n, .mchip[data-level=good] b, .mchip[data-level=ok] b, .mchip[data-level=slow] b { background: linear-gradient(90deg, var(--lv-a), var(--lv-b)); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; }
+  /* a 3 px gauge inside the pill: the value against the thresholds (a third per level), same gradient; the answer pills are the compact variant without it */
+  .stat.gauge { position: relative; transition: background .25s, box-shadow .25s; }
+  .stat.gauge::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 2px; height: 3px; border-radius: 2px; background-color: color-mix(in srgb, var(--lv-a, var(--c)) 18%, transparent); background-image: linear-gradient(90deg, var(--lv-a, var(--c)), var(--lv-b, var(--c))); background-repeat: no-repeat; background-size: calc(var(--gauge) * 100%) 100%; transition: --gauge .25s ease; }
+  .stat .trend { order: 2; font-size: var(--fs-xs); font-weight: 600; line-height: 1; }
+  .stat .trend[data-direction=better] { color: var(--lv-good-a); } .stat .trend[data-direction=worse] { color: var(--lv-slow-a); }
+  :root[data-theme="dark"] .stat.gauge[data-level] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--lv-a) 25%, transparent), 0 0 12px color-mix(in srgb, var(--lv-a) 18%, transparent); }
+  @media (prefers-reduced-motion: reduce) { .stat.gauge, .stat.gauge::after { transition: none; } }
   .mchip .ic, .stat .ic, .ctx .ic { width: 14px; height: 14px; stroke-width: 2; color: var(--c); }
   .mchip b { font-size: var(--fs-s); font-weight: 600; color: var(--c); }
   .mchip.ttft { --c: var(--m-ttft); } .mchip.speed { --c: var(--m-speed); } .mchip.tokens { --c: var(--m-tokens); } .mchip.warn { --c: var(--warn); }
@@ -927,6 +943,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130w"></script>
+<script type="module" src="chat.js?v=20261130x"></script>
 </body>
 </html>
