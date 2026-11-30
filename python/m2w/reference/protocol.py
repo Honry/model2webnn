@@ -341,6 +341,75 @@ def image_token_count(spec: ModelSpec, grid) -> int:
     return grid[0] * grid[1] // spec.vision["merge_size"] ** 2
 
 
+def video_timestamps(frame_indices, fps: float, temporal: int = 2) -> list:
+    """The time of every temporal group of a video (transformers Qwen3VLProcessor._calculate_timestamps): the frame indices are padded to a multiple of `temporal` by repeating the last one
+    (an odd frame count repeats the last frame), the second of each frame is index / fps, and a group is stamped with the mean of its first and last frame."""
+    indices = [int(i) for i in frame_indices]
+    indices += [indices[-1]] * (-len(indices) % temporal)
+    seconds = [i / fps for i in indices]
+    return [(seconds[i] + seconds[i + temporal - 1]) / 2 for i in range(0, len(seconds), temporal)]
+
+
+def format_seconds(t: float) -> str:
+    """The text written in front of the vision tokens of a temporal group: <12.5 seconds> (one decimal)"""
+    return f"<{t:.1f} seconds>"
+
+
+def video_group_tokens(spec: ModelSpec, grid) -> int:
+    """the video tokens of one temporal group = the image tokens of its grid"""
+    return image_token_count(spec, grid)
+
+
+def video_prompt_text(spec: ModelSpec, timestamps: list, grid) -> str:
+    """What the prompt holds for a video (the processor's expansion of <|vision_start|><|video_pad|><|vision_end|>): for every temporal group "<t seconds>" + start + one pad token per group
+    token + end. The pad tokens become one run per group; their rows are replaced by the image tower's output for that group."""
+    v = spec.vision
+    placeholder = v["video_prompt"]
+    return "".join(format_seconds(t) + placeholder.replace("<|video_pad|>", "<|video_pad|>" * video_group_tokens(spec, grid)) for t in timestamps)
+
+
+def prepare_video(frames, spec: ModelSpec, grids, fps: float, frame_indices=None, grid=None, detail: str = "auto") -> dict:
+    """frames: PIL images (RGB, in order, already sampled by the caller) -> {"groups": [(patches [N, patch_vector] float32, grid)], "timestamps", "grid", "fps"}: the preset is chosen from the first
+    frame (`vision.choose_grid` with `detail`, or `grid`), every frame resized to exactly grid * patch pixels (bicubic like prepare_image), rescaled / normalised, consecutive frames paired into
+    temporal groups of temporal_patch_size (an odd count repeats the last frame) and patchified (the two frames of a group are the temporal axis of the Conv3d kernel)."""
+    from PIL import Image
+
+    v = spec.vision
+    first = frames[0]
+    grid = tuple(grid) if grid else vision.choose_grid(grids, first.width, first.height, v["patch_size"], detail)
+    size = (grid[1] * v["patch_size"], grid[0] * v["patch_size"])
+    mean, std = np.asarray(v["image_mean"], np.float32).reshape(3, 1, 1), np.asarray(v["image_std"], np.float32).reshape(3, 1, 1)
+    pixels = [(np.asarray(f.convert("RGB").resize(size, Image.BICUBIC), np.float32).transpose(2, 0, 1) * np.float32(v["rescale_factor"]) - mean) / std for f in frames]
+    temporal = v["temporal_patch_size"]
+    pixels += [pixels[-1]] * (-len(pixels) % temporal)
+    indices = list(range(len(frames))) if frame_indices is None else [int(i) for i in frame_indices]
+    groups = [(vision.patchify(np.stack(pixels[i:i + temporal]), grid[0], grid[1], v["patch_size"], temporal, v["merge_size"]), grid) for i in range(0, len(pixels), temporal)]
+    return {"groups": groups, "timestamps": video_timestamps(indices, fps, temporal), "grid": grid, "fps": fps}
+
+
+def ordered_grids(spec: ModelSpec, tokens: list, image_grids: list, video_groups: list) -> list:
+    """The grid of every run of vision pad tokens of an (expanded) prompt, in prompt order: a run of <|image_pad|> takes the next image grid, a run of <|video_pad|> the next grid of
+    `video_groups` (the grids of all temporal groups of all videos, in order). mrope_positions takes this list."""
+    v = spec.vision
+    image_id, video_id = v["image_token_id"], v.get("video_token_id")
+    out, images, videos, i = [], iter(image_grids), iter(video_groups), 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t == image_id or (video_id is not None and t == video_id):
+            source, name = (images, "image") if t == image_id else (videos, "video group")
+            grid = next(source, None)
+            if grid is None:
+                raise ValueError(f"the prompt has more {name} runs of pad tokens than {name}s were given")
+            out.append(tuple(grid))
+            while i < len(tokens) and tokens[i] == t:
+                i += 1
+        else:
+            i += 1
+    if next(images, None) is not None or next(videos, None) is not None:
+        raise ValueError("more images / video groups were given than the prompt has runs of pad tokens")
+    return out
+
+
 def expand_image_tokens(spec: ModelSpec, tokens: list, grids: list) -> list:
     """The prompt as the model sees it: every <|image_pad|> of `tokens` (one per image, in order) becomes image_token_count copies for the grid of its image; a run of pad tokens that already has
     exactly that length stays as it is."""
@@ -366,21 +435,23 @@ def expand_image_tokens(spec: ModelSpec, tokens: list, grids: list) -> list:
 
 
 def mrope_positions(spec: ModelSpec, tokens: list, grids: list):
-    """(positions int64 [3, n], rope_delta): the (t, h, w) position of every token of the EXPANDED prompt (transformers' get_rope_index): text t = h = w = running position; the image tokens of a
+    """(positions int64 [3, n], rope_delta): the (t, h, w) position of every token of the EXPANDED prompt (transformers' get_rope_index): text t = h = w = running position; the vision tokens of a
     run of grid (gh, gw) get t = start, h = start + row, w = start + column of their merge block (row-major), and the position continues at start + max(gh, gw) / merge afterwards.
-    rope_delta = max position + 1 - n: the decode token at sequence index i has position i + rope_delta (all three components)."""
+    `grids`: the grid of every run of pad tokens in prompt order (ordered_grids). A run is one image, or ONE TEMPORAL GROUP of a video: the time of a video is carried by the text between its
+    groups ("<t seconds>", start, end tokens advance the position), not by the t index. rope_delta = max position + 1 - n: the decode token at sequence index i has position i + rope_delta."""
     v = spec.vision
-    pad, merge = v["image_token_id"], v["merge_size"]
+    pads, merge = {v["image_token_id"], v.get("video_token_id", v["image_token_id"])}, v["merge_size"]
     positions, current, i, k = [], 0, 0, 0
     while i < len(tokens):
-        if tokens[i] != pad:
+        if tokens[i] not in pads:
             positions.append([current] * 3)
             current += 1
             i += 1
             continue
+        pad = tokens[i]
         h, w = grids[k][0] // merge, grids[k][1] // merge
         if i + h * w > len(tokens) or any(t != pad for t in tokens[i:i + h * w]):
-            raise ValueError(f"image {k}: the prompt does not have {h * w} consecutive image tokens")
+            raise ValueError(f"vision run {k}: the prompt does not have {h * w} consecutive pad tokens")
         positions += [[current, current + r, current + c] for r in range(h) for c in range(w)]
         current += max(h, w)
         i, k = i + h * w, k + 1

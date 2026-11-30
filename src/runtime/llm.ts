@@ -8,7 +8,7 @@
 //
 // Session options (variant = KV protocol x compute type x staging rows, chunk sizes, blocks per graph, max length) can be changed with reconfigure(): the weights stay
 // on the device, the graphs are rebuilt and the state (KV cache, activations) is reallocated.
-import type { PreparedImage } from './vision.js';
+import type { PreparedImage, PreparedVideo } from './vision.js';
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
@@ -49,6 +49,9 @@ export interface GenerateOptions {
   maxNewTokens?: number;
   /** Qwen3.5 with an image tower: the images of the prompt, in the order of its <|image_pad|> tokens (one per image; the runtime expands each to one token per image patch group): Qwen35LLM.prepareImage() makes them */
   images?: PreparedImage[];
+  /** Qwen3.5 with an image tower: the videos of the prompt, in order (Qwen35LLM.prepareVideo(): frames sampled and decoded by the caller). The prompt holds, per video, the text of videoPrompt(video) (per temporal group
+   *  "<t seconds>", start, the group's pad tokens, end), tokenized by the caller; the tower runs once per group. onProgress gets { stage: 'video' } events per group. */
+  videos?: PreparedVideo[];
   stopTokens?: number[];           // default: the model's eos tokens
   temperature?: number;            // 0 = greedy; undefined: the package's recommended sampling (plan.recommended.sampling: the model card's values) or greedy
   topK?: number;
@@ -59,7 +62,7 @@ export interface GenerateOptions {
   onProgress?: Progress;
 }
 export type { StepTiming, Stats } from './llm-common.js';
-export type { PreparedImage } from './vision.js';
+export type { PreparedImage, PreparedVideo } from './vision.js';
 
 interface Activations {
   hidden: ML; ropeCos: Record<string, ML>; ropeSin: Record<string, ML>; mask: Record<string, ML>;

@@ -39,6 +39,13 @@ def cmd_rebuild_graphs(args) -> int:
     return 0
 
 
+def cmd_refresh_vision(args) -> int:
+    from .compile import refresh_vision_spec
+
+    print("updated" if refresh_vision_spec(args.package, args.model, endpoint=args.endpoint, cache_dir=args.cache_dir) else "nothing to add: the package has video input already")
+    return 0
+
+
 def cmd_recommend(args) -> int:
     from .compile import set_recommended
 
@@ -176,6 +183,12 @@ def main(argv=None) -> int:
     rb.add_argument("package")
     graph_options(rb, defaults=False)
     rb.set_defaults(func=cmd_rebuild_graphs)
+
+    rv = sub.add_parser("refresh-vision", help="add the video tokens (video_token_id, video_prompt) to the vision entry of model.json of an existing Qwen3.5 package (no weight is touched)")
+    rv.add_argument("package")
+    rv.add_argument("--model", required=True, help="the HF model the package was compiled from (repo id or directory; only config.json is read)")
+    source_args(rv)
+    rv.set_defaults(func=cmd_refresh_vision)
 
     rc = sub.add_parser("recommend", help="write plan.recommended (the best session options of the model family, e.g. decode blocks per graph) into an existing package (no graph is rebuilt)")
     rc.add_argument("package")

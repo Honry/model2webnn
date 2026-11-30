@@ -1,6 +1,6 @@
 # Qwen3.5 image input (the vision tower)
 
-What was built to let a Qwen3.5 package (`Qwen/Qwen3.5-4B`, which already contains the vision tower: 297 `model.visual.*` tensors) take **images** (no video, no deepstack) next to text. The design and its
+What was built to let a Qwen3.5 package (`Qwen/Qwen3.5-4B`, which already contains the vision tower: 297 `model.visual.*` tensors) take **images** and **video** (no deepstack) next to text. The design and its
 reasoning are in [../superpowers/specs/2026-11-26-qwen35-vision-design.md](../superpowers/specs/2026-11-26-qwen35-vision-design.md); this file describes the code. Measurements (accuracy on a real image,
 device numbers) are not in this tracked file: they go to the local notes (`docs/npu-local`). Numerics on the NPU are judged by running `bench/raw/qwen35vision.html` there, not by the interpreter.
 
@@ -151,6 +151,37 @@ for await (const token of llm.generate(ids, { images: [image] })) { ... }       
   `node scripts/page-smoke.mjs "<page url>" --wait Done` runs a page in headless Chrome against a validating mock of WebNN and the tiny package (no device: checks the page logic only).
 * Tests: `src/runtime/llm-qwen35-vision.test.ts` on the validating mock of WebNN (every weight / table / activation of every dispatch is checked by name, shape and dtype; image rows at the right prompt positions
   across a chunk boundary; MRoPE tables of the chunks; decode with `ropeDelta`; the canvas preprocessing with a stubbed `OffscreenCanvas`), `protocol.test.ts` (golden vectors).
+
+## Video input
+
+A video goes through the same tower presets as a picture; nothing in the vision graphs changes. Transformers' `Qwen3VLProcessor` / `Qwen3_5` video path, step by step:
+
+1. **Frames -> temporal groups.** The frames (sampled by the caller, in order) are paired into groups of `temporal_patch_size` (2); an odd count repeats the last frame. The two frames of a group are the temporal axis of
+   the patch vector (the Conv3d kernel sees frame 0 and frame 1: `patchify` takes `[2, C, H, W]`); a single picture is the special case of the same frame twice.
+2. **The tower runs once per group**, on the grid preset chosen for the video (one preset for all groups: from the first frame and the `detail` level; every frame is resized to exactly that grid). Every group is
+   attended on its own (transformers attends per temporal row), so the tower output of a group is the output for an image made of its two frames; each group yields `grid area / merge^2` tokens.
+3. **The prompt.** The chat template writes `<|vision_start|><|video_pad|><|vision_end|>` for a video; the processor expands it to, for every temporal group, the text `<t seconds>` (one decimal) + `<|vision_start|>` + one
+   `<|video_pad|>` per group token + `<|vision_end|>`. `t` is the mean of the times of the first and the last frame of the group (frame index / source fps; an odd count repeats the last index). The runtime exports
+   the same text (`videoPromptText`, `Qwen35LLM.videoPrompt`, python `protocol.video_prompt_text`) so that the page can tokenize it; the pad tokens become one RUN per group.
+4. **Embeddings.** The rows of every run of `<|video_pad|>` are replaced by that group's tower output (like the `<|image_pad|>` rows of a picture).
+5. **MRoPE.** One run = one `video_grid_thw` row `[1, h, w]`: inside the run t is constant, h / w as for a picture, and the position continues at `start + max(h, w) / merge` after the run; the text in between
+   (`<t seconds>`, start and end tokens) advances it by one per token. The time of a video is therefore carried by that text, not by a scaled t index (`mrope_positions` / `mropePositions`, `ordered_grids` /
+   `orderedGrids` give the grid of every run in prompt order). `rope_delta` and the decode positions are as for pictures.
+
+Packages compiled before video input lack `vision.video_token_id` / `vision.video_prompt` in model.json: `m2w refresh-vision <package> --model <HF model>` adds them from the source config (no weight is touched);
+the runtime says so when a video is given to such a package.
+
+Reference: `Qwen35Runner.prefill(tokens, videos=[groups of every video])` with `protocol.prepare_video(frames, spec, grids, fps)`; `python/tests/test_qwen35_video.py` compares prefill logits and decode steps with
+transformers' `Qwen3_5ForConditionalGeneration` on the tiny config (odd frame counts, three groups, one frame, a picture plus two videos in one prompt, a different grid per video).
+
+Runtime: `generate(tokens, { videos: PreparedVideo[], images?, onProgress })`, `llm.prepareVideo(frames, { fps, frameIndices?, grid?, detail? })`, `llm.videoPrompt(video)`, `Turn.videos` (the prompt text of each video, in
+front of the question). The tower is encoded group by group before the prefill (`onProgress` gets `{ stage: 'video', message: 'video 1 of 2: group 3 of 8', loaded, total }`, abortable between groups). The token budget
+is `groups x tokens per group` plus about 12 text tokens per group (`videoBudget`, `videoFramesFor`); a prompt that does not fit the cache is refused BEFORE the tower runs, with the number of groups and tokens and
+what to change (fewer frames, a smaller grid, a larger max length).
+
+Sampling advice (the transformers defaults: 2 frames per second, uniformly, at least 4 and at most 768 frames): 1 - 2 sampled frames per second; the frames the page keeps are limited by the max length, not by the
+tower: a group of two frames costs `tokens of the grid` + about 12. With the 16x16 preset (64 tokens) 8 groups = 16 frames take about 600 prompt tokens; with 24x24 (144 tokens) about 1250. `detail` low / auto / high
+picks the preset exactly as for pictures (`VisionTower.chooseGrid`): use `low` for long clips.
 
 ## Camera input (`bench/raw/chat.html`)
 

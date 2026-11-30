@@ -782,6 +782,28 @@ def add_vision(package_dir, model: str, *, vision_weights: str = "int8g128", vis
     return out
 
 
+def refresh_vision_spec(package_dir, model: str, *, endpoint: Optional[str] = None, cache_dir=None, progress: Callable[[str], None] = print) -> bool:
+    """Adds what video input needs to the vision entry of model.json of an existing Qwen3.5 package (compiled before video input: video_token_id, video_prompt; read from the source model's
+    config.json, no weight is touched); model.json and the file index are rewritten. False when the package has them already."""
+    out = Path(package_dir)
+    spec = arch.ModelSpec.from_dict(json.loads((out / "model.json").read_text(encoding="utf-8")))
+    if spec.builder != "qwen35" or not spec.vision:
+        raise ValueError("only a Qwen3.5 package with an image tower has a vision entry to refresh")
+    source = hub.resolve_model(model, cache_dir=cache_dir, endpoint=endpoint, weights=False)
+    fresh = arch.spec_from_config(json.loads((source / "config.json").read_text(encoding="utf-8")), None, _load_preprocessor(source))
+    added = {k: fresh.vision[k] for k in ("video_token_id", "video_prompt") if k in fresh.vision}
+    if not added or all(spec.vision.get(k) == v for k, v in added.items()):
+        return False
+    spec.vision.update(added)
+    (out / "model.json").write_text(json.dumps(spec.to_dict(), indent=1), encoding="utf-8", newline="\n")
+    index_old = json.loads((out / "m2w.json").read_text(encoding="utf-8"))
+    plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
+    manifest = json.loads((out / "weights" / "manifest.json").read_text(encoding="utf-8"))
+    _write_index(out, spec, index_old.get("source", ""), plan, manifest, index_old.get("chat_format"), [Path(f).name for f in index_old.get("tokenizer", [])])
+    progress(f"{out.name}: video input added to the vision entry ({added})")
+    return True
+
+
 def set_recommended(package_dir, progress: Callable[[str], None] = print) -> Path:
     """Write plan.recommended of an existing package from the family's recommendation (no graph is rebuilt) and refresh the file index."""
     out = Path(package_dir)

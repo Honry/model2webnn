@@ -69,11 +69,13 @@ def rotary_tables(head_dim: int, grid_h: int, grid_w: int, merge: int):
 
 def patchify(pixels: np.ndarray, grid_h: int, grid_w: int, patch: int = 16, temporal: int = 2, merge: int = 2) -> np.ndarray:
     """pixels [C, grid_h * patch, grid_w * patch] (already rescaled and normalised) -> [N, C * temporal * patch * patch] in merge-block order; a single image is repeated over the
-    temporal patch (what the Qwen2-VL image processor does for an image)."""
-    c = pixels.shape[0]
-    if pixels.shape[1:] != (grid_h * patch, grid_w * patch):
-        raise ValueError(f"the image is {pixels.shape[2]}x{pixels.shape[1]}, the grid {grid_name((grid_h, grid_w))} wants {grid_w * patch}x{grid_h * patch}")
-    frames = np.broadcast_to(pixels[None], (temporal, c, grid_h * patch, grid_w * patch))                     # [T, C, H, W]
+    temporal patch (what the Qwen2-VL image processor does for an image). pixels [temporal, C, H, W]: the frames of one temporal group of a video (consecutive frames, in order)."""
+    if pixels.ndim == 4 and pixels.shape[0] != temporal:
+        raise ValueError(f"a temporal group has {temporal} frames, got {pixels.shape[0]}")
+    c = pixels.shape[-3]
+    if pixels.shape[-2:] != (grid_h * patch, grid_w * patch):
+        raise ValueError(f"the image is {pixels.shape[-1]}x{pixels.shape[-2]}, the grid {grid_name((grid_h, grid_w))} wants {grid_w * patch}x{grid_h * patch}")
+    frames = pixels if pixels.ndim == 4 else np.broadcast_to(pixels[None], (temporal, c, grid_h * patch, grid_w * patch))   # [T, C, H, W]
     x = frames.reshape(temporal, c, grid_h // merge, merge, patch, grid_w // merge, merge, patch)               # T, C, bh, mh, ph, bw, mw, pw
     x = x.transpose(2, 5, 3, 6, 1, 0, 4, 7)                                                                     # bh, bw, mh, mw, C, T, ph, pw
     return np.ascontiguousarray(x.reshape(grid_h * grid_w, c * temporal * patch * patch)).astype(np.float32)

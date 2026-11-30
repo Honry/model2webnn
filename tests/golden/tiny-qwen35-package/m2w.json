@@ -819,8 +819,8 @@
   },
   {
    "path": "model.json",
-   "bytes": 4684,
-   "sha256": "fe6815ee69904e286315c6fd7117e15b926bf8b992de2ab3b97dbb6b597137eb"
+   "bytes": 4774,
+   "sha256": "f64aa84d0eab074e44b8dd78360c4a63632b5bfa0cd5f805e14ddb89d36318e3"
   },
   {
    "path": "plan.json",

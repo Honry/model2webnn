@@ -135,7 +135,9 @@
   "image_token_id": 290,
   "vision_start_token_id": 288,
   "vision_end_token_id": 289,
-  "image_prompt": "<|vision_start|><|image_pad|><|vision_end|>"
+  "image_prompt": "<|vision_start|><|image_pad|><|vision_end|>",
+  "video_token_id": 291,
+  "video_prompt": "<|vision_start|><|video_pad|><|vision_end|>"
  },
  "mrope": {
   "section": [

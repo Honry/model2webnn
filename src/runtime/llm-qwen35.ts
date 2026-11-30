@@ -7,6 +7,8 @@
 //  * images (a package with an image tower, LoadOptions.vision): `generate(tokens, { images })` with one <|image_pad|> per image in `tokens`: the pad is expanded to one token per merge block of the
 //    grid, the image tower (vision.ts) turns the patches into image tokens whose rows REPLACE the embedding rows of the pad tokens in the prefill chunks, the full attention layers get 3-position
 //    interleaved MRoPE tables (protocol.ts ropeTablesMrope) and decode token i has the rope position i + ropeDelta. Without images everything is as before.
+//  * videos (`generate(tokens, { videos })`, prepareVideo / videoPrompt): the prompt holds per temporal group "<t seconds>", start, the group's pad tokens (<|video_pad|>), end; the tower runs once per group
+//    (a run of pad tokens takes the tokens of the next group), the MRoPE position continues after every group (the time is in the text). Python: qwen35_runner.prefill(videos=...), protocol.prepare_video.
 //  * decode block groups (blocksPerGraph = K > 1, a package built with --blocks-per-graph K): the N - 1 BLOCKs in runs of K, one dispatch per run (plan.chain.block_groups); the inputs of a group graph
 //    are bound by NAME: residual / attention_output of its first block, the shared controls of the full attention layers, and b<j>_ = the weights and the state / caches of block j. Prefill has no groups.
 // Python counterpart (the executable specification): python/m2w/reference/qwen35_runner.py.
@@ -14,14 +16,14 @@
 // main cache). The Gated DeltaNet layers do not care: a pad row of a chunk (in front of the last chunk; with tensorScatter in front of the whole prompt, a chunk may be all padding) is a no-op of the
 // recurrence and skipped by the conv state, linearPrefillControls(C, the real rows of the chunk) builds that for every style.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
-import { VisionTower, type PreparedImage } from './vision.js';
+import { VisionTower, type PreparedImage, type PreparedVideo } from './vision.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
 import { decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
 import { openPackage, type GemmaBlockGroup, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type QwenDecodeTable, type Variant } from './package.js';
 import {
-  decodeMasks, decodeSelectors, expandImageTokens, flushSelectors, layerTypesOf, linearPrefillControls, mropePositions, newHalf, planPrefill,
+  decodeMasks, decodeSelectors, expandImageTokens, flushSelectors, layerTypesOf, linearPrefillControls, mropePositions, newHalf, orderedGrids, planPrefill,
   ropeTables, ropeTablesMrope, type Detail, type Grid, type Half, type LayoutSpec,
 } from './protocol.js';
 
@@ -375,15 +377,29 @@ export class Qwen35LLM {
     return this.vision.prepare(image, grid, detail);
   }
 
+  /** the (already sampled and decoded) frames of a video -> the patches of its temporal groups for the image tower, one preset for the whole video (chosen from the first frame and `detail`, or `grid`);
+   *  `fps` and `frameIndices` give the time stamps of the groups. Needs LoadOptions.vision. See PreparedVideo / videoBudget for what it costs in prompt tokens. */
+  prepareVideo(frames: { width: number; height: number }[], options: { fps: number; frameIndices?: number[]; grid?: Grid; detail?: Detail }): PreparedVideo {
+    if (!this.vision) throw new Error('this model was loaded without the image tower: pass { vision: true } to load()');
+    return this.vision.prepareVideo(frames, options);
+  }
+
+  /** the text a video takes in the prompt: per temporal group "<t seconds>", <|vision_start|>, the group's <|video_pad|> tokens, <|vision_end|> (put it into the user turn: Turn.videos) */
+  videoPrompt(video: PreparedVideo): string {
+    this.visionLayout(true);
+    return (this.vision as VisionTower).videoPrompt(video);
+  }
+
   /** the prompt with its <|image_pad|> tokens expanded for these images */
   expandPrompt(tokens: number[], images: PreparedImage[]): number[] {
     return expandImageTokens(this.visionLayout(), tokens, images.map((i) => i.grid));
   }
 
-  private visionLayout() {
+  private visionLayout(video = false) {
     const v = this.pkg.model.vision;
     if (!v) throw new Error('this package has no image tower');
-    return { image_token_id: v.image_token_id, merge_size: v.merge_size };
+    if (video && v.video_token_id === undefined) throw new Error('this package was compiled before video input (model.json has no vision.video_token_id): run `m2w refresh-vision`');
+    return { image_token_id: v.image_token_id, merge_size: v.merge_size, video_token_id: v.video_token_id, video_prompt: v.video_prompt };
   }
 
   private embedRow(token: number, out: Half, offset: number) {
@@ -452,26 +468,48 @@ export class Qwen35LLM {
 
   // ------------------------------------------------------------------------------------------------------------------------------- generation
   /** returns the logits of the last prompt token (null: `signal` was aborted before or between the chunks, or between two image encodes) */
-  private async prefill(tokens: number[], images: PreparedImage[] = [], signal?: AbortSignal, onProgress?: Progress): Promise<Half | null> {
+  private async prefill(tokens: number[], images: PreparedImage[] = [], signal?: AbortSignal, onProgress?: Progress, videos: PreparedVideo[] = []): Promise<Half | null> {
     const s = this.pkg.model, { P } = this;
     let positions: [Int32Array, Int32Array, Int32Array] | null = null, ropeDelta = 0, imageRows: Map<number, Half> | null = null, visionMs = 0;
-    if (images.length) {
+    if (images.length || videos.length) {
       if (!this.vision) throw new Error('this model was loaded without the image tower: pass { vision: true } to load()');
-      const layout = this.visionLayout(), grids = images.map((i) => i.grid);
-      tokens = expandImageTokens(layout, tokens, grids);
-      ({ positions, ropeDelta } = mropePositions(layout, tokens, grids));
-      const started = performance.now(), hidden = s.hidden, rows = new Map<number, Half>();
-      let at = 0;
-      const pads = tokens.flatMap((t, i) => (t === layout.image_token_id ? [i] : []));
-      let buildMs = 0;
+      const layout = this.visionLayout(videos.length > 0), imageGrids = images.map((i) => i.grid), groups = videos.flatMap((v) => v.groups.map((patches) => ({ video: v, patches })));
+      tokens = expandImageTokens(layout, tokens, imageGrids);
+      const videoTokens = videos.reduce((x, v) => x + v.tokens, 0);
+      if (videos.length && tokens.length >= P) {   // the budget: say what the video takes before the tower runs
+        throw new Error(`the prompt has ${tokens.length} tokens (${videos.length > 1 ? `${videos.length} videos: ` : 'the video: '}${groups.length} temporal groups x ${videos[0].tokensPerGroup} vision tokens = ${videoTokens}, plus the text around each group) `
+          + `but the KV cache holds ${P}: use fewer frames, a smaller grid (lower detail), or load the package with a larger max length`);
+      }
+      const ordered = orderedGrids(layout, tokens, imageGrids, groups.map((g) => g.video.grid));
+      ({ positions, ropeDelta } = mropePositions(layout, tokens, ordered));
+      const started = performance.now(), hidden = s.hidden;
+      let buildMs = 0, done = 0;
+      const imageEmbeds: Half[] = [], groupEmbeds: Half[] = [];
       for (const image of images) {
-        const embeds = await this.vision.encode(image);
+        imageEmbeds.push(await this.vision.encode(image));
         buildMs += this.vision.lastEncode.buildMs;
-        for (let k = 0; k < image.tokens; k++) rows.set(pads[at++], embeds.subarray(k * hidden, (k + 1) * hidden));
         if (signal?.aborted) return null;
       }
+      if (groups.length) onProgress?.({ stage: 'video', message: `video 1 of ${videos.length}: group 0 of ${videos[0].groups.length}`, loaded: 0, total: groups.length });
+      for (const [k, group] of groups.entries()) {   // the tower runs once per temporal group, on the preset of its video
+        groupEmbeds.push(await this.vision.encode({ patches: group.patches, grid: group.video.grid, tokens: group.video.tokensPerGroup, width: group.video.width, height: group.video.height }));
+        buildMs += this.vision.lastEncode.buildMs;
+        done++;
+        const video = videos.indexOf(group.video);
+        onProgress?.({ stage: 'video', message: `video ${video + 1} of ${videos.length}: group ${k - groups.findIndex((g) => g.video === group.video) + 1} of ${group.video.groups.length}`, loaded: done, total: groups.length });
+        if (signal?.aborted) return null;
+      }
+      const rows = new Map<number, Half>(), used = { image: 0, video: 0 };
+      for (let i = 0; i < tokens.length;) {   // a run of pad tokens takes the tokens of the next image / temporal group
+        const kind = tokens[i] === layout.image_token_id ? 'image' : layout.video_token_id !== undefined && tokens[i] === layout.video_token_id ? 'video' : null;
+        if (!kind) { i++; continue; }
+        const embeds = kind === 'image' ? imageEmbeds[used.image++] : groupEmbeds[used.video++], count = embeds.length / hidden;
+        for (let r = 0; r < count; r++) rows.set(i + r, embeds.subarray(r * hidden, (r + 1) * hidden));
+        i += count;
+      }
       imageRows = rows; visionMs = performance.now() - started - buildMs;
-      this.stats.imageTokens = rows.size; this.stats.visionMs = visionMs; this.stats.visionBuildMs = buildMs;
+      this.stats.imageTokens = images.reduce((x, i) => x + i.tokens, 0); this.stats.videoTokens = videoTokens; this.stats.videoGroups = groups.length;
+      this.stats.visionMs = visionMs; this.stats.visionBuildMs = buildMs;
     }
     const n = tokens.length;
     if (n === 0) throw new Error('empty prompt');
@@ -565,12 +603,12 @@ export class Qwen35LLM {
     try {
       const stop = new Set(options.stopTokens ?? this.pkg.model.eos_token_ids), max = options.maxNewTokens ?? 128;
       let t = performance.now();
-      this.stats.imageTokens = undefined; this.stats.visionMs = undefined; this.stats.visionBuildMs = undefined;
-      let logits = await this.prefill(tokens, options.images ?? [], options.signal, options.onProgress);
+      this.stats.imageTokens = undefined; this.stats.videoTokens = undefined; this.stats.videoGroups = undefined; this.stats.visionMs = undefined; this.stats.visionBuildMs = undefined;
+      let logits = await this.prefill(tokens, options.images ?? [], options.signal, options.onProgress, options.videos ?? []);
       if (!logits) return;   // aborted during the prefill: nothing was yielded
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: this.stats.promptTokens, graphBuilds: this.stats.graphBuilds,
-        ...(options.images?.length ? { imageTokens: this.stats.imageTokens, visionMs: this.stats.visionMs, visionBuildMs: this.stats.visionBuildMs } : {}) };
+        ...(options.images?.length || options.videos?.length ? { imageTokens: this.stats.imageTokens, videoTokens: this.stats.videoTokens, videoGroups: this.stats.videoGroups, visionMs: this.stats.visionMs, visionBuildMs: this.stats.visionBuildMs } : {}) };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       for (let i = 0; i < max; i++) {

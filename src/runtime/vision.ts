@@ -1,16 +1,39 @@
 // The image tower of a Qwen3.5 package on WebNN (docs/models/qwen35-vision.md): preprocessing of an image in the browser (canvas resize to a grid preset, rescale / normalise, patchify) and the vision
 // graphs of a preset: HEAD (patch matmul + position embedding), BLOCK x depth (ONE graph, the weights of layer i bound per dispatch), MERGER -> the image tokens as float16 rows.
-// Python counterpart (the executable specification): python/m2w/reference/qwen35_vision.py + protocol.prepare_image.
+// Python counterpart (the executable specification): python/m2w/reference/qwen35_vision.py + protocol.prepare_image / prepare_video.
+// VIDEO: the same graphs and presets. A video is cut into temporal groups of temporal_patch_size frames (an odd count repeats the last frame); the two frames of a group are the temporal axis of the patch
+// vector, the tower runs once per group on the grid preset of the video (every group is attended on its own, like a picture) and returns that group's tokens.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize } from './llm-common.js';
 import type { ManifestFile, ModelPackage, Progress, VisionPlan, VisionSpecJson } from './package.js';
-import { chooseGrid, imageTokenCount, newHalf, patchify, type Detail, type Grid, type Half } from './protocol.js';
+import { chooseGrid, imageTokenCount, newHalf, patchify, videoTimestamps, videoGroupTokens, videoPromptText, type Detail, type Grid, type Half } from './protocol.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type ML = any;
 
 /** An image ready for the image tower: its grid preset and the patches (float16, [grid_h * grid_w * patch_vector]); `tokens` = the image tokens it becomes. */
 export interface PreparedImage { patches: Half; grid: Grid; tokens: number; width: number; height: number; detail?: Detail }
+
+/** A video ready for the image tower: one patch array per temporal group (float16, [grid_h * grid_w * patch_vector] each, the two frames of the group on the temporal axis), the grid preset all groups
+ *  share, the time stamp of every group (seconds, protocol.videoTimestamps) and what the prompt needs (`tokensPerGroup` x groups = `tokens`, text not counted). */
+export interface PreparedVideo { groups: Half[]; grid: Grid; tokensPerGroup: number; tokens: number; timestamps: number[]; frames: number; fps: number; width: number; height: number; detail?: Detail }
+
+/** Estimated prompt tokens of the text around the vision tokens of ONE temporal group ("<12.5 seconds>", the start and the end token): the budget of a video is groups x (tokens per group + this). */
+export const VIDEO_GROUP_TEXT_TOKENS = 12;
+
+/** The token budget of a video of `frames` frames on `grid`: temporal groups, vision tokens per group and in total, and with the text around each group (an estimate, VIDEO_GROUP_TEXT_TOKENS per group):
+ *  what has to fit into the max length together with the question and the answer. */
+export function videoBudget(frames: number, grid: Grid, vision: Pick<VisionSpecJson, 'merge_size' | 'temporal_patch_size'>): { groups: number; tokensPerGroup: number; tokens: number; promptTokens: number } {
+  const groups = Math.ceil(frames / vision.temporal_patch_size), tokensPerGroup = videoGroupTokens(grid, vision.merge_size);
+  return { groups, tokensPerGroup, tokens: groups * tokensPerGroup, promptTokens: groups * (tokensPerGroup + VIDEO_GROUP_TEXT_TOKENS) };
+}
+
+/** The most frames of a video on `grid` whose prompt (videoBudget.promptTokens) fits `tokenBudget` prompt tokens: what a page can afford for the video once the question, the chat format and the room for the
+ *  answer are taken off the max length. Always a multiple of the temporal patch size (a pair of frames is one group); 0 when not even one group fits. */
+export function videoFramesFor(tokenBudget: number, grid: Grid, vision: Pick<VisionSpecJson, 'merge_size' | 'temporal_patch_size'>): number {
+  const perGroup = videoGroupTokens(grid, vision.merge_size) + VIDEO_GROUP_TEXT_TOKENS;
+  return Math.max(0, Math.floor(tokenBudget / perGroup)) * vision.temporal_patch_size;
+}
 
 /** rescale + normalise RGBA bytes (canvas ImageData) into [3, height, width] float32: (value * rescale_factor - mean) / std */
 export function pixelsFromRGBA(rgba: ArrayLike<number>, width: number, height: number, vision: Pick<VisionSpecJson, 'image_mean' | 'image_std' | 'rescale_factor'>): Float32Array {
@@ -35,13 +58,50 @@ export function patchesOf(pixels: Float32Array, grid: Grid, vision: VisionSpecJs
 export function prepareImage(image: { width: number; height: number }, vision: VisionSpecJson, grids: Grid[], grid?: Grid, detail: Detail = 'auto'): PreparedImage {
   if (!grids.length) throw new Error('no image grid preset to choose from');
   const width = (image as any).naturalWidth ?? image.width, height = (image as any).naturalHeight ?? image.height;
-  const chosen = grid ?? chooseGrid(grids, width, height, vision.patch_size, detail), w = chosen[1] * vision.patch_size, h = chosen[0] * vision.patch_size;
+  const chosen = grid ?? chooseGrid(grids, width, height, vision.patch_size, detail);
+  return { patches: patchesOf(framePixels(image, chosen, vision), chosen, vision), grid: chosen, tokens: imageTokenCount(chosen, vision.merge_size), width, height, ...(grid ? {} : { detail }) };
+}
+
+/** a picture / video frame resized on a canvas to exactly grid * patch pixels and normalised: [3, height, width] float32 */
+function framePixels(image: { width: number; height: number }, grid: Grid, vision: VisionSpecJson): Float32Array {
+  const w = grid[1] * vision.patch_size, h = grid[0] * vision.patch_size;
   const canvas: any = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.imageSmoothingEnabled = true; context.imageSmoothingQuality = 'high';
   context.drawImage(image as any, 0, 0, w, h);
-  const pixels = pixelsFromRGBA(context.getImageData(0, 0, w, h).data, w, h, vision);
-  return { patches: patchesOf(pixels, chosen, vision), grid: chosen, tokens: imageTokenCount(chosen, vision.merge_size), width, height, ...(grid ? {} : { detail }) };
+  return pixelsFromRGBA(context.getImageData(0, 0, w, h).data, w, h, vision);
+}
+
+/** Turn already normalised frames ([3, H, W] float32 each, H x W = the grid * patch, in order) into the temporal groups of a video: consecutive frames are paired (an odd count repeats the last frame) and
+ *  patchified, the two frames of a pair being the temporal axis of the patch vector. `frameIndices` (default 0 .. n-1) and `fps` give the group time stamps. */
+export function videoFromPixels(frames: Float32Array[], vision: VisionSpecJson, grid: Grid, options: { fps: number; frameIndices?: number[]; width?: number; height?: number }): PreparedVideo {
+  if (!frames.length) throw new Error('a video needs at least one frame');
+  if (!(options.fps > 0)) throw new Error('a video needs its frames per second (fps > 0) for the time stamps of the groups');
+  const temporal = vision.temporal_patch_size, padded = [...frames];
+  while (padded.length % temporal) padded.push(padded[padded.length - 1]);
+  const groups: Half[] = [];
+  for (let i = 0; i < padded.length; i += temporal) {
+    const patches = patchify(padded.slice(i, i + temporal), grid, vision.patch_size, temporal, vision.merge_size, vision.channels), half = newHalf(patches.length);
+    half.set(patches);
+    groups.push(half);
+  }
+  const indices = options.frameIndices ?? frames.map((_, i) => i);
+  if (indices.length !== frames.length) throw new Error(`${frames.length} frames but ${indices.length} frame indices`);
+  const tokensPerGroup = videoGroupTokens(grid, vision.merge_size);
+  return { groups, grid, tokensPerGroup, tokens: groups.length * tokensPerGroup, timestamps: videoTimestamps(indices, options.fps, temporal), frames: frames.length, fps: options.fps,
+    width: options.width ?? grid[1] * vision.patch_size, height: options.height ?? grid[0] * vision.patch_size };
+}
+
+/** The browser's preprocessing of a video: `frames` = anything drawImage takes (ImageBitmap, VideoFrame, canvas ...), already SAMPLED by the caller (every frame that goes in; `frameIndices` are their
+ *  indices in the source video, default 0 .. n-1, and `fps` the frame rate of the source: the time stamp of a group is the mean of its two frame times). The preset is chosen from the first frame
+ *  (chooseGrid among `grids`, `detail`) or given; every frame is resized to exactly grid * patch pixels on a canvas, normalised, paired into temporal groups and patchified. */
+export function prepareVideo(frames: { width: number; height: number }[], vision: VisionSpecJson, grids: Grid[], options: { fps: number; frameIndices?: number[]; grid?: Grid; detail?: Detail }): PreparedVideo {
+  if (!grids.length) throw new Error('no image grid preset to choose from');
+  if (!frames.length) throw new Error('a video needs at least one frame');
+  const size = (f: any) => [f.displayWidth ?? f.naturalWidth ?? f.width, f.displayHeight ?? f.naturalHeight ?? f.height], [width, height] = size(frames[0]);
+  const detail = options.detail ?? 'auto', grid = options.grid ?? chooseGrid(grids, width, height, vision.patch_size, detail);
+  const video = videoFromPixels(frames.map((f) => framePixels(f, grid, vision)), vision, grid, { ...options, width, height });
+  return options.grid ? video : { ...video, detail };
 }
 
 interface Preset { grid: Grid; tokens: number; head: Built; block: Built; merger: Built; patches: ML; hidden: ML[]; embeds: ML; tables: ManifestFile }
@@ -162,6 +222,15 @@ export class VisionTower {
       out[name] = values[name];
     }
     return out;
+  }
+
+  /** preprocess the (sampled) frames of a video for this tower, see prepareVideo */
+  prepareVideo(frames: { width: number; height: number }[], options: { fps: number; frameIndices?: number[]; grid?: Grid; detail?: Detail }): PreparedVideo { return prepareVideo(frames, this.vision, this.grids, options); }
+
+  /** the prompt text of a video: "<t seconds>" + start + pad tokens + end per temporal group (protocol.videoPromptText) */
+  videoPrompt(video: PreparedVideo): string {
+    if (this.vision.video_token_id === undefined) throw new Error('this package was compiled before video input (model.json has no vision.video_token_id): run `m2w refresh-vision`');
+    return videoPromptText({ image_token_id: this.vision.image_token_id, merge_size: this.vision.merge_size, video_prompt: this.vision.video_prompt }, video.timestamps, video.grid);
   }
 
   /** the preset for a picture of this size (chooseGrid among the candidates: size, aspect ratio, detail) */

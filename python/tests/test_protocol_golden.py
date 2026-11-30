@@ -119,7 +119,37 @@ def vision_vectors() -> dict:
             "prompt": {"short": short, "grids": [list(g) for g in grids[1:]], "expanded": tokens, "positions": positions.tolist(), "rope_delta": delta},
             "rope_chunk": {"first": 3, "valid": 8, "rows": 12, "pad": 4, "cos": f(tables[0]), "sin": f(tables[1])},
             "axes": {"section": [11, 11, 10], "count": 32, "axes": protocol.mrope_axes([11, 11, 10], 32).tolist()},
-            "patchify": {"grid": [4, 6], "patch": 2, "temporal": 2, "merge": 2, "pixels": pixels.reshape(-1).tolist(), "patches": V.patchify(pixels, 4, 6, 2, 2, 2).reshape(-1).tolist()}}
+            "patchify": {"grid": [4, 6], "patch": 2, "temporal": 2, "merge": 2, "pixels": pixels.reshape(-1).tolist(), "patches": V.patchify(pixels, 4, 6, 2, 2, 2).reshape(-1).tolist()},
+            "video": video_vectors(spec)}
+
+
+def video_vectors(spec) -> dict:
+    """video input: timestamps of the temporal groups, the text of a video, positions of a prompt with an image and two videos (a run of pad tokens per group), the patches of a group of two frames"""
+    spec = dataclasses_replace_video(spec)
+    cases = [([0, 1, 2, 3], 2.0), ([0, 1, 2], 2.0), ([0], 24.0), ([0, 12, 24, 36, 48, 60], 24.0), ([3, 5, 9, 14, 20], 2.5), (list(range(0, 90, 15)), 30.0)]
+    seconds = [0.25, 0.75, 1.25, 1.0, 12.34, 0.05, 0.15, 2.5, 59.95, 0.0, 100.0, 3.75]
+    grid = (4, 6)
+    stamps = protocol.video_timestamps([0, 1, 2, 3, 4], 2.0)
+    img, vid, start, end = spec.vision["image_token_id"], spec.vision["video_token_id"], spec.vision["vision_start_token_id"], spec.vision["vision_end_token_id"]
+    group = lambda n: [20, 21, start] + [vid] * n + [end]   # noqa: E731
+    first, second = [(4, 4)] * 2, [(4, 6), (4, 6), (4, 6)]
+    tokens = [5, 6, start, img, end, 7] + group(4) + group(4) + [8] + group(6) + group(6) + group(6) + [9]
+    ordered = protocol.ordered_grids(spec, tokens, [(4, 4)], first + second)
+    expanded = protocol.expand_image_tokens(spec, tokens, [(4, 4)])
+    positions, delta = protocol.mrope_positions(spec, expanded, ordered)
+    rng = np.random.default_rng(3)
+    frames = rng.integers(-8, 9, (2, 3, 8, 12)).astype(np.float32)
+    return {"timestamps": [{"indices": i, "fps": f, "temporal": 2, "timestamps": protocol.video_timestamps(i, f, 2)} for i, f in cases],
+            "format": [{"seconds": t, "text": protocol.format_seconds(t)} for t in seconds],
+            "prompt": {"grid": list(grid), "timestamps": stamps, "text": protocol.video_prompt_text(spec, stamps, grid), "tokens_per_group": protocol.video_group_tokens(spec, grid)},
+            "positions": {"tokens": expanded, "image_grids": [[4, 4]], "video_grids": [list(g) for g in first + second], "ordered": [list(g) for g in ordered], "positions": positions.tolist(), "rope_delta": delta},
+            "patchify_group": {"grid": [4, 6], "patch": 2, "temporal": 2, "merge": 2, "frames": frames.reshape(-1).tolist(), "patches": V.patchify(frames, 4, 6, 2, 2, 2).reshape(-1).tolist()}}
+
+
+def dataclasses_replace_video(spec):
+    import dataclasses
+
+    return dataclasses.replace(spec, vision={**spec.vision, "video_prompt": "<|vision_start|><|video_pad|><|vision_end|>"}) if "video_prompt" not in spec.vision else spec
 
 
 def test_protocol_vectors_are_current():

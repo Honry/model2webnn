@@ -207,10 +207,11 @@ def _gemma4_spec(config: dict, generation_config: Optional[dict], family: dict, 
 
 VISION_DEFAULT_MEAN_STD = [0.5, 0.5, 0.5]   # preprocessor_config.json of Qwen3.5 (absent from a local checkpoint folder: the same numbers)
 IMAGE_PROMPT = "<|vision_start|><|image_pad|><|vision_end|>"   # what the chat template writes for an image: the runtime expands the pad token to one copy per image token
+VIDEO_PROMPT = "<|vision_start|><|video_pad|><|vision_end|>"   # what the chat template writes for a video; the processor turns it into one "<t seconds>" + this per temporal group (protocol.video_prompt_text)
 
 
 def _qwen35_vision(config: dict, text: dict, family: dict, preprocessor: Optional[dict]) -> dict:
-    """config.vision_config (+ preprocessor_config.json) -> the `vision` entry of model.json; {} for a checkpoint without a vision tower. Images only: no video, no deepstack."""
+    """config.vision_config (+ preprocessor_config.json) -> the `vision` entry of model.json; {} for a checkpoint without a vision tower. Images and video (a video is a list of temporal groups of frames, each group goes through the same tower presets as an image); no deepstack."""
     v = config.get("vision_config")
     if not v:
         return {}
@@ -232,6 +233,7 @@ def _qwen35_vision(config: dict, text: dict, family: dict, preprocessor: Optiona
         "image_mean": list(p.get("image_mean", VISION_DEFAULT_MEAN_STD)), "image_std": list(p.get("image_std", VISION_DEFAULT_MEAN_STD)), "rescale_factor": float(p.get("rescale_factor", 1 / 255)),
         "image_token_id": config["image_token_id"], "vision_start_token_id": config["vision_start_token_id"], "vision_end_token_id": config["vision_end_token_id"],
         "image_prompt": IMAGE_PROMPT,
+        **({"video_token_id": config["video_token_id"], "video_prompt": VIDEO_PROMPT} if config.get("video_token_id") is not None else {}),
     }
 
 

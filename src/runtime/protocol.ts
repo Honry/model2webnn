@@ -287,7 +287,7 @@ export function linearPrefillControls(C: number, valid: number): { validMask: Ha
 // ---------------------------------------------------------------------------------------------------------------------------------------- images (Qwen3.5 image tower)
 // Python: protocol.py (choose_grid is in frontends/hf_llm/vision.py). docs/models/qwen35-vision.md
 export type Grid = [number, number];   // (grid_h, grid_w) in patches
-export interface VisionLayout { image_token_id: number; merge_size: number }
+export interface VisionLayout { image_token_id: number; merge_size: number; video_token_id?: number; video_prompt?: string }
 
 /** the image tokens of a grid: one per merge block */
 export const imageTokenCount = (grid: Grid, merge: number) => (grid[0] * grid[1]) / (merge * merge);
@@ -338,23 +338,70 @@ export function expandImageTokens(spec: VisionLayout, tokens: number[], grids: G
   return out;
 }
 
-/** The (t, h, w) position of every token of the EXPANDED prompt (transformers' get_rope_index): text t = h = w = running position; the tokens of an image of grid (gh, gw) get t = start,
- *  h = start + row, w = start + column of their merge block, and the position continues at start + max(rows, columns) after the image. ropeDelta = max position + 1 - n: the decode token
- *  at sequence index i has position i + ropeDelta (all three components). */
+/** The (t, h, w) position of every token of the EXPANDED prompt (transformers' get_rope_index): text t = h = w = running position; the tokens of a run of pad tokens of grid (gh, gw) get t = start,
+ *  h = start + row, w = start + column of their merge block, and the position continues at start + max(rows, columns) after the run. `grids`: the grid of every run in prompt order (orderedGrids).
+ *  A run is an image, or ONE TEMPORAL GROUP of a video: the time of a video is carried by the text between its groups ("<t seconds>", start and end tokens advance the position), not by the t index.
+ *  ropeDelta = max position + 1 - n: the decode token at sequence index i has position i + ropeDelta (all three components). */
 export function mropePositions(spec: VisionLayout, tokens: number[], grids: Grid[]): { positions: [Int32Array, Int32Array, Int32Array]; ropeDelta: number } {
   const n = tokens.length, positions: [Int32Array, Int32Array, Int32Array] = [new Int32Array(n), new Int32Array(n), new Int32Array(n)];
+  const isPad = (t: number) => t === spec.image_token_id || (spec.video_token_id !== undefined && t === spec.video_token_id);
   let current = 0, i = 0, k = 0, max = -1;
   const put = (at: number, t: number, h: number, w: number) => { positions[0][at] = t; positions[1][at] = h; positions[2][at] = w; max = Math.max(max, t, h, w); };
   while (i < n) {
-    if (tokens[i] !== spec.image_token_id) { put(i, current, current, current); current++; i++; continue; }
-    const h = grids[k][0] / spec.merge_size, w = grids[k][1] / spec.merge_size;
+    if (!isPad(tokens[i])) { put(i, current, current, current); current++; i++; continue; }
+    if (!grids[k]) throw new Error(`vision run ${k}: the prompt has more runs of pad tokens than images / video groups were given`);
+    const pad = tokens[i], h = grids[k][0] / spec.merge_size, w = grids[k][1] / spec.merge_size;
     for (let j = 0; j < h * w; j++) {
-      if (tokens[i + j] !== spec.image_token_id) throw new Error(`image ${k}: the prompt does not have ${h * w} consecutive image tokens`);
+      if (tokens[i + j] !== pad) throw new Error(`vision run ${k}: the prompt does not have ${h * w} consecutive pad tokens`);
       put(i + j, current, current + Math.floor(j / w), current + (j % w));
     }
     current += Math.max(h, w); i += h * w; k++;
   }
   return { positions, ropeDelta: max + 1 - n };
+}
+
+/** The grid of every run of vision pad tokens of an (expanded) prompt in prompt order: a run of <|image_pad|> takes the next image grid, a run of <|video_pad|> the next of `videoGrids` (the grids of
+ *  all temporal groups of all videos, in order). Errors name the mismatch (the prompt and the images / videos must agree). */
+export function orderedGrids(spec: VisionLayout, tokens: number[], imageGrids: Grid[], videoGrids: Grid[]): Grid[] {
+  const out: Grid[] = [];
+  let image = 0, video = 0, i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i], isImage = t === spec.image_token_id, isVideo = spec.video_token_id !== undefined && t === spec.video_token_id;
+    if (!isImage && !isVideo) { i++; continue; }
+    if (isImage) { if (image >= imageGrids.length) throw new Error('the prompt has more image runs of pad tokens than images were given'); out.push(imageGrids[image++]); }
+    else { if (video >= videoGrids.length) throw new Error(`the prompt has more runs of video pad tokens than the videos have temporal groups (${videoGrids.length}): every group needs "<t seconds>", start, its pad tokens and end (videoPromptText)`); out.push(videoGrids[video++]); }
+    while (i < tokens.length && tokens[i] === t) i++;
+  }
+  if (image !== imageGrids.length || video !== videoGrids.length) throw new Error(`${imageGrids.length} images and ${videoGrids.length} video groups were given but the prompt has ${image} image runs and ${video} video runs of pad tokens`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------- video (Qwen3.5 image tower, docs/models/qwen35-vision.md)
+/** The time of every temporal group of a video (transformers Qwen3VLProcessor._calculate_timestamps; python protocol.video_timestamps): the frame indices are padded to a multiple of `temporal` by
+ *  repeating the last one (an odd count repeats the last frame), a frame's time is index / fps, a group is stamped with the mean of its first and last frame. */
+export function videoTimestamps(frameIndices: number[], fps: number, temporal = 2): number[] {
+  const indices = [...frameIndices];
+  while (indices.length % temporal) indices.push(indices[indices.length - 1]);
+  const seconds = indices.map((i) => i / fps), out: number[] = [];
+  for (let i = 0; i < seconds.length; i += temporal) out.push((seconds[i] + seconds[i + temporal - 1]) / 2);
+  return out;
+}
+
+/** "<12.5 seconds>": the text written in front of the vision tokens of a temporal group, one decimal like Python's f"{t:.1f}" (round half to even on the exact binary value: toFixed rounds an exact
+ *  x.25 up, Python down; only multiples of 0.25 can be exact ties) */
+export function formatSeconds(t: number): string {
+  if (Number.isInteger(t * 4) && (t * 4) % 2 !== 0) { const n = Math.floor(t * 10); return `<${((n % 2 === 0 ? n : n + 1) / 10).toFixed(1)} seconds>`; }   // an exact tie x.25 / x.75: to the even decimal
+  return `<${t.toFixed(1)} seconds>`;
+}
+
+/** the video tokens of one temporal group = the image tokens of its grid */
+export const videoGroupTokens = (grid: Grid, merge: number) => imageTokenCount(grid, merge);
+
+/** What the prompt holds for a video (the processor's expansion of <|vision_start|><|video_pad|><|vision_end|>; python protocol.video_prompt_text): for every temporal group "<t seconds>" + start + one pad
+ *  token per group token + end. Tokenize the prompt with this text in the user turn; every run of <|video_pad|> then takes the output of the image tower for one group. */
+export function videoPromptText(spec: VisionLayout, timestamps: number[], grid: Grid): string {
+  const placeholder = spec.video_prompt ?? '<|vision_start|><|video_pad|><|vision_end|>', pads = '<|video_pad|>'.repeat(videoGroupTokens(grid, spec.merge_size));
+  return timestamps.map((t) => formatSeconds(t) + placeholder.replace('<|video_pad|>', pads)).join('');
 }
 
 /** which of the 3 positions (0 t, 1 h, 2 w) drives each of the `count` rotary frequencies in the INTERLEAVED layout (t, h, w, t, h, w ...; h only up to 3 * section[1], w up to 3 * section[2]) */
@@ -387,17 +434,19 @@ export function ropeTablesMrope(spec: LayoutSpec & { mrope: { section: number[] 
 }
 
 /** pixels [C, gridH * patch, gridW * patch] (rescaled and normalised) -> patches [N * C * temporal * patch * patch] float32 in merge-block order, each patch the (channel, temporal, kh, kw) vector of the
- *  Conv3d kernel; a single image is repeated over the temporal patch (python vision.patchify) */
-export function patchify(pixels: Float32Array, grid: Grid, patch: number, temporal: number, merge: number, channels = 3): Float32Array {
+ *  Conv3d kernel; a single image is repeated over the temporal patch. An ARRAY of `temporal` such frames: the consecutive frames of one temporal group of a video (python vision.patchify) */
+export function patchify(input: Float32Array | Float32Array[], grid: Grid, patch: number, temporal: number, merge: number, channels = 3): Float32Array {
   const [gh, gw] = grid, height = gh * patch, width = gw * patch, vector = channels * temporal * patch * patch;
-  if (pixels.length !== channels * height * width) throw new Error(`patchify: ${pixels.length} values for ${channels} x ${height} x ${width}`);
+  const frames = Array.isArray(input) ? input : Array.from({ length: temporal }, () => input);
+  if (frames.length !== temporal) throw new Error(`patchify: a temporal group has ${temporal} frames, got ${frames.length}`);
+  for (const f of frames) if (f.length !== channels * height * width) throw new Error(`patchify: ${f.length} values for ${channels} x ${height} x ${width}`);
   const out = new Float32Array(gh * gw * vector);
   let n = 0;
   for (let bh = 0; bh < gh / merge; bh++) for (let bw = 0; bw < gw / merge; bw++) for (let mh = 0; mh < merge; mh++) for (let mw = 0; mw < merge; mw++, n++) {
     let at = n * vector;
     for (let c = 0; c < channels; c++) for (let t = 0; t < temporal; t++) for (let ph = 0; ph < patch; ph++) {
       const row = c * height * width + ((bh * merge + mh) * patch + ph) * width + (bw * merge + mw) * patch;
-      for (let pw = 0; pw < patch; pw++) out[at++] = pixels[row + pw];
+      for (let pw = 0; pw < patch; pw++) out[at++] = frames[t][row + pw];
     }
   }
   return out;

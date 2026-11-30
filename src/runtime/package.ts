@@ -20,6 +20,8 @@ export interface ModelSpecJson {
 export interface VisionSpecJson {
   depth: number; hidden: number; heads: number; ffn: number; out_hidden: number; patch_size: number; temporal_patch_size: number; merge_size: number; channels: number; pos_grid: number;
   eps: number; image_mean: number[]; image_std: number[]; rescale_factor: number; image_token_id: number; vision_start_token_id: number; vision_end_token_id: number; image_prompt: string;
+  /** video input (absent in a package compiled before it: `m2w refresh-vision`): <|video_pad|> and what the chat template writes for a video */
+  video_token_id?: number; video_prompt?: string;
 }
 /** plan.json `vision`: one set of graphs per grid preset, independent of the text variants */
 export interface VisionPlan {
@@ -65,11 +67,13 @@ export interface ChatFormat {
 }
 export interface PackageIndex { format: string; version: number; compiler: string; target: string; model: string; plan: string; chat_format: string | null; weights_manifest: string; tokenizer: string[]; files: { path: string; bytes: number; sha256: string }[] }
 
-/** stage: package | download | cache | embedding | build | weights | vision | state | ready | prefill. `loaded` / `total`: bytes for download, graphs for build, layers for weights / vision, chunks for prefill. `fromCache`: bytes of the download that came from the local cache.
+/** stage: package | download | cache | embedding | build | weights | vision | video | state | ready | prefill. `loaded` / `total`: bytes for download, graphs for build, layers for weights / vision, chunks for prefill. `fromCache`: bytes of the download that came from the local cache.
  *  download: the weight files are read lazily (a few ahead of the upload, the graphs are built in between), so the runtime first asks the local cache which of them it holds (PackageSource.coverage, sizes only,
  *  no file is read) and emits ONE event { stage: 'download', loaded: cached bytes, total: all weight bytes, fromCache: cached bytes, message: 'checked the local cache' } before the first read: loaded == total
  *  = everything is on this device. The later download events count the cached files as loaded from the start: `loaded` never goes down and never falls below the cached bytes (fully cached: loaded == total in every event).
- *  cache: { stage: 'cache', message: 'could not store <file> in the local cache (storage full?)' }, at most once per load: the browser refused to keep a downloaded file (quota, private mode), the model is downloaded again next time. */
+ *  cache: { stage: 'cache', message: 'could not store <file> in the local cache (storage full?)' }, at most once per load: the browser refused to keep a downloaded file (quota, private mode), the model is downloaded again next time.
+ *  video: Qwen35LLM encodes a video group by group before the prefill: { stage: 'video', message: 'video 1 of 2: group 3 of 8', loaded: groups done, total: the groups of all the videos of the prompt }, once with
+ *  loaded 0 before the first group and after every group; the prefill chunks follow as { stage: 'prefill' }. */
 export type Progress = (event: { stage: string; message?: string; loaded?: number; total?: number; fromCache?: number }) => void;
 
 export interface PackageSource {

@@ -4,7 +4,7 @@ import { cosSin, invFreqFor } from './rope.js';
 import {
   cacheRows, decodeMasks, decodeMasksOnehot, decodeSelectors, decodeSelectorsOnehot, flushSelectors, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables, scatterDecodeMasks, scatterPrefillMasks, slotPositions,
   incachePrefillMasks, scatterNDDecodeIndices, scatterNDDecodeMasks, scatterNDPrefillIndices, scatterNDPrefillMasks, scatterPrefillRope, type LayoutSpec,
-  chooseGrid, expandImageTokens, mropeAxes, mropePositions, patchify, ropeTablesMrope, type Grid,
+  chooseGrid, expandImageTokens, formatSeconds, mropeAxes, mropePositions, orderedGrids, patchify, ropeTablesMrope, videoGroupTokens, videoPromptText, videoTimestamps, type Grid,
 } from './protocol.js';
 
 // vectors written by python/tests/test_protocol_golden.py from the Python reference
@@ -155,6 +155,23 @@ describe('images (Qwen3.5 image tower)', () => {
     const tables = ropeTablesMrope(layout, positions.map((p) => p.subarray(c.first, c.first + c.valid)), c.rows, c.pad);
     close(Array.from(tables.full_attention.cos as ArrayLike<number>), c.cos, 2e-3);
     close(Array.from(tables.full_attention.sin as ArrayLike<number>), c.sin, 2e-3);
+  });
+  it('video: time stamps of the temporal groups, the one-decimal text, the prompt of a video, the positions of a prompt with a picture and two videos, the patches of a group of two frames', () => {
+    const w = v.video, vision = { image_token_id: v.spec.image_token_id, video_token_id: 291, merge_size: v.spec.merge_size, video_prompt: '<|vision_start|><|video_pad|><|vision_end|>' };
+    for (const c of w.timestamps) expect(videoTimestamps(c.indices, c.fps, c.temporal)).toEqual(c.timestamps);
+    for (const c of w.format) expect(formatSeconds(c.seconds), String(c.seconds)).toBe(c.text);   // incl. the exact ties 0.25 / 0.75 / 1.25 that toFixed rounds the other way
+    expect(videoGroupTokens(w.prompt.grid as Grid, 2)).toBe(w.prompt.tokens_per_group);
+    expect(videoPromptText(vision, w.prompt.timestamps, w.prompt.grid as Grid)).toBe(w.prompt.text);
+    const p = w.positions, grids = orderedGrids(vision, p.tokens, p.image_grids as Grid[], p.video_grids as Grid[]);
+    expect(grids).toEqual(p.ordered);
+    const { positions, ropeDelta } = mropePositions(vision, p.tokens, grids);
+    expect(positions.map((x) => Array.from(x))).toEqual(p.positions);
+    expect(ropeDelta).toBe(p.rope_delta);
+    expect(() => orderedGrids(vision, p.tokens, p.image_grids as Grid[], (p.video_grids as Grid[]).slice(1))).toThrow(/more runs of video pad tokens/);
+    expect(() => orderedGrids(vision, p.tokens, [], p.video_grids as Grid[])).toThrow(/more image runs/);
+    const q = w.patchify_group, frames = [0, 1].map((t) => Float32Array.from(q.frames.slice(t * 3 * 8 * 12, (t + 1) * 3 * 8 * 12)));
+    expect(Array.from(patchify(frames, q.grid, q.patch, q.temporal, q.merge))).toEqual(q.patches);
+    expect(() => patchify(frames.slice(0, 1), q.grid, q.patch, q.temporal, q.merge)).toThrow(/2 frames/);
   });
   it('patchifies like the reference (merge-block order, (channel, temporal, kh, kw) vectors)', () => {
     const p = v.patchify, patches = patchify(Float32Array.from(p.pixels), p.grid, p.patch, p.temporal, p.merge);

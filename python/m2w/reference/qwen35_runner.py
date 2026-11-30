@@ -281,20 +281,36 @@ class Qwen35Runner:
     def plan(self, token_count: int) -> list:
         return protocol.plan_prefill(self.sizes, token_count, self.fixed_tokens)
 
-    def prefill(self, tokens: list, plan: Optional[list] = None, images: Optional[list] = None) -> np.ndarray:
-        """images: [(patches [N, patch_vector], grid)] in the order of the <|image_pad|> tokens of `tokens` (protocol.prepare_image makes them). self.prompt = the expanded token list."""
+    def prefill(self, tokens: list, plan: Optional[list] = None, images: Optional[list] = None, videos: Optional[list] = None) -> np.ndarray:
+        """images: [(patches [N, patch_vector], grid)] in the order of the <|image_pad|> tokens of `tokens` (protocol.prepare_image makes them).
+        videos: [[(patches, grid) of every temporal group] of every video] (protocol.prepare_video: its "groups"); `tokens` already holds the prompt of the video (protocol.video_prompt_text: "<t seconds>"
+        + start + one <|video_pad|> per group token + end per temporal group, tokenized by the caller): every run of <|video_pad|> takes the output of the image tower for the next group.
+        self.prompt = the expanded token list."""
         s, P = self.spec, self.P
         positions, delta, rows = None, 0, {}
-        if images:
+        if images or videos:
             if self.vision is None:
                 raise ValueError("this package has no image tower (compile it with a vision checkpoint, or `m2w add-vision`)")
-            grids = [tuple(g) for _, g in images]
-            tokens = protocol.expand_image_tokens(s, tokens, grids)
-            positions, delta = protocol.mrope_positions(s, tokens, grids)
-            pad = s.vision["image_token_id"]
-            at = [i for i, t in enumerate(tokens) if t == pad]
-            embeds = np.concatenate([self.vision.encode(np.asarray(p, np.float16), g) for p, g in images])   # [image tokens, hidden] float16
-            rows = {position: embeds[k] for k, position in enumerate(at)}
+            image_grids = [tuple(g) for _, g in images or []]
+            groups = [group for video in videos or [] for group in video]
+            if groups and s.vision.get("video_token_id") is None:
+                raise ValueError("this package's model.json has no video_token_id (compiled before video input: `m2w refresh-vision`)")
+            tokens = protocol.expand_image_tokens(s, tokens, image_grids)
+            ordered = protocol.ordered_grids(s, tokens, image_grids, [tuple(g) for _, g in groups])
+            positions, delta = protocol.mrope_positions(s, tokens, ordered)
+            embeds = {"image": [self.vision.encode(np.asarray(p, np.float16), g) for p, g in images or []], "video": [self.vision.encode(np.asarray(p, np.float16), g) for p, g in groups]}
+            used, i = {"image": 0, "video": 0}, 0
+            pad_id = {s.vision["image_token_id"]: "image", s.vision.get("video_token_id", -1): "video"}
+            while i < len(tokens):   # a run of pad tokens takes the rows of the next image / temporal group
+                kind = pad_id.get(tokens[i])
+                if kind is None:
+                    i += 1
+                    continue
+                run = embeds[kind][used[kind]]
+                used[kind] += 1
+                for r in range(len(run)):
+                    rows[i + r] = run[r]
+                i += len(run)
         self.prompt, n = list(tokens), len(tokens)
         plan = plan or self.plan(n)
         if sum(plan) < n or sum(plan[:-1]) >= n:

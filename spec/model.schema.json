@@ -38,7 +38,7 @@
     "chat_template_kwargs": { "type": "object" },
     "vision": {
       "type": "object",
-      "description": "Qwen3.5 only: the image tower the package carries (images only). Absent = a text-only package",
+      "description": "Qwen3.5 only: the image tower the package carries (images, and video: every temporal group of frames goes through it like an image). Absent = a text-only package",
       "required": ["depth", "hidden", "heads", "ffn", "out_hidden", "patch_size", "temporal_patch_size", "merge_size", "channels", "pos_grid", "image_mean", "image_std", "image_token_id"],
       "properties": {
         "depth": { "type": "integer", "description": "ViT blocks" }, "hidden": { "type": "integer" }, "heads": { "type": "integer" }, "ffn": { "type": "integer" },
@@ -48,7 +48,9 @@
         "activation": { "const": "gelu_tanh" }, "eps": { "type": "number", "description": "LayerNorm epsilon" },
         "image_mean": { "type": "array", "items": { "type": "number" } }, "image_std": { "type": "array", "items": { "type": "number" } }, "rescale_factor": { "type": "number", "description": "pixel * rescale_factor, then (x - mean) / std" },
         "image_token_id": { "type": "integer", "description": "<|image_pad|>: the prompt holds one per image token" }, "vision_start_token_id": { "type": "integer" }, "vision_end_token_id": { "type": "integer" },
-        "image_prompt": { "type": "string", "description": "what the chat template writes for an image: the runtime expands the pad token to one copy per image token" }
+        "image_prompt": { "type": "string", "description": "what the chat template writes for an image: the runtime expands the pad token to one copy per image token" },
+        "video_token_id": { "type": "integer", "description": "<|video_pad|>: the prompt holds one run of them per temporal group of a video; absent in a package compiled before video input (m2w refresh-vision adds it)" },
+        "video_prompt": { "type": "string", "description": "what the chat template writes for a video: per temporal group the prompt gets \"<t seconds>\" + this with the pad token repeated once per group token (protocol.video_prompt_text)" }
       }
     },
     "mrope": {
