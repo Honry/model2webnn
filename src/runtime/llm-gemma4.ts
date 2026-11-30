@@ -14,6 +14,7 @@
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
+import { PromptCache } from './kv-reuse.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
 import { chunkRows, decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
 import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type Variant } from './package.js';
@@ -59,6 +60,8 @@ export class Gemma4LLM {
   private ple!: { path: string; weightOffset: number; width: number; scale: Half };
   private weightTensors: ML[] = []; private stateTensors: ML[] = []; private builtGraphs: ML[] = [];
   private base = 0; private filled = 0; private position = 0;
+  private cache = new PromptCache();   // the tokens whose K / V are in the KV caches (KV reuse across turns)
+  private reuseInfo = { cached: 0, reused: 0, prefilled: 0 };
   private busy = false;
   private lastStep = { hostMs: 0, enqueueMs: 0, waitMs: 0 };
 
@@ -248,6 +251,22 @@ export class Gemma4LLM {
     this.stateTensors = []; this.builtGraphs = [];
     this.kv.clear(); this.kvSpare.clear(); this.stg.clear(); this.stgSpare.clear();
     this.base = this.filled = this.position = this.pad = 0;
+    this.cache.reset();
+  }
+
+  /** Forget what the KV cache holds: the next prompt is prefilled in full (a conversation was cleared, the page changed an option the cache depends on ...). */
+  resetCache() { this.cache.reset(); }
+
+  /** how many leading tokens of `tokens` the cache holds and may be reused: 0 when not reusable (reuse off, tensorScatter pads the prompt in FRONT, window rings) */
+  private reusePoint(tokens: number[], reuse: boolean): number {
+    if (!reuse || this.style === 'tensorScatter' || this.ring > 0) return 0;
+    return this.cache.match(tokens);
+  }
+
+  /** make the caches hold exactly the first `lcp` tokens: rows >= lcp are stale (masked, overwritten by the prefill). Staged: the newest rows may still be in the staging buffer: flush it first. */
+  private rollBack(lcp: number) {
+    if (this.style === 'staged' && this.filled > 0 && lcp > this.base) this.flush();
+    this.position = lcp;
   }
 
   private async allocateState() {
@@ -433,17 +452,21 @@ export class Gemma4LLM {
 
   // ------------------------------------------------------------------------------------------------------------------------------- generation
   /** returns the logits of the last prompt token (null: `signal` was aborted between two chunks) */
-  private async prefill(tokens: number[], signal?: AbortSignal, onProgress?: Progress): Promise<Half | null> {
+  private async prefill(tokens: number[], signal?: AbortSignal, onProgress?: Progress, reuse = true): Promise<Half | null> {
     const s = this.pkg.model, { P } = this, n = tokens.length, pleSize = this.N * (s.ple_dim as number);
     if (n === 0) throw new Error('empty prompt');
-    const plan = this.planFor(n);
+    const lcp = this.reusePoint(tokens, reuse), m = n - lcp;   // m: the tokens to prefill (the per-layer embedding rows and the shared-KV layers see these only)
+    const plan = this.planFor(m);
     const rows = plan.reduce((a, b) => a + b, 0);
     if (n >= P || (this.style === 'tensorScatter' && rows > P)) throw new Error(`the prompt has ${n} tokens (${rows} rows of chunks) but the KV cache holds ${P}: load the package with a larger max length`);
+    this.reuseInfo = { cached: this.cache.tokens.length, reused: lcp, prefilled: m };
+    if (lcp) this.rollBack(lcp); else this.cache.reset();
     this.stats.prefillPlan = plan;
     const padTotal = promptPadding(this.style, plan, n), kvHeads = this.dims(layerTypesOf(s)[0]).kvHeads;
-    let start = 0;
+    let start = lcp;
+    const stopped = () => { if (this.style === 'tensorScatter' || start === 0) this.cache.reset(); else { this.cache.commit(tokens.slice(0, start)); this.base = start; this.filled = 0; this.position = start; } return null; };   // the finished chunks stay in the cache
     for (let index = 0; index < plan.length; index++) {
-      if (signal?.aborted) return null;
+      if (signal?.aborted) return stopped();
       const C = plan[index], last = index === plan.length - 1, set = this.prefillSets.get(C) as PrefillSet, a = set.act;
       let valid: number, pad: number, first: number, own: Record<string, Half>, shared: Record<string, Half>;
       if (this.style === 'staged') {
@@ -469,12 +492,13 @@ export class Gemma4LLM {
       this.enqueue(C, last);
       if (signal && !last) {   // abortable: wait for the device to finish this chunk (read back its last residual), then look at the signal; without a signal the chunks stay queued back to back
         await this.ctx.readTensor(a.residuals[this.N - 1], newHalf(C * s.hidden));
-        if (signal.aborted) return null;
+        if (signal.aborted) { start += this.style === 'tensorScatter' ? C : valid; return stopped(); }
       }
       onProgress?.({ stage: 'prefill', loaded: index + 1, total: plan.length });
       start += this.style === 'tensorScatter' ? C : valid;
     }
     this.base = n; this.filled = 0; this.position = n; this.pad = padTotal;
+    this.cache.commit(tokens);
     return this.readLogits();
   }
 
@@ -520,6 +544,7 @@ export class Gemma4LLM {
     for (const type of layerTypesOf(s)) { this.ctx.writeTensor(a.mask[type], masks[type]); if (a.maskShared[type] !== a.mask[type]) this.ctx.writeTensor(a.maskShared[type], shared[type]); }
     const t1 = performance.now();
     this.enqueue(0, true);
+    this.cache.feed(token);   // the cache holds the token now (the one sampled last is fed by the next step)
     const t2 = performance.now();
     this.filled++; this.position++;
     const logits = await this.readLogits();
@@ -533,10 +558,11 @@ export class Gemma4LLM {
     try {
       const stop = new Set(options.stopTokens ?? this.pkg.model.eos_token_ids), max = options.maxNewTokens ?? 128;
       let t = performance.now();
-      let logits = await this.prefill(tokens, options.signal, options.onProgress);
+      let logits = await this.prefill(tokens, options.signal, options.onProgress, options.reuse !== false);
       if (!logits) return;   // aborted during the prefill: nothing was yielded
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
-        prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds };
+        prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds,
+        cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       for (let i = 0; i < max; i++) {
@@ -555,6 +581,9 @@ export class Gemma4LLM {
         this.stats.decodeMs = performance.now() - t;
         this.stats.tpotMs = this.stats.decodeMs / this.stats.decodeSteps;
       }
+    } catch (error) {
+      this.cache.reset();   // a failed prefill / step leaves the cache in an unknown state: the next prompt is prefilled in full
+      throw error;
     } finally { this.busy = false; }
   }
 

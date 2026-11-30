@@ -27,6 +27,54 @@ export function buildPrompt(format: ChatFormat, turns: Turn[], system?: string, 
   return fillPlaceholders(text, now);
 }
 
+export interface ConversationOptions { system?: string; now?: Date; imagePrompt?: string }
+
+/**
+ * A multi-turn conversation as token ids that are exactly what the model was fed (KV cache reuse across turns, docs/superpowers/specs/2026-11-30-kv-reuse-design.md).
+ * buildPrompt re-renders the history from text each turn; that differs from what the cache holds: the Qwen3 / Qwen3.5 templates write an empty think block after the assistant header of the generation
+ * prompt but drop it when an earlier assistant turn is rendered again, and the generated ids need not be what the tokenizer makes of their text. The next prompt here is built from the ids:
+ *   all answered turns (the prompt ids of each, the ids the model generated, the rest of assistant_suffix after the stop token) + the new user turn tokenized on its own
+ * (every piece starts at a special token, so splitting there does not change the tokenization). The model therefore sees the think blocks of earlier turns that the official template would remove (a small,
+ * documented deviation). `buildPrompt` stays the official re-render and the fallback: reuse then stops at the first token that differs.
+ *   const conversation = new Conversation(format, tokenizer, { system, imagePrompt: model.vision?.image_prompt });
+ *   const prompt = conversation.prompt('What is in the picture?', { images: 1 });
+ *   const answer = []; for await (const t of llm.generate(prompt, { images })) answer.push(t);
+ *   conversation.commit(prompt, answer);          // the ids that were generated, the stop token included
+ *   conversation.pop();                           // regenerate / edit the last message: forget the last answered turn, then prompt() again
+ */
+export class Conversation {
+  private turns: { prompt: number[]; answer: number[] }[] = [];
+  private now: Date;
+  constructor(private format: ChatFormat, private tokenizer: Tokenizer, private options: ConversationOptions = {}) { this.now = options.now ?? new Date(); }
+
+  /** answered turns */
+  get length() { return this.turns.length; }
+  /** the ids of all answered turns (what the KV cache holds after the last one, except the last sampled token) */
+  get ids(): number[] { return this.turns.flatMap((t) => [...t.prompt, ...t.answer]); }
+
+  /** the prompt ids for the next answer: the answered turns + this user turn (`images`: pictures in it, `videos`: the prompt text of each video, Qwen35LLM.videoPrompt). Does not change the conversation. */
+  prompt(user: string, extras: { images?: number; videos?: string[] } = {}): number[] {
+    const { format, options } = this, first = this.turns.length === 0;
+    const prefix = first ? (options.system ? format.first_prefix_with_system.replace('<<system>>', () => options.system as string) : format.first_prefix) : format.next_user_prefix;
+    const text = fillPlaceholders(prefix + (options.imagePrompt ?? '').repeat(extras.images ?? 0) + (extras.videos ?? []).join('') + user + format.user_suffix_generation_prompt, this.now);
+    return [...this.ids, ...this.tokenizer.encode(text)];
+  }
+
+  /** the turn was answered: `prompt` = what prompt() returned, `answer` = the ids that were generated (the stop token last, when the answer ended with one) */
+  commit(prompt: number[], answer: number[]) {
+    const history = this.ids.length;
+    if (prompt.length < history || prompt.slice(0, history).some((t, i) => t !== this.ids[i])) throw new Error('this prompt does not continue the conversation (was it built by prompt() of this conversation?)');
+    const end = /^<[^>]+>/.exec(this.format.assistant_suffix)?.[0];   // the end-of-turn token the template writes: the model generated it as its stop token (or did not: max tokens)
+    const stopped = answer.length > 0 && end !== undefined && this.tokenizer.decode([answer[answer.length - 1]]) === end;
+    const rest = stopped ? this.format.assistant_suffix.slice((end as string).length) : this.format.assistant_suffix;
+    this.turns.push({ prompt: prompt.slice(history), answer: [...answer, ...(rest ? this.tokenizer.encode(rest) : [])] });
+  }
+
+  /** forget the last answered turn (regenerate / edit the last message) */
+  pop() { this.turns.pop(); }
+  clear() { this.turns = []; }
+}
+
 /** number of prompt tokens a single user message becomes (chat format included) */
 export const countPromptTokens = (format: ChatFormat | null, tokenizer: Tokenizer, text: string, system?: string) =>
   tokenizer.encode(format ? buildPrompt(format, [{ user: text }], system) : text).length;

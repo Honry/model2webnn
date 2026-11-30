@@ -233,6 +233,7 @@ describe('prefill with several chunk sizes', () => {
     expect(llm.chunkSizes).toEqual([8, 16]);
     for (const tokens of [5, 21, 45]) {
       context.dispatches.length = 0;
+      llm.resetCache();   // prompts that extend each other would reuse the cache (kv-reuse tests): plan the whole prompt
       await run(llm, prompt.slice(0, tokens), 1);
       const plan = planPrefill([8, 16], tokens, 2);
       expect(llm.stats.prefillPlan).toEqual(plan);

@@ -111,6 +111,7 @@ describe('Gemma 4 runtime on a validating mock of WebNN', () => {
   it('plans several chunk sizes and reconfigures to another variant while the weights stay on the device', async () => {
     const { llm, context } = await loaded({ chunkSizes: [8, 16], prefillFixedTokens: 2 });
     for (const tokens of [5, 21]) {
+      llm.resetCache();   // prompts that extend each other would reuse the cache (kv-reuse tests): plan the whole prompt
       await run(llm, prompt.slice(0, tokens), 1);
       expect(llm.stats.prefillPlan).toEqual(planPrefill([8, 16], tokens, 2));
     }

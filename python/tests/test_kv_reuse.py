@@ -117,6 +117,8 @@ def test_prompt_cache_match():
     assert cache.match([1, 7, 7, 7, 7, 2, 3, 4], vision_runs([1, 7, 7, 7, 7, 2, 3, 4], {7: "image"}, {"image": ["aa"]})) == 7
     assert cache.match([1, 7, 7, 7, 7, 2, 3, 4], vision_runs([1, 7, 7, 7, 7, 2, 3, 4], {7: "image"}, {"image": ["bb"]})) == 1
     assert vision_key(np.ones((2, 3))) == vision_key(np.ones((2, 3))) != vision_key(np.zeros((2, 3)))
+    # text that holds the same token ids as a cached picture is not that picture (the check runs both ways)
+    assert cache.match([1, 7, 7, 7, 7, 2, 3, 4], []) == 1
 
 
 # ---------------------------------------------------------------------------------------------------------------------

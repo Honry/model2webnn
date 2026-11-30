@@ -12,6 +12,7 @@ import type { PreparedImage, PreparedVideo } from './vision.js';
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
+import { PromptCache } from './kv-reuse.js';
 import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ModelPackage, type PackageSource, type Progress, type Variant } from './package.js';
 import {
   cacheRows, decodeMasks, decodeMasksOnehot, decodeSelectors, decodeSelectorsOnehot, flushSelectors, layerTypesOf, newHalf, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables,
@@ -53,6 +54,9 @@ export interface GenerateOptions {
    *  "<t seconds>", start, the group's pad tokens, end), tokenized by the caller; the tower runs once per group. onProgress gets { stage: 'video' } events per group. */
   videos?: PreparedVideo[];
   stopTokens?: number[];           // default: the model's eos tokens
+  /** KV cache reuse across turns (default true): the leading tokens of `tokens` that the cache still holds from the last generation (its prompt + the tokens it fed) are not prefilled again, only the rest;
+   *  false: always prefill the whole prompt. Not reusable (a full prefill, no error): kvStyle tensorScatter, window caches, any mismatch. llm.resetCache() forgets the cache. stats.reusedTokens says what was reused. */
+  reuse?: boolean;
   temperature?: number;            // 0 = greedy; undefined: the package's recommended sampling (plan.recommended.sampling: the model card's values) or greedy
   topK?: number;
   topP?: number;                   // nucleus: the smallest set of the top-k candidates whose probability adds up to topP
@@ -120,6 +124,8 @@ export class LLM {
   private logitsTensor!: ML; private logits!: Half;
   private weightTensors: ML[] = []; private stateTensors: ML[] = []; private builtGraphs: ML[] = [];
   private base = 0; private filled = 0; private position = 0; private pad = 0;
+  private cache = new PromptCache();   // the tokens whose K / V are in the KV caches (KV reuse across turns)
+  private reuseInfo = { cached: 0, reused: 0, prefilled: 0 };
   private busy = false;
   private lastStep = { hostMs: 0, enqueueMs: 0, waitMs: 0 };
 
@@ -342,6 +348,22 @@ export class LLM {
     this.stateTensors = []; this.builtGraphs = [];
     this.kv = []; this.kvSpare = []; this.stg = []; this.stgSpare = [];
     this.base = this.filled = this.position = this.pad = 0;
+    this.cache.reset();
+  }
+
+  /** Forget what the KV cache holds: the next prompt is prefilled in full (a conversation was cleared, the page changed an option the cache depends on ...). */
+  resetCache() { this.cache.reset(); }
+
+  /** how many leading tokens of `tokens` the cache holds and may be reused: 0 when not reusable (reuse off, tensorScatter pads the prompt in FRONT, window rings) */
+  private reusePoint(tokens: number[], reuse: boolean): number {
+    if (!reuse || this.style === 'tensorScatter' || this.ring > 0) return 0;
+    return this.cache.match(tokens);
+  }
+
+  /** make the caches hold exactly the first `lcp` tokens: rows >= lcp are stale (masked, overwritten by the prefill). Staged: the newest rows may still be in the staging buffer: flush it first. */
+  private rollBack(lcp: number) {
+    if (this.style === 'staged' && this.filled > 0 && lcp > this.base) this.flush();
+    this.position = lcp;
   }
 
   private async allocateState() {
@@ -500,16 +522,20 @@ export class LLM {
 
   // ------------------------------------------------------------------------------------------------------------------------------- generation
   /** Chunked prefill of the prompt; returns the logits of the last prompt token (null: `signal` was aborted between two chunks; the next prefill starts from scratch anyway). */
-  private async prefill(tokens: number[], signal?: AbortSignal, onProgress?: Progress): Promise<Half | null> {
+  private async prefill(tokens: number[], signal?: AbortSignal, onProgress?: Progress, reuse = true): Promise<Half | null> {
     const s = this.pkg.model, { P } = this, n = tokens.length, scatter = this.style === 'tensorScatter';
     if (n === 0) throw new Error('empty prompt');
-    const plan = this.planFor(n), rows = plan.reduce((a, b) => a + b, 0);
+    const lcp = this.reusePoint(tokens, reuse), m = n - lcp;   // m: the tokens to prefill
+    const plan = this.planFor(m), rows = plan.reduce((a, b) => a + b, 0);
     if (n >= P || (scatter && rows > P)) throw new Error(`the prompt has ${n} tokens (${rows} rows of chunks) but the KV cache holds ${P}: load the package with a larger max length`);
+    this.reuseInfo = { cached: this.cache.tokens.length, reused: lcp, prefilled: m };
+    if (lcp) this.rollBack(lcp); else this.cache.reset();
     this.stats.prefillPlan = plan;
     const padTotal = scatter ? rows - n : 0;
-    let start = 0;
+    let start = lcp;
+    const stopped = () => { if (scatter || start === 0) this.cache.reset(); else { this.cache.commit(tokens.slice(0, start)); this.base = start; this.filled = 0; this.position = start; } return null; };   // the finished chunks stay in the cache
     for (let index = 0; index < plan.length; index++) {
-      if (signal?.aborted) return null;
+      if (signal?.aborted) return stopped();
       const C = plan[index], last = index === plan.length - 1, set = this.prefillSets.get(C) as PrefillSet, a = set.act, hidden = newHalf(C * s.hidden);
       if (scatter) {   // the chunk covers cache rows start .. start+C-1, token i is in row padTotal + i
         for (let r = 0; r < C; r++) if (start + r - padTotal >= 0) this.embedRow(tokens[start + r - padTotal], hidden, r * s.hidden);
@@ -541,11 +567,12 @@ export class LLM {
       this.enqueue(C, last);
       if (signal && !last) {   // abortable: wait for the device to finish this chunk (read back its last residual), then look at the signal; without a signal the chunks stay queued back to back
         await this.ctx.readTensor(a.residuals[this.N - 1], newHalf(C * s.hidden));
-        if (signal.aborted) return null;
+        if (signal.aborted) return stopped();
       }
       onProgress?.({ stage: 'prefill', loaded: index + 1, total: plan.length });
     }
     this.base = n; this.filled = 0; this.pad = padTotal; this.position = n;
+    this.cache.commit(tokens);
     return this.readLogits();
   }
 
@@ -596,6 +623,7 @@ export class LLM {
     for (const type of this.types) this.ctx.writeTensor(a.mask[type], masks[type]);
     const t1 = performance.now();
     this.enqueue(0, true);
+    this.cache.feed(token);   // the cache holds the token now (the one sampled last is fed by the next step)
     const t2 = performance.now();
     this.filled++; this.position++;
     const logits = await this.readLogits();
@@ -610,10 +638,11 @@ export class LLM {
     try {
       const stop = new Set(options.stopTokens ?? this.pkg.model.eos_token_ids), max = options.maxNewTokens ?? 128;
       let t = performance.now();
-      let logits = await this.prefill(tokens, options.signal, options.onProgress);
+      let logits = await this.prefill(tokens, options.signal, options.onProgress, options.reuse !== false);
       if (!logits) return;   // aborted during the prefill: nothing was yielded
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
-        prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds };
+        prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds,
+        cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       for (let i = 0; i < max; i++) {
@@ -632,6 +661,9 @@ export class LLM {
         this.stats.decodeMs = performance.now() - t;
         this.stats.tpotMs = this.stats.decodeMs / this.stats.decodeSteps;
       }
+    } catch (error) {
+      this.cache.reset();   // a failed prefill / step leaves the cache in an unknown state: the next prompt is prefilled in full
+      throw error;
     } finally { this.busy = false; }
   }
 

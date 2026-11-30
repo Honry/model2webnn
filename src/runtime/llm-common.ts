@@ -52,6 +52,8 @@ export interface Stats {
   loadMs: number; buildMs: number; weightsMs: number; prefillMs: number; prefillChunks: number; promptTokens: number; decodeSteps: number; decodeMs: number; tpotMs: number;
   stepMs: number[]; steps: StepTiming[]; flushes: number; prefillPlan: number[];
   graphBuilds: { label: string; ms: number }[];   // builder.build() time of every graph of the current session ("decode head", "prefill c256 block", "lm_head", ...)
+  /** KV reuse across turns: tokens in the cache before this prompt, the leading tokens of the prompt that it held (not prefilled again) and the tokens prefilled (promptTokens = reused + prefilled) */
+  cachedTokens?: number; reusedTokens?: number; prefillTokens?: number;
   videoTokens?: number; videoGroups?: number;   // Qwen3.5 with a video: its tokens (all temporal groups) in the prompt, and the groups the tower ran on (their time is part of visionMs too)
   imageTokens?: number; visionMs?: number; visionBuildMs?: number;   // Qwen3.5 with images: image tokens in the prompt, time of the image tower (inside prefillMs), time spent building the graphs of a grid preset on its first use (inside prefillMs, not in visionMs)
 }

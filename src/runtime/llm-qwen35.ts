@@ -16,7 +16,8 @@
 // main cache). The Gated DeltaNet layers do not care: a pad row of a chunk (in front of the last chunk; with tensorScatter in front of the whole prompt, a chunk may be all padding) is a no-op of the
 // recurrence and skipped by the conv state, linearPrefillControls(C, the real rows of the chunk) builds that for every style.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
-import { VisionTower, type PreparedImage, type PreparedVideo } from './vision.js';
+import { imageKey, VisionTower, videoKeys, type PreparedImage, type PreparedVideo } from './vision.js';
+import { PromptCache, visionRuns, type VisionRun } from './kv-reuse.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
@@ -35,6 +36,7 @@ interface Selectors { keep: ML; select: ML }
 interface PrefillSet { head: Built; blocks: Map<string, Built>; tail: Built; act: Activations; sel: Selectors | null; indices: ML; validMask: ML; convPerm: ML }   // sel: the one-hot selectors of the chunk (staged / onehot); indices: scatterND
 type Cache = { key: ML; value: ML };
 type LinearState = { conv: ML; rec: ML };
+type Snapshot = Map<number, LinearState>;   // linear layer -> the state tensors frozen at a position
 
 export class Qwen35LLM {
   /** debugging (bench/raw/qwen35check.html): create the per-layer residual tensors readable so that debugTrace() can read them back; set BEFORE load */
@@ -64,6 +66,11 @@ export class Qwen35LLM {
   private embed!: { weight: Int8Array; scale: Half };
   private weightTensors: ML[] = []; private stateTensors: ML[] = []; private builtGraphs: ML[] = [];
   private base = 0; private filled = 0; private position = 0; private ropeDelta = 0;
+  // KV reuse across turns: the tokens whose K / V are in the caches (and whose effect the linear states carry), the snapshots of the states (position -> frozen tensors: zero copy, see freeze()), the
+  // state tensors that nothing uses (pool) and the frozen ones (held: never an output of a dispatch)
+  private cache = new PromptCache();
+  private snapshots = new Map<number, Snapshot>(); private held = new Set<LinearState>(); private pool = new Set<LinearState>();
+  private reuseInfo = { cached: 0, reused: 0, prefilled: 0 };
   /** the image tower when the model was loaded with LoadOptions.vision */
   vision: VisionTower | null = null;
   private busy = false;
@@ -242,17 +249,77 @@ export class Qwen35LLM {
     this.stateTensors = []; this.builtGraphs = [];
     this.kv.clear(); this.kvSpare.clear(); this.stg.clear(); this.stgSpare.clear(); this.state.clear(); this.stateSpare.clear();
     this.base = this.filled = this.position = this.pad = 0;
+    this.cache.reset(); this.snapshots = new Map(); this.held.clear(); this.pool.clear();
+  }
+
+  /** Forget what the KV cache and the linear states hold: the next prompt is prefilled in full (a conversation was cleared, the page changed an option the cache depends on ...). */
+  resetCache() { this.cache.reset(); this.releaseSnapshots(); }
+
+  private async makeState(): Promise<LinearState> {
+    const ld = this.pkg.plan.state as NonNullable<typeof this.pkg.plan.state>;
+    return { conv: await this.writable('float16', [1, 3, ld.conv_channels]), rec: await this.writable('float16', [1, ld.v_heads, ld.k_dim, ld.v_dim]) };
+  }
+
+  /** state tensors in use: the current ones and their spares */
+  private liveStates() { return new Set<LinearState>([...this.state.values(), ...this.stateSpare.values()]); }
+
+  /** the snapshots of the last generation are not needed any more: their tensors (those not in use) go back to the pool */
+  private releaseSnapshots() {
+    const live = this.liveStates();
+    for (const snap of this.snapshots.values()) for (const st of snap.values()) if (!live.has(st)) this.pool.add(st);
+    this.snapshots = new Map(); this.held.clear();
+  }
+
+  /** free state tensors for the spares that a snapshot takes out of the rotation (two snapshots per generation, one set each) */
+  private async ensurePool() {
+    const need = 2 * this.state.size;
+    while (this.pool.size < need) this.pool.add(await this.makeState());
+  }
+
+  /** keep the current state tensors as the snapshot of `position` without copying: they are never written again (a swap that would make one the spare takes a pool tensor instead, see swapState) */
+  private freeze(snapshots: Map<number, Snapshot>, position: number) {
+    if (snapshots.has(position)) return;
+    const snap: Snapshot = new Map();
+    for (const [layer, st] of this.state) { snap.set(layer, st); this.held.add(st); }
+    snapshots.set(position, snap);
+  }
+
+  /** the swap of a linear layer after its dispatch: the spare is the tensor the next dispatch writes, which must not be a frozen one */
+  private swapLinear(layer: number) {
+    this.swap(this.state, this.stateSpare, layer);
+    if (this.held.has(this.stateSpare.get(layer) as LinearState)) {
+      const free = this.pool.values().next().value as LinearState | undefined;
+      if (!free) throw new Error('internal error: no free state tensor for a spare (the pool is sized before every prefill)');
+      this.pool.delete(free);
+      this.stateSpare.set(layer, free);
+    }
+  }
+
+  /** the family state at a cut: the current states when the cache is a prefix of the prompt (a continuation), else the snapshot at the largest position <= the common prefix (the linear states cannot be rolled back) */
+  private reuseDecision(tokens: number[], runs: VisionRun[], reuse: boolean): { lcp: number; restore: Snapshot | null } {
+    if (!reuse || this.style === 'tensorScatter') return { lcp: 0, restore: null };
+    const lcp = this.cache.match(tokens, runs);
+    if (!lcp || lcp === this.cache.tokens.length) return { lcp, restore: null };
+    const usable = [...this.snapshots.keys()].filter((p) => p <= lcp);
+    const at = usable.length ? Math.max(...usable) : 0;
+    return { lcp: at, restore: at ? this.snapshots.get(at) as Snapshot : null };
+  }
+
+  /** make the KV caches hold exactly the first `lcp` tokens: rows >= lcp are stale (masked, overwritten by the prefill). Staged: the newest rows may still be in the staging buffer: flush it first. */
+  private rollBack(lcp: number) {
+    if (this.style === 'staged' && this.filled > 0 && lcp > this.base) this.flush();
+    this.position = lcp;
   }
 
   private async allocateState() {
-    const s = this.pkg.model, { P, R, N } = this, ld = this.pkg.plan.state;
+    const s = this.pkg.model, { P, R, N } = this;
     const makeCache = async (rows: number): Promise<Cache> => {
       const shape = [1, s.num_kv_heads, rows, s.head_dim], zeros = newHalf(s.num_kv_heads * rows * s.head_dim);
       const c = { key: await this.writable('float16', shape), value: await this.writable('float16', shape) };
       this.ctx.writeTensor(c.key, zeros); this.ctx.writeTensor(c.value, zeros);
       return c;
     };
-    const makeState = async (): Promise<LinearState> => ({ conv: await this.writable('float16', [1, 3, (ld as any).conv_channels]), rec: await this.writable('float16', [1, (ld as any).v_heads, (ld as any).k_dim, (ld as any).v_dim]) });
+    const makeState = () => this.makeState();
     for (let l = 0; l < N; l++) {
       if (this.kinds[l] === 'linear_attention') { this.state.set(l, await makeState()); this.stateSpare.set(l, await makeState()); continue; }
       this.kv.set(l, await makeCache(P)); this.kvSpare.set(l, await makeCache(P));
@@ -338,7 +405,7 @@ export class Qwen35LLM {
       if (this.kinds[layer] === 'linear_attention') { const sp = this.stateSpare.get(layer) as LinearState; return { new_conv_state: sp.conv, new_recurrent_state: sp.rec }; }
       return { updated_key: (spare.get(layer) as Cache).key, updated_value: (spare.get(layer) as Cache).value };
     };
-    const swapState = (layer: number) => { if (this.kinds[layer] === 'linear_attention') this.swap(this.state, this.stateSpare, layer); else this.swap(caches, spare, layer); };
+    const swapState = (layer: number) => { if (this.kinds[layer] === 'linear_attention') this.swapLinear(layer); else this.swap(caches, spare, layer); };
 
     dispatch(set.head, { hidden_states: a.hidden, ...attentionInputs(0) }, { residual: a.residuals[0], attention_output: a.attentionOutputs[0], ...stateOutputs(0) });
     swapState(0);
@@ -454,7 +521,7 @@ export class Qwen35LLM {
       return out;
     };
     const plan = this.planFor(tokens.length), last = this.prefillSets.get(plan[plan.length - 1]) as PrefillSet;
-    const prefillLogits = (await this.prefill(tokens)).slice();
+    const prefillLogits = (await this.prefill(tokens, [], undefined, undefined, [], false)).slice();   // the whole prompt: the trace needs every chunk
     const prefill = await readAll(last.act);
     const decodeLogits = (await this.step(decodeToken)).slice();
     return { plan, prefill, prefillLogits, decode: await readAll(this.dec), decodeLogits };
@@ -468,12 +535,14 @@ export class Qwen35LLM {
 
   // ------------------------------------------------------------------------------------------------------------------------------- generation
   /** returns the logits of the last prompt token (null: `signal` was aborted before or between the chunks, or between two image encodes) */
-  private async prefill(tokens: number[], images: PreparedImage[] = [], signal?: AbortSignal, onProgress?: Progress, videos: PreparedVideo[] = []): Promise<Half | null> {
+  private async prefill(tokens: number[], images: PreparedImage[] = [], signal?: AbortSignal, onProgress?: Progress, videos: PreparedVideo[] = [], reuse = true): Promise<Half | null> {
     const s = this.pkg.model, { P } = this;
     let positions: [Int32Array, Int32Array, Int32Array] | null = null, ropeDelta = 0, imageRows: Map<number, Half> | null = null, visionMs = 0;
+    let runs: VisionRun[] = [], reuseAt: { lcp: number; restore: Snapshot | null } | null = null;
     if (images.length || videos.length) {
       if (!this.vision) throw new Error('this model was loaded without the image tower: pass { vision: true } to load()');
-      const layout = this.visionLayout(videos.length > 0), imageGrids = images.map((i) => i.grid), groups = videos.flatMap((v) => v.groups.map((patches) => ({ video: v, patches })));
+      const layout = this.visionLayout(videos.length > 0), imageGrids = images.map((i) => i.grid);
+      const groups = videos.flatMap((v, vi) => videoKeys(v).map((key, g) => ({ video: v, index: vi, g, key, patches: v.groups[g] })));
       tokens = expandImageTokens(layout, tokens, imageGrids);
       const videoTokens = videos.reduce((x, v) => x + v.tokens, 0);
       if (videos.length && tokens.length >= P) {   // the budget: say what the video takes before the tower runs
@@ -482,30 +551,31 @@ export class Qwen35LLM {
       }
       const ordered = orderedGrids(layout, tokens, imageGrids, groups.map((g) => g.video.grid));
       ({ positions, ropeDelta } = mropePositions(layout, tokens, ordered));
-      const started = performance.now(), hidden = s.hidden;
+      runs = visionRuns(tokens, layout.image_token_id, layout.video_token_id, { image: images.map(imageKey), video: groups.map((g) => g.key) });
+      reuseAt = this.reuseDecision(tokens, runs, reuse);
+      const lcp = reuseAt.lcp, started = performance.now(), hidden = s.hidden, rows = new Map<number, Half>();
+      // the tower runs for the pictures / groups that have a token past the reused prefix; their rows are used from there on
+      const needed = runs.filter((r) => r.start + r.length > lcp), encodeGroups = needed.filter((r) => r.kind === 'video');
+      for (const run of needed) {
+        const pixels = run.kind === 'image' ? images[run.index].patches : groups[run.index].patches;
+        if (!pixels) throw new Error(`${run.kind === 'image' ? `picture ${run.index + 1}` : `group ${groups[run.index].g + 1} of video ${groups[run.index].index + 1}`} has no pixel data (withoutPixels) but its tokens are not in the KV cache (${lcp} tokens are reused, it starts at token ${run.start}): pass its pixels`);
+      }
       let buildMs = 0, done = 0;
-      const imageEmbeds: Half[] = [], groupEmbeds: Half[] = [];
-      for (const image of images) {
-        imageEmbeds.push(await this.vision.encode(image));
+      if (encodeGroups.length) onProgress?.({ stage: 'video', message: `video ${groups[encodeGroups[0].index].index + 1} of ${videos.length}: group 0 of ${videos[groups[encodeGroups[0].index].index].groups.length}`, loaded: 0, total: encodeGroups.length });
+      for (const run of needed) {   // in prompt order; a group runs on the preset of its video, once
+        let embeds: Half;
+        if (run.kind === 'image') embeds = await this.vision.encode(images[run.index]);
+        else {
+          const group = groups[run.index];
+          embeds = await this.vision.encode({ patches: group.patches, grid: group.video.grid, tokens: group.video.tokensPerGroup, width: group.video.width, height: group.video.height });
+        }
         buildMs += this.vision.lastEncode.buildMs;
+        for (let r = 0; r < embeds.length / hidden; r++) rows.set(run.start + r, embeds.subarray(r * hidden, (r + 1) * hidden));
+        if (run.kind === 'video') {
+          const group = groups[run.index];
+          onProgress?.({ stage: 'video', message: `video ${group.index + 1} of ${videos.length}: group ${group.g + 1} of ${group.video.groups.length}`, loaded: ++done, total: encodeGroups.length });
+        }
         if (signal?.aborted) return null;
-      }
-      if (groups.length) onProgress?.({ stage: 'video', message: `video 1 of ${videos.length}: group 0 of ${videos[0].groups.length}`, loaded: 0, total: groups.length });
-      for (const [k, group] of groups.entries()) {   // the tower runs once per temporal group, on the preset of its video
-        groupEmbeds.push(await this.vision.encode({ patches: group.patches, grid: group.video.grid, tokens: group.video.tokensPerGroup, width: group.video.width, height: group.video.height }));
-        buildMs += this.vision.lastEncode.buildMs;
-        done++;
-        const video = videos.indexOf(group.video);
-        onProgress?.({ stage: 'video', message: `video ${video + 1} of ${videos.length}: group ${k - groups.findIndex((g) => g.video === group.video) + 1} of ${group.video.groups.length}`, loaded: done, total: groups.length });
-        if (signal?.aborted) return null;
-      }
-      const rows = new Map<number, Half>(), used = { image: 0, video: 0 };
-      for (let i = 0; i < tokens.length;) {   // a run of pad tokens takes the tokens of the next image / temporal group
-        const kind = tokens[i] === layout.image_token_id ? 'image' : layout.video_token_id !== undefined && tokens[i] === layout.video_token_id ? 'video' : null;
-        if (!kind) { i++; continue; }
-        const embeds = kind === 'image' ? imageEmbeds[used.image++] : groupEmbeds[used.video++], count = embeds.length / hidden;
-        for (let r = 0; r < count; r++) rows.set(i + r, embeds.subarray(r * hidden, (r + 1) * hidden));
-        i += count;
       }
       imageRows = rows; visionMs = performance.now() - started - buildMs;
       this.stats.imageTokens = images.reduce((x, i) => x + i.tokens, 0); this.stats.videoTokens = videoTokens; this.stats.videoGroups = groups.length;
@@ -514,15 +584,28 @@ export class Qwen35LLM {
     const n = tokens.length;
     if (n === 0) throw new Error('empty prompt');
     this.stats.promptTokens = n;
-    const plan = this.planFor(n);
+    const { lcp, restore } = reuseAt ?? this.reuseDecision(tokens, runs, reuse), m = n - lcp;   // m: the tokens to prefill
+    const plan = this.planFor(m);
     const rowsOfChunks = plan.reduce((x, y) => x + y, 0);
     if (n >= P || (this.style === 'tensorScatter' && rowsOfChunks > P)) throw new Error(`the prompt has ${n} tokens (${rowsOfChunks} rows of chunks) but the KV cache holds ${P}: load the package with a larger max length`);
     this.stats.prefillPlan = plan;
-    this.resetStates();
+    this.reuseInfo = { cached: this.cache.tokens.length, reused: lcp, prefilled: m };
+    // the caches and the linear states at the cut: a continuation keeps both, an edit / regenerate restores the states of a snapshot and rolls the KV position back, anything else starts from nothing
+    if (lcp) { if (restore) this.restoreStates(restore); this.rollBack(lcp); this.releaseSnapshots(); }
+    else { this.releaseSnapshots(); this.cache.reset(); this.resetStates(); }
+    const reusable = reuse && this.style !== 'tensorScatter', snapshots = new Map<number, Snapshot>();
+    if (reusable) await this.ensurePool();
     const padTotal = promptPadding(this.style, plan, n);
-    let start = 0;
+    let start = lcp;
+    const stopped = () => {   // the finished chunks stay in the cache and in the states
+      this.snapshots = snapshots;
+      if (this.style === 'tensorScatter' || start === 0) { this.cache.reset(); this.releaseSnapshots(); } else { this.cache.commit(tokens.slice(0, start), runs); this.base = start; this.filled = 0; this.position = start; }
+      return null;
+    };
+    if (reusable && lcp > 0) this.freeze(snapshots, lcp);   // the start of the suffix: editing the last message resumes from it
     for (let index = 0; index < plan.length; index++) {
-      if (signal?.aborted) return null;
+      if (signal?.aborted) return stopped();
+      if (reusable && index > 0 && index === plan.length - 1) this.freeze(snapshots, start);   // before the last chunk: regenerating the same prompt resumes from it and prefills one chunk
       const C = plan[index], last = index === plan.length - 1, set = this.prefillSets.get(C) as PrefillSet, a = set.act;
       const host = prefillHost(s, this.style, P, C, start, n, padTotal, s.num_kv_heads), { valid, pad, first } = host;   // the pad rows are in front of the chunk (the last chunk; tensorScatter: the first chunk(s) of the prompt)
       const hidden = newHalf(C * s.hidden);
@@ -540,16 +623,28 @@ export class Qwen35LLM {
       const { validMask, convPerm } = linearPrefillControls(C, valid);
       this.ctx.writeTensor(set.validMask, validMask); this.ctx.writeTensor(set.convPerm, convPerm);
       this.enqueue(C, last);
+      start += this.style === 'tensorScatter' ? C : valid;
       if (this.queue) await this.flushQueue();
       if (signal && !last) {   // abortable: wait for the device to finish this chunk (read back its last residual), then look at the signal; without a signal the chunks stay queued back to back
         await this.ctx.readTensor(a.residuals[this.N - 1], newHalf(C * s.hidden));
-        if (signal.aborted) return null;
+        if (signal.aborted) return stopped();
       }
       onProgress?.({ stage: 'prefill', loaded: index + 1, total: plan.length });
-      start += this.style === 'tensorScatter' ? C : valid;
     }
+    this.snapshots = snapshots;
     this.base = n; this.filled = 0; this.position = n; this.ropeDelta = ropeDelta; this.pad = padTotal;
+    this.cache.commit(tokens, runs);
     return this.readLogits();
+  }
+
+  /** the linear states become those of a snapshot (the tensors that were current go back to the pool unless a snapshot still holds them) */
+  private restoreStates(snapshot: Snapshot) {
+    for (const [layer, st] of snapshot) {
+      const current = this.state.get(layer) as LinearState;
+      if (current === st) continue;
+      this.state.set(layer, st);
+      if (!this.held.has(current)) this.pool.add(current);
+    }
   }
 
   private flush() {
@@ -589,6 +684,7 @@ export class Qwen35LLM {
     }
     const t1 = performance.now();
     this.enqueue(0, true);
+    this.cache.feed(token);   // the cache holds the token now (the one sampled last is fed by the next step)
     if (this.queue) await this.flushQueue();
     const t2 = performance.now();
     this.filled++; this.position++;
@@ -604,10 +700,11 @@ export class Qwen35LLM {
       const stop = new Set(options.stopTokens ?? this.pkg.model.eos_token_ids), max = options.maxNewTokens ?? 128;
       let t = performance.now();
       this.stats.imageTokens = undefined; this.stats.videoTokens = undefined; this.stats.videoGroups = undefined; this.stats.visionMs = undefined; this.stats.visionBuildMs = undefined;
-      let logits = await this.prefill(tokens, options.images ?? [], options.signal, options.onProgress, options.videos ?? []);
+      let logits = await this.prefill(tokens, options.images ?? [], options.signal, options.onProgress, options.videos ?? [], options.reuse !== false);
       if (!logits) return;   // aborted during the prefill: nothing was yielded
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: this.stats.promptTokens, graphBuilds: this.stats.graphBuilds,
+        cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled,
         ...(options.images?.length || options.videos?.length ? { imageTokens: this.stats.imageTokens, videoTokens: this.stats.videoTokens, videoGroups: this.stats.videoGroups, visionMs: this.stats.visionMs, visionBuildMs: this.stats.visionBuildMs } : {}) };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
@@ -627,6 +724,9 @@ export class Qwen35LLM {
         this.stats.decodeMs = performance.now() - t;
         this.stats.tpotMs = this.stats.decodeMs / this.stats.decodeSteps;
       }
+    } catch (error) {
+      this.resetCache();   // a failed prefill / step leaves the cache and the states in an unknown state: the next prompt is prefilled in full
+      throw error;
     } finally { this.busy = false; }
   }
 

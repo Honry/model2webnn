@@ -7,16 +7,45 @@ import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize } from './llm-common.js';
 import type { ManifestFile, ModelPackage, Progress, VisionPlan, VisionSpecJson } from './package.js';
 import { chooseGrid, imageTokenCount, newHalf, patchify, videoTimestamps, videoGroupTokens, videoPromptText, type Detail, type Grid, type Half } from './protocol.js';
+import { visionKey } from './kv-reuse.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type ML = any;
 
-/** An image ready for the image tower: its grid preset and the patches (float16, [grid_h * grid_w * patch_vector]); `tokens` = the image tokens it becomes. */
-export interface PreparedImage { patches: Half; grid: Grid; tokens: number; width: number; height: number; detail?: Detail }
+/** An image ready for the image tower: its grid preset and the patches (float16, [grid_h * grid_w * patch_vector]); `tokens` = the image tokens it becomes.
+ *  `key`: the identity of its pixels (a content hash; prepareImage sets it, else it is computed from the patches when needed): KV reuse across turns recognises a picture of an earlier turn by it.
+ *  `patches: null` = no pixel data (withoutPixels): allowed for a picture whose tokens are still in the KV cache (the tower does not run for it); a picture that has to run needs its patches. */
+export interface PreparedImage { patches: Half | null; grid: Grid; tokens: number; width: number; height: number; detail?: Detail; key?: string }
+
+/** the key of a picture (its `key`, else a hash of its patches) */
+export function imageKey(image: Pick<PreparedImage, 'patches' | 'key'>): string {
+  if (image.key !== undefined) return image.key;
+  if (!image.patches) throw new Error('a picture without pixel data needs its key (withoutPixels keeps it)');
+  return visionKey(image.patches);
+}
+
+/** the picture without its pixel data (and with its key): what a page keeps of a picture of an earlier turn; KV reuse does not need the pixels as long as its tokens are in the cache */
+export function withoutPixels<T extends PreparedImage | PreparedVideo>(media: T): T {
+  if ('groups' in media) return { ...media, groups: media.groups.map(() => null), keys: videoKeys(media) } as T;
+  return { ...media, patches: null, key: imageKey(media) } as T;
+}
 
 /** A video ready for the image tower: one patch array per temporal group (float16, [grid_h * grid_w * patch_vector] each, the two frames of the group on the temporal axis), the grid preset all groups
  *  share, the time stamp of every group (seconds, protocol.videoTimestamps) and what the prompt needs (`tokensPerGroup` x groups = `tokens`, text not counted). */
-export interface PreparedVideo { groups: Half[]; grid: Grid; tokensPerGroup: number; tokens: number; timestamps: number[]; frames: number; fps: number; width: number; height: number; detail?: Detail }
+export interface PreparedVideo {
+  /** the patches of every temporal group; `null` = no pixel data (withoutPixels), allowed while the group's tokens are in the KV cache (KV reuse across turns) */
+  groups: (Half | null)[]; /** the identity of every group (content hashes; videoFromPixels sets them) */ keys?: string[];
+  grid: Grid; tokensPerGroup: number; tokens: number; timestamps: number[]; frames: number; fps: number; width: number; height: number; detail?: Detail;
+}
+
+/** the keys of the temporal groups of a video (`keys`, else hashes of the patches) */
+export function videoKeys(video: Pick<PreparedVideo, 'groups' | 'keys'>): string[] {
+  return video.groups.map((g, i) => {
+    const key = video.keys?.[i] ?? (g ? visionKey(g) : undefined);
+    if (key === undefined) throw new Error(`group ${i + 1} of a video without pixel data needs its key (withoutPixels keeps it)`);
+    return key;
+  });
+}
 
 /** Estimated prompt tokens of the text around the vision tokens of ONE temporal group ("<12.5 seconds>", the start and the end token): the budget of a video is groups x (tokens per group + this). */
 export const VIDEO_GROUP_TEXT_TOKENS = 12;
@@ -59,7 +88,8 @@ export function prepareImage(image: { width: number; height: number }, vision: V
   if (!grids.length) throw new Error('no image grid preset to choose from');
   const width = (image as any).naturalWidth ?? image.width, height = (image as any).naturalHeight ?? image.height;
   const chosen = grid ?? chooseGrid(grids, width, height, vision.patch_size, detail);
-  return { patches: patchesOf(framePixels(image, chosen, vision), chosen, vision), grid: chosen, tokens: imageTokenCount(chosen, vision.merge_size), width, height, ...(grid ? {} : { detail }) };
+  const patches = patchesOf(framePixels(image, chosen, vision), chosen, vision);
+  return { patches, key: visionKey(patches), grid: chosen, tokens: imageTokenCount(chosen, vision.merge_size), width, height, ...(grid ? {} : { detail }) };
 }
 
 /** a picture / video frame resized on a canvas to exactly grid * patch pixels and normalised: [3, height, width] float32 */
@@ -88,7 +118,7 @@ export function videoFromPixels(frames: Float32Array[], vision: VisionSpecJson, 
   const indices = options.frameIndices ?? frames.map((_, i) => i);
   if (indices.length !== frames.length) throw new Error(`${frames.length} frames but ${indices.length} frame indices`);
   const tokensPerGroup = videoGroupTokens(grid, vision.merge_size);
-  return { groups, grid, tokensPerGroup, tokens: groups.length * tokensPerGroup, timestamps: videoTimestamps(indices, options.fps, temporal), frames: frames.length, fps: options.fps,
+  return { groups, keys: groups.map((g) => visionKey(g)), grid, tokensPerGroup, tokens: groups.length * tokensPerGroup, timestamps: videoTimestamps(indices, options.fps, temporal), frames: frames.length, fps: options.fps,
     width: options.width ?? grid[1] * vision.patch_size, height: options.height ?? grid[0] * vision.patch_size };
 }
 
@@ -253,6 +283,7 @@ export class VisionTower {
   onDispatch: ((label: string) => void | Promise<void>) | null = null;
 
   private async encodeNow(image: PreparedImage): Promise<Half> {
+    if (!image.patches) throw new Error('this picture has no pixel data (withoutPixels): its tokens must still be in the KV cache for the tower to be skipped');
     const buildMs = await this.ensure(image.grid), p = this.presets.get(key(image.grid)) as Preset;
     const t0 = performance.now(), depth = this.plan.depth, names = this.plan.tensors;
     const pick = (weights: Record<string, ML>, list: string[]) => Object.fromEntries(list.map((n) => [n, weights[n]]));

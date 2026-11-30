@@ -175,7 +175,7 @@ Reference: `Qwen35Runner.prefill(tokens, videos=[groups of every video])` with `
 transformers' `Qwen3_5ForConditionalGeneration` on the tiny config (odd frame counts, three groups, one frame, a picture plus two videos in one prompt, a different grid per video).
 
 Runtime: `generate(tokens, { videos: PreparedVideo[], images?, onProgress })`, `llm.prepareVideo(frames, { fps, frameIndices?, grid?, detail? })`, `llm.videoPrompt(video)`, `Turn.videos` (the prompt text of each video, in
-front of the question). The tower is encoded group by group before the prefill (`onProgress` gets `{ stage: 'video', message: 'video 1 of 2: group 3 of 8', loaded, total }`, abortable between groups). The token budget
+front of the question). The tower is encoded group by group before the prefill (`onProgress` gets `{ stage: 'video', message: 'video 1 of 2: group 3 of 8', loaded, total }`, abortable between groups; with KV reuse across turns only for the groups that run: see docs/models/kv-reuse.md). The token budget
 is `groups x tokens per group` plus about 12 text tokens per group (`videoBudget`, `videoFramesFor`); a prompt that does not fit the cache is refused BEFORE the tower runs, with the number of groups and tokens and
 what to change (fewer frames, a smaller grid, a larger max length).
 

@@ -66,4 +66,10 @@ class PromptCache:
                 break
             if mine.get(start) != (length, key):
                 return start
+        theirs = {start: (length, key) for start, length, key, *_ in runs}   # and the cached runs must be in the new prompt too (a picture of the cache against text with the same token ids)
+        for start, length, key in self.runs:
+            if start >= lcp:
+                break
+            if theirs.get(start) != (length, key):
+                return start
         return lcp
