@@ -35,11 +35,13 @@ import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } 
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=16";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=17";
 import { chipGroup, formats } from "./chips.js?v=7";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfGauge, perfLegend, perfTrend } from "./perf-levels.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=2";
+import { createFileAttach } from "./file-attach.js?v=2";
+import { composeUserText } from "./file-kinds.js?v=1";
 import { createLiveUi } from "./live-ui.js?v=8";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=7";
@@ -1027,7 +1029,7 @@ async function run() {
     computeTypeSelect.value = computeType;
     kvStyleSelect.value = kvStyle; stagingRowsSelect.value = urlSessionOptions.stagingRows; blocksSelect.value = urlSessionOptions.blocksPerGraph;
     prefillBlocksSelect.value = urlSessionOptions.prefillBlocksPerGraph || 0; chunkSizesInput.value = urlSessionOptions.chunkSizes.join(",");
-    let chunkGroup = null, cameraUi = null, liveUi = null, closeCamOptions = () => {}, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
+    let chunkGroup = null, cameraUi = null, liveUi = null, fileAttach = null, closeCamOptions = () => {}, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
     // the image tower (a package that has one): loaded with the model, a picture attached to a message gets the grid preset the runtime chooses from its size and the Detail level; graphs of a preset are built on first use.
     // URL: visionGrids=24x24,16x24 (advanced: only these presets may be chosen)   vision=0 | visionGrids=none (load no image tower)   detail=auto|low|high   image=<url> (attached to the first message)   question=<text> (the message; with autoRun it is sent)   tab=vision (kept: autoRun then needs image=)
     const visionSetting = () => {   // true: every preset of the package | [[h, w], ...] the override | null: no image tower
@@ -1309,7 +1311,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     // camera frames in the history: only the newest N stay as pictures (Advanced), older ones are replaced by one line so that the prompt does not grow with every message
     const keepFrames = () => +byId("keepFramesSelect").value || 1, NO_OMIT = new Set();
     const imagesOf = (turn, omit) => (omit.has(turn) ? turn.images.filter((image) => !image.camera) : turn.images);
-    const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { user: shown.length < turn.images.length ? `${turn.text}\n${LEFT_OUT_NOTE}` : turn.text, images: shown.length, ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
+    const userText = (turn) => composeUserText(turn.text, turn.files ?? []);   // the typed text, then a fenced block per attached file
+    const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { user: shown.length < turn.images.length ? `${userText(turn)}\n${LEFT_OUT_NOTE}` : userText(turn), images: shown.length, ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
     const imageExtra = (list, omit = NO_OMIT) => list.reduce((n, turn) => n + imagesOf(turn, omit).reduce((m, image) => m + image.tokens - 1, 0), 0);   // the pad token of a picture becomes `tokens` tokens
     const countConversation = (history, message) => { const omit = cameraOmissions(history, message, keepFrames()); return model.countTurns([...history.map((turn) => runtimeTurn(turn, true, omit)), runtimeTurn(message, false, omit)], system) + imageExtra([...history, message], omit); };
     // KV rows: the prompt and the answer must fit. The capacity of a SESSION (the loaded one, or the one a send builds) and the capacity of the max length that is SELECTED now (what the next session will have) come from one rule (context-math.js)
@@ -1361,8 +1364,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         if (live.active) { setNote(null); const level = contextLevel(live.prompt + live.generated, live.capacity); out.dataset.level = level; setContext(out, live.prompt + live.generated, live.capacity, live.limit); out.title = withTechnical(`The running answer: ${live.prompt} prompt tokens + ${live.generated} generated, of the max length ${live.limit}.${levelHint(level)}`, `${live.prompt + live.generated} of ${live.capacity} KV cache rows.${positionTip(live.capacity, live.limit)}`); return; }
         const capacity = selectedCapacity(), limit = selectedLimit();
         if (!model) { setNote(null); out.dataset.level = "ok"; setContext(out, null, capacity, limit); out.title = withTechnical(`The context holds ${limit} tokens (about ${approxWords(limit)} words): prompt + answer. Token counts appear after the model is loaded.`, `max length ${limit} = ${capacity} KV cache rows`); return; }
-        const explicit = +byId("maxNewTokensInput").value || 0, reserve = reserveOf(capacity, explicit), message = { text: promptBox.value, images: [...(attachments?.items ?? []), ...(cameraUi?.auto && cameraUi.active ? [cameraUi.estimate()].filter(Boolean) : [])] };
-        const idle = !message.text.trim() && !message.images.length && lastTurn && lastTurn.capacity === capacity;   // nothing being composed: the rows the last turn used
+        const explicit = +byId("maxNewTokensInput").value || 0, reserve = reserveOf(capacity, explicit), message = { text: promptBox.value, files: fileAttach?.files ?? [], images: [...(attachments?.items ?? []), ...(cameraUi?.auto && cameraUi.active ? [cameraUi.estimate()].filter(Boolean) : [])] };
+        const idle = !message.text.trim() && !message.images.length && !message.files.length && lastTurn && lastTurn.capacity === capacity;   // nothing being composed: the rows the last turn used
         if (idle) {
             const level = contextLevel(lastTurn.used, capacity);
             setNote(null); out.dataset.level = level; setContext(out, lastTurn.used, capacity, limit, lastTurn.full);
@@ -1383,6 +1386,9 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     attachmentsChanged = scheduleContext;
     promptBox.oninput = () => { const preset = presets[+presetSelect.value]; if (!preset || (preset.tokens ? presetCache.get(+presetSelect.value)?.text : preset.text) !== promptBox.value) { presetSelect.value = "custom"; pendingPreset = null; } scheduleContext(); };
     updateContext();
+    // files in the composer (all models): text files go into the message as fenced blocks, PDFs become pages as pictures or text; the token counts use the tokenizer once it is loaded
+    const countText = (text) => model ? { tokens: Math.max(1, model.countTurns([{ user: text, images: 0 }], system) - model.countTurns([{ user: "", images: 0 }], system)), approx: false } : { tokens: Math.ceil(text.length / 4), approx: true };
+    fileAttach = createFileAttach({ byId, host: { vision: !!attachments, attachments, countText, contextLimit: selectedLimit, log, notify: (text, warn) => setHint(text, warn), onChange: () => attachmentsChanged() } });
 
     const sessionOptionsOnPage = () => ({ kvStyle: kvStyleSelect.value, stagingRows: +stagingRowsSelect.value, blocksPerGraph: +blocksSelect.value, prefillBlocksPerGraph: +prefillBlocksSelect.value, chunkSizes: chunkGroup.selection(), computeType: computeTypeSelect.value });
     const selected = () => ({ maxLength: +maxLengthSelect.value, chunkSize: +chunkSizeSelect.value, maxNewTokens: +byId("maxNewTokensInput").value || 0, options: sessionOptionsOnPage() });   // 0: automatic
@@ -1430,7 +1436,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             setMetric("metric-startup", (startupMs / 1000).toFixed(1), "s", firstLoad ? `incl. weights; graphs built in ${seconds(model.sharedBuildMs + session.buildMs)}` : reused ? "already loaded" : `reload, weights kept; graphs ${seconds(session.buildMs)}`);
             byId("loadedLabel").textContent = `Loaded · max length ${maxLength}`;   // not "Ready": that word is the status pill's   // the full session is the tooltip and the session line of the details
             byId("loadedLabel").title = packageMode ? session.label : `max length ${maxLength}, chunk ${session.chunkSizes.join("+")}, kv ${kvStyle}${stagedKv ? ` (${stagingRows} rows)` : ""}, ${computeType}, blocks/graph ${blocksPerGraph}${prefillBlocksPerGraph !== blocksPerGraph ? ` (prefill ${prefillBlocksPerGraph})` : ""}`;
-            loadedKey = selectionKey();   // the Load button turns into a quiet "Apply options" (renderLoadButton, from setBusy)
+            loadedKey = selectionKey(); fileAttach?.refreshTokens();   // the Load button turns into a quiet "Apply options"; the file chips count with the tokenizer now (renderLoadButton, from setBusy)
             setStatus("ready"); progressUi.done();
             if (pendingPreset !== null && presetCache.get(pendingPreset)?.text === promptBox.value) { promptBox.value = presetText(pendingPreset); pendingPreset = null; scheduleContext(); }   // a long preset chosen before the load: counted again with the real tokenizer
             refreshPresets();
@@ -1476,7 +1482,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         const capacity = capacityOf(session), { reserve, kept, dropped, own } = fitHistory(capacity, message, explicit);
         if (own + reserve <= capacity) return { ok: true, kept, dropped, used: own };
         if (own + Math.min(reserve, 16) <= capacity) return { ok: true, kept, dropped, room: capacity - own, used: own };
-        return { ok: false, message: `Not sent: this message needs ${own} tokens, more than the context length (${session.maxLength}) leaves for an answer. Shorten it, load with a longer max length${message.images.length ? " or use a lower image detail" : ""}.`, detail: `${own} prompt tokens do not fit max length ${session.maxLength} (${capacity} KV cache rows) with room for an answer.` };
+        return { ok: false, overflow: own + Math.min(reserve, 16) - capacity, message: `Not sent: this message needs ${own} tokens, more than the context length (${session.maxLength}) leaves for an answer. Shorten it, load with a longer max length${message.images.length ? " or use a lower image detail" : ""}.`, detail: `${own} prompt tokens do not fit max length ${session.maxLength} (${capacity} KV cache rows) with room for an answer.` };
     };
     const send = async () => {
         if (busy) return;
@@ -1494,7 +1500,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             for (const element of turn.elements) element.remove();
             bubble?.view.dispose(); notice?.remove();
             if (plan) { plan.dropped.forEach((old) => { old.dropped = false; }); conversation.markDropped(plan.dropped.flatMap((old) => old.elements), false); }
-            promptBox.value = text; attachments?.restore(turn.images);
+            promptBox.value = text; attachments?.restore(turn.images); fileAttach.restore(turn.files);
         };
         try {
             const { maxLength, chunkSize, maxNewTokens: explicit, options } = selected();
@@ -1504,9 +1510,12 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             if (before && session !== before) resetResults();   // another session: the numbers of the old one do not stay
             showSession(`session: ${session.label}`);
             if (cameraUi?.auto && cameraUi.active) await cameraUi.attachCurrent();   // "send the current camera view with every message"
-            const message = { text, images: attachments ? attachments.items.slice() : [] };
+            const message = { text, files: fileAttach.files.slice(), images: attachments ? attachments.items.slice() : [] };
             plan = planHistory(session, message, explicit);
-            if (!plan.ok) { conversation.addNotice(plan.message, { warn: true, detail: plan.detail }); setHint(plan.message, true, plan.detail); plan = null; return; }
+            if (!plan.ok) {
+                const fileTokens = message.files.reduce((n, f) => n + f.tokens, 0), overflow = plan.overflow, action = fileTokens && overflow > 0 ? { label: "Use the first part of the file", run: () => { if (fileAttach.fitTo(overflow)) { setHint(baseHint()); send(); } else setHint("The file is too long to cut it to fit. Start a new chat or load with a longer max length.", true); } } : null;
+                conversation.addNotice(plan.message, { warn: true, detail: plan.detail, action }); setHint(plan.message, true, plan.detail); plan = null; return;
+            }
             setHint(baseHint());
             if (plan.dropped.length) {   // the oldest turns leave the prompt for good (they stay on the screen, dimmed)
                 for (const old of plan.dropped) old.dropped = true;
@@ -1514,8 +1523,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
                 notice = conversation.addNotice(`Older messages were dropped to fit the context length (${session.maxLength} tokens).`, { after: plan.dropped[plan.dropped.length - 1].elements.at(-1), detail: `Dropped ${plural(plan.dropped.length, "oldest turn", "oldest turns")} to fit max length ${session.maxLength}.` });
                 log("history_trimmed", `Dropped ${plan.dropped.length} oldest turn(s) to fit max length ${session.maxLength}`, { dropped_turns: plan.dropped.length, kept_turns: plan.kept.length, max_length: session.maxLength });
             }
-            turn = { text, images: attachments ? attachments.take() : [], assistant: undefined, dropped: false, elements: [] };
-            turn.elements.push(conversation.addUser({ text, images: turn.images }));
+            turn = { text, files: fileAttach.take(), images: attachments ? attachments.take() : [], assistant: undefined, dropped: false, elements: [] };
+            turn.elements.push(conversation.addUser({ text, images: turn.images, files: turn.files }));
             if (plan.room) turn.elements.push(conversation.addNotice(`Only ${plan.room} tokens are left for the answer: it may be cut. A longer max length is applied at Load.`, { after: turn.elements[0], detail: `Max length ${session.maxLength}; ${plan.room} KV cache rows are left after the prompt.` }));
             promptBox.value = ""; scheduleContext();
             bubble = conversation.addAssistant(); turn.elements.push(bubble.element);

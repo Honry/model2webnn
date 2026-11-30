@@ -400,6 +400,17 @@
   .live-history .iconbtn { width: 24px; height: 24px; }
   #status[data-state=live] { color: var(--red); }
   #status[data-state=live] .st { animation: pulse 1.4s ease-in-out infinite; }
+  .pdfpicker { display: flex; flex-direction: column; gap: var(--gap-2); margin-bottom: var(--gap-2); padding: var(--gap-3); border-radius: var(--r-m); background: var(--surface2); }
+  .pdf-head, .pdf-pages, .pdf-foot { display: flex; align-items: center; gap: var(--gap-2); min-width: 0; }
+  .pdf-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pdf-head .fine, .pdf-foot .fine { margin: 0; }
+  .pdf-head .grow, .pdf-foot .grow { flex: 1; }
+  .pdf-pages .k { flex: none; font-size: var(--fs-s); font-weight: 600; color: var(--text); }
+  .pdf-pages .input { width: 120px; flex: none; }
+  .pdf-pages .cg-segmented { flex: none; }
+  .pdf-pages .cg-item { white-space: nowrap; }
+  .chip.file .ic { margin: 0 var(--gap-1) 0 var(--gap-2); color: var(--accent2); }
+  .attached.file { cursor: default; }
   .attached.left-out { opacity: .55; font-style: italic; }
   .attached.left-out .thumb { filter: grayscale(1); opacity: .35; }
   /* the picture viewer: a modal lightbox, open only on request (overlay.js: Esc, a click outside and any other overlay close it) */
@@ -775,14 +786,21 @@
         <div class="quick" id="quickQuestions" hidden>
           <button type="button" data-question="describe">Describe</button><button type="button" data-question="ocr">Read the text</button><button type="button" data-question="count">Count objects</button><button type="button" data-question="colors">Colors</button>
         </div>
+        <div id="composerFiles" class="chips" hidden></div>
+        <div id="pdfPicker" class="pdfpicker" hidden>
+          <div class="pdf-head"><svg class="ic"><use href="#i-lines"/></svg><b id="pdfName"></b><span id="pdfInfo" class="fine"></span><span class="grow"></span><button id="pdfCancel" class="iconbtn" type="button" aria-label="Cancel" data-tip="Cancel"><svg class="ic"><use href="#i-close"/></svg></button></div>
+          <div class="pdf-pages"><span class="k">Pages</span><div id="pdfPagePresets" class="cg cg-segmented"></div><input id="pdfRange" class="input" aria-label="Pages" placeholder="e.g. 2-4" data-tip="Which pages: 3, 2-4 or 1,3,5. At most 10 pages."></div>
+          <label class="opt" id="pdfTextLabel" data-tip="Use the text of the pages instead of pictures of them. Text costs far fewer tokens."><input type="checkbox" id="pdfAsText"> Use text instead of images</label>
+          <div class="pdf-foot"><span id="pdfCost" class="fine"></span><span class="grow"></span><button id="pdfAdd" class="btn" type="button">Add pages</button></div>
+        </div>
         <div id="composerImages" class="chips" hidden></div>
         <textarea id="prompt" rows="1" aria-label="Message" placeholder="Message"></textarea>
         <div class="composer-bar">
+          <button id="attachButton" type="button" class="iconbtn" aria-label="Attach a file" data-tip="Attach a file&#10;Text files, PDFs and, for models that read pictures, images. You can also drop or paste them."><svg class="ic"><use href="#i-clip"/></svg></button>
+          <input type="file" id="imageInput" multiple hidden>
           <span class="attach vision-only" hidden>
-            <button id="attachButton" type="button" class="iconbtn" title="Add a picture (or drop or paste one)" aria-label="Add a picture"><svg class="ic"><use href="#i-image"/></svg></button>
             <button id="cameraButton" type="button" class="iconbtn" aria-pressed="false" aria-label="Camera" data-tip="Camera&#10;Take a picture, or send the camera view with your messages."><svg class="ic"><use href="#i-camera"/></svg></button>
             <select id="detailSelect" hidden aria-label="Image detail"><option value="low">Low</option><option value="auto">Auto</option><option value="high">High</option></select>
-            <input type="file" id="imageInput" accept="image/*" multiple hidden>
             <input type="checkbox" id="showBlocks" checked hidden>
           </span>
           <button id="presetButton" type="button" class="iconbtn" aria-expanded="false" aria-label="Sample prompts" data-tip="Sample prompts: short questions and long texts (1k to 8k tokens)"><svg class="ic"><use href="#i-text"/></svg></button>
@@ -946,6 +964,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130z"></script>
+<script type="module" src="chat.js?v=20261201c"></script>
 </body>
 </html>

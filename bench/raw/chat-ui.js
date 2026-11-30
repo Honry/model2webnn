@@ -52,6 +52,7 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                 if (onView) { item.tabIndex = 0; item.setAttribute("role", "button"); item.title = "Click to see the picture as the model sees it"; item.onclick = () => onView(image, item); item.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onView(image, item); } }; }
                 bubble.append(item);
             }
+            for (const file of turn.files ?? []) { const item = el("div", "attached file"); item.append(icon("lines"), el("span", "attached-text", `${file.name} · ${file.tokens} tokens${file.note ? " (cut)" : ""}`)); bubble.append(item); }   // the text of a file is in the prompt, not in the bubble
             bubble.append(el("div", "text", turn.text));
             message.append(bubble);
             autoScroll.pin();   // sending a message always pins to the bottom again
@@ -96,8 +97,9 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                 } };
         },
         /** a dimmed line between messages; `after`: put it behind this message (where turns were dropped), default at the end; warn: orange; detail: the technical text behind a "Details" disclosure */
-        addNotice(text, { after = null, warn = false, detail = "" } = {}) {
+        addNotice(text, { after = null, warn = false, detail = "", action = null } = {}) {
             const notice = el("div", "notice" + (warn ? " warn" : ""), text);
+            if (action) { const button = el("button", "btn", action.label); button.type = "button"; button.onclick = () => { button.disabled = true; action.run(); }; notice.append(" ", button); }   // e.g. "Use the first N tokens"
             if (detail) { const more = el("details"), summary = el("summary", "", "Details"), pre = el("pre", "", detail); more.append(summary, pre); notice.append(more); }
             if (!after) return append(notice);
             empty.remove(); after.after(notice); return notice;
@@ -191,7 +193,7 @@ export function createAttachments(host) {
         updateDetailHints();
         host.onChange?.();
     }
-    const MAX_IMAGES = 4;   // per message (the runtime takes any number; the cache is what runs out)
+    const MAX_IMAGES = 10;   // per message (the runtime takes any number; the cache is what runs out); ten pages of a PDF
     const api = {
         get items() { return state.items; },
         /** extra: { camera: true } marks a camera frame (only the newest ones stay in the history of the conversation) */
@@ -223,15 +225,7 @@ export function createAttachments(host) {
         refresh: render,
     };
 
-    // sources: file picker (the Attach button), drop on the composer, paste, the samples of the vision suite
-    const input = byId("imageInput");
-    input.onchange = async () => { for (const file of input.files) await api.addFile(file); input.value = ""; };
-    byId("attachButton").onclick = () => input.click();
-    const composer = byId("composer");
-    composer.addEventListener("dragover", (event) => { event.preventDefault(); composer.classList.add("over"); });
-    composer.addEventListener("dragleave", (event) => { if (!composer.contains(event.relatedTarget)) composer.classList.remove("over"); });
-    composer.addEventListener("drop", async (event) => { event.preventDefault(); composer.classList.remove("over"); for (const file of event.dataTransfer.files) await api.addFile(file); });
-    document.addEventListener("paste", async (event) => { for (const file of [...(event.clipboardData?.files ?? [])]) await api.addFile(file); });
+    // sources: the samples of the vision suite here; the Attach button, drop and paste are in file-attach.js (which sends the pictures to addFile)
     const samples = byId("sampleSelect");
     samples.add(new Option("", ""));
     let sampleCases = [];
