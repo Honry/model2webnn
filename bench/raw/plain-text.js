@@ -1,10 +1,10 @@
-// The words of the chat page for people who do not know how a language model runs (no DOM, so it is unit-tested). The default view says what something means for the user; the exact technical terms and
-// numbers stay one step away: the second line of a tooltip ("Technical: ..."), the Details popover, the Advanced settings and Under the hood.
+// The words of the chat page (no DOM, so it is unit-tested). The reader is assumed to know the basics of LLMs (tokens, context length, TTFT, prompt, KV cache), so those terms stay; what is hidden from the default view
+// are implementation internals (staging buffer, block groups, dispatches, graph builds, chunks): they live in the second line of a tooltip ("Technical: ..."), the Details popover, Settings and Under the hood.
 //
 //   plainStatus(raw)        the status pill: the runtime / page status ("decode step 5/200", "building graph: ...") in plain words
 //   plainError(error)       { summary, detail }: one plain sentence for the user, the raw message for the Details disclosure / the log
 //   withTechnical(plain, technical)   a tooltip: the plain sentence, then "Technical: ..." on the second line
-//   approxWords(tokens)     a token is a word or a piece of a word: about three quarters of a word
+//   approxWords(tokens)     a token is about three quarters of a word
 
 /** the tooltip of a number: what it means, then the exact term */
 export const withTechnical = (plain, technical = "") => (technical ? `${plain}\nTechnical: ${technical}` : plain);
@@ -23,8 +23,8 @@ export function plainStatus(raw) {
     if (text === "ready") return "Ready";
     if (text === "Not loaded") return "Not loaded";
     if (/^stopping/i.test(text)) return "Stopping…";
-    if (/^decode step/.test(text)) return "Writing the answer…";
-    if (/^prefill/.test(text)) return "Reading your message…";
+    if (/^decode step/.test(text)) return "Generating…";
+    if (/^prefill/.test(text)) return "Reading the prompt…";
     if (/^profiling/.test(text)) return "Measuring…";
     let match = /^downloading weights (\d+) \/ (\d+) MB/.exec(text);
     if (match) return +match[2] > 0 ? `Downloading the model… ${Math.min(100, Math.round((100 * +match[1]) / +match[2]))}%` : "Downloading the model…";
@@ -45,11 +45,12 @@ const MEMORY = /out of memory|not enough memory|memory|alloc|exceeds?|too (big|l
 export function plainError(error, { phase = "answer", memory } = {}) {
     const detail = String(error && error.message ? error.message : error ?? "").replace(/^((Error|FAILED):\s*)+/, "").trim();
     let summary;
-    if (/prompt has \d+ tokens but max length/i.test(detail)) summary = "This message is too long for the chat memory. Shorten it, or choose a longer memory (applied when the model is loaded).";
+    if (/prompt has \d+ tokens but max length/i.test(detail)) summary = "This message is too long for the context length. Shorten it, or load with a longer max length.";
+    else if (/max length \d+ is too small for prefill chunk/i.test(detail)) summary = "This max length is too small for the selected prefill chunk. Choose a larger max length or a smaller chunk.";
     else if (/image tower is not loaded/i.test(detail)) summary = "This model cannot read pictures.";
     else if (/failed to fetch|HTTP \d{3}|NetworkError|incomplete download/i.test(detail)) summary = "The model files could not be downloaded. Check the connection and try again.";
     else if (/navigator\.ml|WebNN|createContext|MLContext/i.test(detail) && !MEMORY.test(detail.replace(/WebNN/g, ""))) summary = "This browser or device cannot run the model (WebNN is needed).";
-    else if (memory ?? MEMORY.test(detail)) summary = phase === "load" ? "The model needs more memory than this device could give. Choose a smaller chat memory and load again." : "The device ran out of memory. Start a new chat or choose a smaller chat memory.";
+    else if (memory ?? MEMORY.test(detail)) summary = phase === "load" ? "The model needs more memory than this device could give. Choose a shorter max length and load again." : "The device ran out of memory. Start a new chat or load with a shorter max length.";
     else summary = phase === "load" ? "The model could not be loaded. Try again." : "The answer could not be written. Try again.";
     return { summary, detail };
 }

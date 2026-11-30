@@ -4,10 +4,10 @@ import { approxWords, plainError, plainStatus, withTechnical } from '../../bench
 
 describe('plainStatus', () => {
   it('says what is going on without runtime words', () => {
-    expect(plainStatus('decode step 5/200')).toBe('Writing the answer…');
-    expect(plainStatus('decode step 12')).toBe('Writing the answer…');
-    expect(plainStatus('prefill chunk 1/3')).toBe('Reading your message…');
-    expect(plainStatus('prefill')).toBe('Reading your message…');
+    expect(plainStatus('decode step 5/200')).toBe('Generating…');
+    expect(plainStatus('decode step 12')).toBe('Generating…');
+    expect(plainStatus('prefill chunk 1/3')).toBe('Reading the prompt…');
+    expect(plainStatus('prefill')).toBe('Reading the prompt…');
     expect(plainStatus('ready')).toBe('Ready');
     expect(plainStatus('stopping…')).toBe('Stopping…');
     expect(plainStatus('Not loaded')).toBe('Not loaded');
@@ -31,7 +31,7 @@ describe('plainStatus', () => {
 describe('plainError', () => {
   it('a plain sentence first, the raw text for the details', () => {
     const e = plainError(new Error('prompt has 3000 tokens but max length is 1024'));
-    expect(e.summary).toMatch(/too long for the chat memory/);
+    expect(e.summary).toMatch(/too long for the context length/);
     expect(e.detail).toBe('prompt has 3000 tokens but max length is 1024');
   });
   it('tells a memory problem apart from the rest', () => {
@@ -44,6 +44,9 @@ describe('plainError', () => {
     expect(plainError(new Error('the image tower is not loaded (this package has none)')).summary).toBe('This model cannot read pictures.');
     expect(plainError(new Error('failed to fetch http://x/weights.bin: 404')).summary).toMatch(/could not be downloaded/);
     expect(plainError(new Error("Cannot read properties of undefined (reading 'createContext') navigator.ml")).summary).toMatch(/WebNN is needed/);
+  });
+  it('explains a max length that is too small for the prefill chunk', () => {
+    expect(plainError(new Error('max length 128 is too small for prefill chunk size 256')).summary).toMatch(/too small for the selected prefill chunk/);
   });
   it('strips the Error: prefix from the detail', () => {
     expect(plainError('FAILED: Error: boom').detail).toBe('boom');
