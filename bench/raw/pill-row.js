@@ -7,13 +7,13 @@
 //     trailing:  an element at the end of the row that is always there (the Details button): its width is kept free
 //     onOverflow(hiddenElements)   called after every layout (the Details popover shows the hidden numbers)
 //   pills.layout()   lay out now (also done by itself)
-import { fitPills } from "./pill-fit.js?v=1";
+import { fitPills, priorityFrom } from "./pill-fit.js?v=2";
 
 export function createPillRow(row, { more = null, trailing = null, onOverflow = () => {}, gap = 6 } = {}) {
     let frame = 0;
     const watch = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden", "data-level", "data-pending"] };
     const observer = new MutationObserver(() => schedule());
-    const priorityOf = (el) => (el.matches("[data-level=warn], [data-level=full], .full") ? 0 : +el.dataset.priority || 9);
+    const priorityOf = (el) => (el.matches("[data-level=warn], [data-level=full], .full") ? 0 : priorityFrom(el.dataset.priority));   // data-priority="0" is never hidden
     const label = (el) => el.textContent.replace(/\s+/g, " ").trim();
     function layout() {
         frame = 0; observer.disconnect();   // the layout changes the row itself ("+N", the pill-off class): do not watch it meanwhile

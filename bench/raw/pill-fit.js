@@ -4,6 +4,12 @@
 //
 //   fitPills(items, available, { gap, overflowWidth }) -> { visible: [ids in the original order], overflow: [ids in the original order] }
 //     items: [{ id, width, priority }]       available: the width of the line (px)       gap: space between pills       overflowWidth: the width of the "+N" pill
+/** the priority of a pill from its data-priority text: 0 is a real priority (never hidden), a missing or unreadable one is 9 (the least important) */
+export function priorityFrom(raw) {
+    const n = raw === undefined || raw === null || String(raw).trim() === "" ? NaN : Number(raw);
+    return Number.isFinite(n) ? n : 9;
+}
+
 export function fitPills(items, available, { gap = 6, overflowWidth = 44 } = {}) {
     const total = (list) => list.reduce((sum, item, k) => sum + item.width + (k ? gap : 0), 0);
     if (total(items) <= available) return { visible: items.map((item) => item.id), overflow: [] };

@@ -24,7 +24,7 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
     const panel = byId("livePanel"), caption = byId("liveCaption"), pauseButton = byId("livePause"), liveToggle = byId("camLive"), prep = byId("livePrep"), questionBox = byId("liveQuestion"), historyList = byId("liveHistory");
     const speedSelect = byId("liveSpeedSelect"), intervalSelect = byId("liveIntervalSelect"), lengthSelect = byId("liveLengthSelect"), skipBox = byId("liveSkip");
     const pill = (id) => byId(id).querySelector(".v");
-    let loop = null, locked = null, shown = false, preparing = false, history = [], times = [], gotFrames = 0, frameLoop = false, lastBitmap = null;
+    let loop = null, locked = null, shown = false, preparing = false, starting = false, startToken = 0, history = [], times = [], gotFrames = 0, frameLoop = false, lastBitmap = null;
     const grayCanvas = Object.assign(document.createElement("canvas"), { width: SCENE_SIZE, height: SCENE_SIZE }), grayContext = grayCanvas.getContext("2d", { willReadFrequently: true });
 
     // ---- the controls: speed levels, interval, length (chips over hidden selects), skip, instruction
@@ -150,19 +150,24 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         get loop() { return loop; },
         show(on) {
             shown = !!on; panel.hidden = !shown; liveToggle.checked = shown;
-            if (shown) { speedTips(); } else api.stop();
+            if (shown) { speedTips(); } else { startToken++; api.stop(); }   // closing cancels a start that is still waiting for the camera / the model
         },
         async start() {
             if (host.isBusy()) { host.notify("Wait for the current message to finish, then start the live view.", true); return; }
-            if (preparing) return;
+            if (preparing || starting) return;   // one start at a time
+            starting = true;
+            const token = ++startToken, stale = () => token !== startToken || !shown;   // show(false) during a start makes it stale
+            try { await startNow(stale); } finally { starting = false; }
+        },
+        async startNow(stale) {
             if (!shown) api.show(true);
             if (!camera.active) await camera.start();
-            if (!camera.active) return;
-            if (!(await host.ensureLoaded())) return;
+            if (!camera.active || stale()) return;
+            if (!(await host.ensureLoaded()) || stale()) return;
             if (!camera.active) return;
             startFrameCounter();
             try { await lock(); } catch (error) { setCaption(plainError(error, { phase: "answer" }).summary, "error"); log("warning", `live view: ${error?.message ?? error}`); return; }
-            if (!camera.active) return;
+            if (!camera.active || stale()) return;
             const s = settings();
             loop = createLiveLoop({ capture, ask, now: () => performance.now(), sleep, onEvent, intervalMs: s.interval, skipUnchanged: s.skip, changed: sceneChanged, frameCounter: camera.video.requestVideoFrameCallback ? () => gotFrames : null });
             times = []; updatePills(null, 0);

@@ -1,6 +1,6 @@
 // bench/raw/pill-fit.js: which pills of the stat row stay on one line, which go into the "+N" pill.
 import { describe, expect, it } from 'vitest';
-import { fitPills } from '../../bench/raw/pill-fit.js';
+import { fitPills, priorityFrom } from '../../bench/raw/pill-fit.js';
 
 const pills = [
   { id: 'ttft', width: 90, priority: 1 }, { id: 'tps', width: 110, priority: 2 }, { id: 'tokens', width: 100, priority: 3 },
@@ -47,5 +47,15 @@ describe('not everything fits', () => {
     const r = fitPills([{ id: 'a', width: 50, priority: 2 }, { id: 'b', width: 50, priority: 1 }, { id: 'c', width: 50, priority: 3 }], 50 + 6 + 40 + 6 + 50, options);
     expect(r.visible).toEqual(['a', 'b']);   // b (1) and a (2) in the original order; c (3) is in the +N pill
     expect(r.overflow).toEqual(['c']);
+  });
+});
+
+describe('priorityFrom (data-priority text)', () => {
+  it('0 is a priority of its own, not the default', () => {
+    expect(priorityFrom('0')).toBe(0);
+    expect(priorityFrom('3')).toBe(3);
+    expect(priorityFrom(undefined)).toBe(9);
+    expect(priorityFrom('')).toBe(9);
+    expect(priorityFrom('x')).toBe(9);
   });
 });

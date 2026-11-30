@@ -49,6 +49,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
         });
     }
     async function start() {
+        wanted = true;   // closed and opened again while the permission prompt is open: the pending start must keep the camera
         if (starting) return starting;
         starting = (async () => {
             stopTracks(); errorBox.hidden = true; video.hidden = false; dock.hidden = false; wanted = true; button.setAttribute("aria-pressed", "true");

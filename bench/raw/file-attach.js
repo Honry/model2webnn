@@ -55,32 +55,33 @@ export function createFileAttach({ byId, host }) {
     // ---- PDF: a small page picker (first page / first 3 / custom range, at most ten pages), the token cost, pictures or text
     const pickerEls = () => ({ name: byId("pdfName"), info: byId("pdfInfo"), presets: byId("pdfPagePresets"), range: byId("pdfRange"), text: byId("pdfAsText"), textLabel: byId("pdfTextLabel"), cost: byId("pdfCost"), add: byId("pdfAdd") });
     async function pageInfo(n) {   // size and text of a page (cached)
-        const cached = pdf.pages.get(n); if (cached) return cached;
-        const page = await pdf.doc.getPage(n), view = page.getViewport({ scale: 1 }), scale = RENDER_LONG_SIDE / Math.max(view.width, view.height), content = await page.getTextContent();
+        const state = pdf, cached = state.pages.get(n); if (cached) return cached;
+        const page = await state.doc.getPage(n), view = page.getViewport({ scale: 1 }), scale = RENDER_LONG_SIDE / Math.max(view.width, view.height), content = await page.getTextContent();
         let text = ""; for (const item of content.items) text += item.str + (item.hasEOL ? "\n" : " ");
         const info = { page, scale, width: Math.round(view.width * scale), height: Math.round(view.height * scale), text: text.replace(/[ \t]+\n/g, "\n").trim() };
-        pdf.pages.set(n, info); return info;
+        state.pages.set(n, info); return info;
     }
     const selectedPages = () => parsePageRange(pickerEls().range.value, pdf.total, MAX_PDF_PAGES);
     const label = (pages) => (pages.length === 1 ? `page ${pages[0]}` : `pages ${pages[0]}–${pages[pages.length - 1]}`);
     async function refreshPicker() {
-        const e = pickerEls(), pages = selectedPages(), token = ++pdf.refreshToken;
+        if (!pdf) return;   // the picker was cancelled
+        const state = pdf, e = pickerEls(), pages = selectedPages(), token = ++state.refreshToken;
         e.add.disabled = !pages;
         if (!pages) { e.cost.textContent = `Enter pages from 1 to ${pdf.total}, for example 2-4 (at most ${MAX_PDF_PAGES}).`; return; }
         const infos = []; for (const n of pages) infos.push(await pageInfo(n));
-        if (token !== pdf.refreshToken) return;
+        if (pdf !== state || token !== state.refreshToken) return;
         const limit = host.contextLimit?.() ?? 0, share = (tokens) => (limit ? ` · ${Math.round((100 * tokens) / limit)}% of the context` : "");
         if (e.text.checked) {
             const text = infos.map((i, k) => `--- page ${pages[k]} ---\n${i.text}`).join("\n\n"), { tokens, approx } = host.countText(text);
             e.cost.textContent = infos.every((i) => !i.text) ? "These pages have no text layer." : `Text of ${label(pages)}: ${approx ? "~" : ""}${number(tokens)} tokens${share(tokens)}.`;
-            pdf.cost = { tokens };
+            state.cost = { tokens };
         } else {
             const per = infos.map((i) => host.attachments.estimate(i.width, i.height).tokens), total = per.reduce((a, b) => a + b, 0);
             e.cost.textContent = `${pages.length} ${pages.length === 1 ? "page" : "pages"} as pictures: ${per.length === 1 || new Set(per).size === 1 ? `${per.length} × ${per[0]}` : per.join(" + ")} = ${number(total)} image tokens${share(total)}.`;
-            pdf.cost = { tokens: total };
+            state.cost = { tokens: total };
         }
     }
-    function closePicker() { picker.hidden = true; pdf = null; }
+    function closePicker() { picker.hidden = true; pdf?.doc?.destroy?.(); pdf = null; }   // the document and its worker are released
     async function openPdf(file) {
         const e = pickerEls();
         picker.hidden = false; e.name.textContent = file.name; e.info.textContent = "Opening…"; e.cost.textContent = ""; e.add.disabled = true;
@@ -103,7 +104,8 @@ export function createFileAttach({ byId, host }) {
     }
     function markPresets() { const e = pickerEls(); for (const b of e.presets.children) b.classList.toggle("on", b.dataset.value === e.range.value.trim()); }
     async function addPdfPages() {
-        const e = pickerEls(), pages = selectedPages(), file = pdf.file;
+        if (!pdf) return;
+        const state = pdf, e = pickerEls(), pages = selectedPages(), file = state.file;
         if (!pages) return;
         e.add.disabled = true;
         try {
@@ -117,12 +119,13 @@ export function createFileAttach({ byId, host }) {
                     const info = await pageInfo(n), viewport = info.page.getViewport({ scale: info.scale }), canvas = document.createElement("canvas");
                     canvas.width = Math.round(viewport.width); canvas.height = Math.round(viewport.height);
                     await info.page.render({ canvasContext: canvas.getContext("2d"), viewport, background: "white" }).promise;
+                    if (pdf !== state) return;   // cancelled meanwhile
                     host.attachments.add(await createImageBitmap(canvas), `${file.name} p. ${n}`, { pdf: true });
                 }
-                host.log?.("attachment_added", `Attached PDF pages as pictures: ${pages.length} pages`, { kind: "pdf-images", size: file.size, pages: pages.length, tokens: pdf.cost?.tokens });
+                host.log?.("attachment_added", `Attached PDF pages as pictures: ${pages.length} pages`, { kind: "pdf-images", size: file.size, pages: pages.length, tokens: state.cost?.tokens });
             }
             closePicker();
-        } catch (error) { host.log?.("attachment_failed", `PDF pages could not be added: ${error?.message ?? error}`, { kind: "pdf", size: file.size }); host.notify(problemText("unreadable", { name: file.name }), true); }
+        } catch (error) { if (pdf !== state) return; host.log?.("attachment_failed", `PDF pages could not be added: ${error?.message ?? error}`, { kind: "pdf", size: file.size }); host.notify(problemText("unreadable", { name: file.name }), true); }
         finally { e.add.disabled = false; }
     }
 

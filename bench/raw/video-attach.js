@@ -10,7 +10,7 @@
 //   videos.describe(entry, tokenBudget?)    plan the sampling for this budget (the send uses the exact room that is left)
 //   await videos.sample(entry, { signal, onProgress(done, total) })     decode the frames of entry.plan into entry.frames
 import { chooseGrid, videoBudget, videoPromptText, videoTimestamps } from "../../lib/runtime/index.js";
-import { icon, videoThumb } from "./chat-ui.js?v=22";
+import { icon, videoThumb } from "./chat-ui.js?v=23";
 import { planSampling, videoSummary, framesFor, formatDuration, MAX_VIDEO_BYTES } from "./video-plan.js?v=1";
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
@@ -81,9 +81,13 @@ export function createVideoAttach({ byId, host }) {
         host.onChange?.();
     }
 
+    const refused = (name, size) => {   // checked BEFORE a blob URL is made, so a refusal leaves nothing to revoke
+        if (items.length >= MAX_VIDEOS) { host.notify(`At most ${MAX_VIDEOS} videos per message.`, true); return true; }
+        if (size > MAX_VIDEO_BYTES) { host.notify(`${name} is too large to attach.`, true); return true; }
+        return false;
+    };
     async function add(source, name, size) {
-        if (items.length >= MAX_VIDEOS) return host.notify(`At most ${MAX_VIDEOS} videos per message.`, true);
-        if (size > MAX_VIDEO_BYTES) return host.notify(`${name} is too large to attach.`, true);
+        if (refused(name, size)) { if (source.startsWith("blob:")) URL.revokeObjectURL(source); return; }
         let video;
         try { video = await openVideo(source); }
         catch (error) {
@@ -115,8 +119,9 @@ export function createVideoAttach({ byId, host }) {
     const release = (entry) => { if (entry.url?.startsWith("blob:")) URL.revokeObjectURL(entry.url); entry.video?.removeAttribute("src"); entry.video?.load?.(); entry.frames = null; };
     const api = {
         get items() { return items; },
-        addFile: (file) => add(URL.createObjectURL(file), file.name, file.size),
+        addFile: async (file) => { if (!refused(file.name, file.size)) await add(URL.createObjectURL(file), file.name, file.size); },
         async addUrl(url, name) {   // the test parameter video=<url>: fetched as a blob so that seeking works on any server
+            if (refused(name ?? "video", 0)) return;
             const response = await fetch(url);
             if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
             const blob = await response.blob();
