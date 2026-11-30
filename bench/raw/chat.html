@@ -114,6 +114,7 @@
   .input:focus { border-color: var(--accent); outline: 0; box-shadow: 0 0 0 3px var(--accent-bg); }
   #fixedOptions { white-space: pre-line; margin-top: 4px; color: var(--dim); font: var(--fs-xs)/1.6 var(--mono); word-break: break-word; }
 
+  .cg-multi .cg-item.on::before { content: ""; width: 9px; height: 5px; margin-right: 1px; border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg) translate(1px, -1px); }
   .adv { margin-top: 14px; border-top: 1px solid var(--line); }
   .adv > summary { display: flex; align-items: center; gap: 8px; padding: 10px 0 6px; cursor: pointer; list-style: none; font-size: var(--fs-m); font-weight: 500; color: var(--text2); }
   .adv > summary::-webkit-details-marker { display: none; }
@@ -509,10 +510,9 @@
     <details class="adv" id="advanced">
       <summary>Advanced<span id="advancedSummary"></span></summary>
       <div class="advbody">
-        <div class="fl">Prefill chunk<span class="sub">tokens</span><i class="tip" data-tip="Prompt tokens processed per prefill step. Bigger chunks are cheaper per token but waste work on short prompts. Applied at Load.&#10;Technical: tokens per prefill dispatch (one static graph); every dispatch pays the int4 dequantization again.">i</i></div>
+        <div class="fl">Prefill chunks<span class="sub">tokens</span><i class="tip" data-tip="Prefill chunks: how many prompt tokens are processed per step. Larger chunks read long prompts faster (fewer steps, but each step reads the whole context memory), smaller chunks are cheaper for short prompts. Select several and the cheapest mix is used per prompt. Only sizes compiled into the package are offered. Applied when the model is loaded.&#10;Technical: prefill graph sizes in plan.prefill_chunks; more sizes can be added with `m2w rebuild-graphs &lt;package&gt; --chunk 64 128 256 512`.">i</i></div>
         <select id="chunkSizeSelect" hidden aria-label="Prefill chunk"></select>
-        <div class="fl">Chunk sizes<i class="tip" data-tip="Optional, e.g. 64,256. One prefill graph set per size; every prompt uses the chunk sequence with the lowest estimated cost. Overrides the single prefill chunk.">i</i></div>
-        <input id="chunkSizesInput" class="input" placeholder="e.g. 64,256" aria-label="Chunk sizes">
+        <input id="chunkSizesInput" type="hidden" aria-label="Prefill chunk sizes">
         <div class="fl">Prefill blocks / graph<i class="tip" data-tip="Consecutive blocks compiled into one prefill graph. 'same as decode' follows the decode setting.">i</i></div>
         <select id="prefillBlocksPerGraphSelect" hidden aria-label="Prefill blocks per graph"><option value="0">same as decode</option></select>
         <div class="fl">Decode blocks / graph<i class="tip" data-tip="Consecutive blocks compiled into one decode graph: fewer dispatches, bigger graphs, longer compile.">i</i></div>
@@ -700,6 +700,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130g"></script>
+<script type="module" src="chat.js?v=20261130h"></script>
 </body>
 </html>

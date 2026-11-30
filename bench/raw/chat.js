@@ -36,7 +36,8 @@ import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=3";
 import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=12";
-import { chipGroup, formats } from "./chips.js?v=4";
+import { chipGroup, formats } from "./chips.js?v=5";
+import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=5";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
 import { renderPipeline, updatePipelineSession } from "./pipeline.js?v=1";
@@ -992,7 +993,7 @@ async function run() {
     computeTypeSelect.value = computeType;
     kvStyleSelect.value = kvStyle; stagingRowsSelect.value = urlSessionOptions.stagingRows; blocksSelect.value = urlSessionOptions.blocksPerGraph;
     prefillBlocksSelect.value = urlSessionOptions.prefillBlocksPerGraph || 0; chunkSizesInput.value = urlSessionOptions.chunkSizes.join(",");
-    let offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
+    let chunkGroup = null, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
     // the image tower (a package that has one): loaded with the model, a picture attached to a message gets the grid preset the runtime chooses from its size and the Detail level; graphs of a preset are built on first use.
     // URL: visionGrids=24x24,16x24 (advanced: only these presets may be chosen)   vision=0 | visionGrids=none (load no image tower)   detail=auto|low|high   image=<url> (attached to the first message)   question=<text> (the message; with autoRun it is sent)   tab=vision (kept: autoRun then needs image=)
     const visionSetting = () => {   // true: every preset of the package | [[h, w], ...] the override | null: no image tower
@@ -1017,6 +1018,14 @@ async function run() {
             log("option_not_available", byId("optionWarning").textContent, { requested_max_length: +query.get("maxLength"), available_max_lengths: [...maxLengthSelect.options].map((option) => +option.value) });
         }
         want(chunkSizeSelect, query.get("prefillChunkSize") ?? query.get("chunk"));
+        {   // sizes a URL asks for that the package has no graphs for cannot work (they are compiled ahead of time): say so, in plain words
+            const have = [...chunkSizeSelect.options].map((option) => +option.value), missing = ignoredSizes([...urlSessionOptions.chunkSizes, +(query.get("prefillChunkSize") ?? query.get("chunk")) || 0], have);
+            if (missing.length) {
+                const text = `Prefill chunk size${missing.length > 1 ? "s" : ""} ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} not in this model package (it has ${have.join(", ")}): ignored.`;
+                byId("optionWarning").textContent = [byId("optionWarning").textContent, text].filter(Boolean).join(" ");
+                log("option_not_available", text, { requested_chunk_sizes: missing, available_chunk_sizes: have });
+            }
+        }
         const fitBox = byId("fitWarning");
         offerSmaller = (error, length) => {   // a load that fails with a memory / size error: one click to the next smaller length
             const smaller = nextSmallerLength([...maxLengthSelect.options].map((option) => +option.value), length);
@@ -1038,14 +1047,19 @@ async function run() {
     const sessionSummary = () => {   // what the next generation uses: the loaded session, else the option selects
         const loaded = model?.currentSession?.();
         if (loaded) return `session: ${loaded.label}`;
-        const chunks = chunkSizesInput.value.trim() || chunkSizeSelect.value;
+        const chunks = chunkGroup ? chunkGroup.selection().join("+") : chunkSizeSelect.value;
         return `session (not loaded yet): max length ${maxLengthSelect.value}, prefill chunk ${chunks}, blocks/graph ${blocksSelect.value}, ${computeTypeSelect.value}`;
     };
     // the closed "Advanced" section says what is set in it (the values that differ from a plain default stay visible)
     const showSession = (text) => { byId("sessionLine").textContent = text; };   // the session line above the numbers of the last turn
+    // the chunk selection a model starts with: the package's recommended set (when it has sizes for this length), else the single default size
+    const defaultChunks = () => {
+        const have = [...chunkSizeSelect.options].map((option) => +option.value), recommended = packageMode ? (packagePeek?.plan.recommended?.prefill_chunks ?? []).filter((size) => have.includes(size)) : [];
+        return recommended.length ? recommended : currentSelection("", have, defaultChunkSize);
+    };
     const updateAdvancedSummary = () => {
         const parts = [];
-        if (chunkSizesInput.value.trim()) parts.push(`chunks ${chunkSizesInput.value.trim()}`);
+        if (chunkGroup) { const text = chunksSummary(chunkGroup.selection(), defaultChunks()); if (text) parts.push(text); }   // only a selection that is not the default
         if (+blocksSelect.value > 1) parts.push(`${blocksSelect.value} blocks/graph`);
         if (+prefillBlocksSelect.value > 1) parts.push(`prefill ${prefillBlocksSelect.value} blocks/graph`);
         if (kvStyleSelect.value && kvStyleSelect.value !== "staged") parts.push(`KV ${kvStyleSelect.value}`);
@@ -1055,7 +1069,7 @@ async function run() {
     const updateOptionControls = () => {
         updateAdvancedSummary();
         showSession(sessionSummary());
-        if (packageMode && !model) updatePipelineSession(byId("pipelineBody"), packagePeek, { blocksPerGraph: +blocksSelect.value || 1, prefillBlocksPerGraph: +prefillBlocksSelect.value || +blocksSelect.value || 1, kvStyle: kvStyleSelect.value, stagingRows: +stagingRowsSelect.value, chunks: chunkSizesInput.value.trim().replace(/\s*,\s*/g, " / ") || chunkSizeSelect.value, pastLength: +maxLengthSelect.value - 1 });   // before the first load: what the options on the page would build
+        if (packageMode && !model) updatePipelineSession(byId("pipelineBody"), packagePeek, { blocksPerGraph: +blocksSelect.value || 1, prefillBlocksPerGraph: +prefillBlocksSelect.value || +blocksSelect.value || 1, kvStyle: kvStyleSelect.value, stagingRows: +stagingRowsSelect.value, chunks: chunkGroup.selection().join(" / "), pastLength: +maxLengthSelect.value - 1 });   // before the first load: what the options on the page would build
         if (packageMode) { packageControls.lock(); return; }
         stagingRowsSelect.disabled = kvStyleSelect.value !== "staged";
     };
@@ -1140,7 +1154,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     chipGroup(modelSelect, { variant: "rows", format: formats.model, label: "Model" });
     chipGroup(deviceSelect, { variant: "segmented", format: (option) => ({ main: option.textContent }), label: "Device" });
     chipGroup(maxLengthSelect, { format: formats.maxLength, label: "Max length" });
-    chipGroup(chunkSizeSelect, { label: "Prefill chunk" });
+    chunkGroup = chipGroup(chunkSizeSelect, { label: "Prefill chunks", multi: { input: chunkSizesInput } });
     for (const [select, label] of [[blocksSelect, "Decode blocks per graph"], [prefillBlocksSelect, "Prefill blocks per graph"], [computeTypeSelect, "Compute type"], [kvStyleSelect, "KV update"], [stagingRowsSelect, "Staging rows"]]) chipGroup(select, { label });
     chipGroup(presetSelect, { label: "Prompt preset", format: (option) => ({ main: option.textContent, title: option.title || presets[+option.value]?.text?.slice(0, 120) || "" }) });
     presetSelect.parentElement.querySelector(".cg")?.classList.add("cg-presets");
@@ -1298,7 +1312,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     promptBox.oninput = () => { const preset = presets[+presetSelect.value]; if (!preset || (preset.tokens ? presetCache.get(+presetSelect.value)?.text : preset.text) !== promptBox.value) { presetSelect.value = "custom"; pendingPreset = null; } scheduleContext(); };
     updateContext();
 
-    const sessionOptionsOnPage = () => ({ kvStyle: kvStyleSelect.value, stagingRows: +stagingRowsSelect.value, blocksPerGraph: +blocksSelect.value, prefillBlocksPerGraph: +prefillBlocksSelect.value, chunkSizes: parseChunkSizes(chunkSizesInput.value), computeType: computeTypeSelect.value });
+    const sessionOptionsOnPage = () => ({ kvStyle: kvStyleSelect.value, stagingRows: +stagingRowsSelect.value, blocksPerGraph: +blocksSelect.value, prefillBlocksPerGraph: +prefillBlocksSelect.value, chunkSizes: chunkGroup.selection(), computeType: computeTypeSelect.value });
     const selected = () => ({ maxLength: +maxLengthSelect.value, chunkSize: +chunkSizeSelect.value, maxNewTokens: +byId("maxNewTokensInput").value || 0, options: sessionOptionsOnPage() });   // 0: automatic
     const optionControls = [maxLengthSelect, chunkSizeSelect, computeTypeSelect, kvStyleSelect, stagingRowsSelect, blocksSelect, prefillBlocksSelect, chunkSizesInput];
     let generating = false, stopping = false, controller = null;
@@ -1317,7 +1331,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         const set = (key, value, keep) => (keep ? url.searchParams.set(key, value) : url.searchParams.delete(key));
         set("model", modelId, modelId !== "js"); set("device", deviceSelect.value, true); set("maxLength", maxLength, true); set("prefillChunkSize", chunkSize, true); set("kvStyle", options.kvStyle, true); set("stagingRows", options.stagingRows, options.kvStyle === "staged");
         set("blocksPerGraph", options.blocksPerGraph, options.blocksPerGraph > 1); set("prefillBlocksPerGraph", options.prefillBlocksPerGraph, options.prefillBlocksPerGraph > 0);
-        set("prefillChunkSizes", options.chunkSizes.join(","), options.chunkSizes.length > 0); set("computeType", options.computeType, options.computeType !== "float32");
+        set("prefillChunkSizes", options.chunkSizes.join(","), options.chunkSizes.length > 1); set("computeType", options.computeType, options.computeType !== "float32");
         set("detail", attachments?.detail, attachments && attachments.detail !== "auto");
         history.replaceState(null, "", url);
     };
