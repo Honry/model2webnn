@@ -33,7 +33,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=20";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=21";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -47,7 +47,7 @@ import { createCameraUi } from "./camera-ui.js?v=2";
 import { createFileAttach } from "./file-attach.js?v=3";
 import { createVideoAttach } from "./video-attach.js?v=2";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseFollowups, reuseText, reuseTip, turnLine } from "./turn-script.js?v=1";
+import { parseFollowups, followupAction, reuseText, reuseTip, turnLine } from "./turn-script.js?v=2";
 import { composeUserText } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=9";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
@@ -1589,7 +1589,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             turn.elements.push(conversation.addUser({ text, images: turn.images, files: turn.files, videos: turn.videos }));
             if (plan.room) turn.elements.push(conversation.addNotice(`Only ${plan.room} tokens are left for the answer: it may be cut. A longer max length is applied at Load.`, { after: turn.elements[0], detail: `Max length ${session.maxLength}; ${plan.room} KV cache rows are left after the prompt.` }));
             promptBox.value = ""; scheduleContext();
-            bubble = conversation.addAssistant(); turn.elements.push(bubble.element);
+            bubble = conversation.addAssistant(); turn.elements.push(bubble.element); turn.bubble = bubble;
             bubble.setProgress({ label: "Getting ready…", fraction: null }); activeBubble = bubble;
             turns.push(turn);
             for (const video of turn.videos) {   // decode the frames of the new videos (the older ones of the history keep theirs): "Reading the video · frame 5 of 12"
@@ -1625,6 +1625,19 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             conversation.addNotice(`${summary}${failed ? " Your message is back in the box." : ""}`, { warn: true, detail });
         } finally { videoAttach?.refresh(); for (const id of ["metric-ttft", "metric-tps"]) if (byId(id).closest(".stat")?.dataset.pending) setMetric(id, "–", "", ""); stopLive(); activeBubble = null; bubble?.setProgress(null); setBusy(false); controller = null; updateContext(); showCache(); conversation.scrollToEnd(); }
     };
+    /** regenerate the last answer (newText null: the same message) or replace the last message by newText and answer that: the last turn leaves the screen and the history, its pictures / videos / files go back into the
+     *  composer, and send() runs again. For a package model the engine then forgets the answered turn in its Conversation (pop) and prefills only what differs from the KV cache. */
+    const redoLast = async (newText = null) => {
+        if (busy) return false;
+        const last = turns.at(-1);
+        if (!last || last.assistant === undefined) return false;
+        turns.pop();
+        for (const element of last.elements) element.remove();
+        last.bubble?.view.dispose();
+        promptBox.value = newText ?? last.text; attachments?.restore(last.images); fileAttach.restore(last.files); videoAttach?.restore(last.videos ?? []);
+        await send();
+        return true;
+    };
     runButton.onclick = () => { if (generating) { stopping = true; controller?.abort(); renderRunButton(); setStatus("stopping…"); } else send(); };
     promptBox.addEventListener("input", () => liveUi?.pause("typing"));   // writing a message pauses the live view
     promptBox.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!generating && !busy) send(); } });
@@ -1649,10 +1662,14 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             else {
                 await send();
                 if (lastResult) log("turn_result", turnLine(1, 1 + followups.length, lastResult));
-                for (const [i, message] of followups.entries()) {   // turns=<n>&followups=a|b: the next scripted messages, each after the previous answer
+                for (const [i, message] of followups.entries()) {   // turns=<n>&followups=a|b: the next scripted messages, each after the previous answer; @regen = regenerate the last answer, @edit:<text> = replace the last message
                     if (turns.at(-1)?.assistant === undefined) { log("warning", "A scripted turn got no answer: the script stops here."); break; }
-                    lastResult = null; promptBox.value = message; await send();
-                    if (lastResult) log("turn_result", turnLine(i + 2, 1 + followups.length, lastResult));
+                    const action = followupAction(message), previous = turns.at(-1).assistant;
+                    lastResult = null;
+                    if (action.kind === "send") { promptBox.value = action.text; await send(); }
+                    else await redoLast(action.kind === "edit" ? action.text : null);
+                    if (lastResult) log("turn_result", turnLine(i + 2, 1 + followups.length, lastResult, action.kind));
+                    if (action.kind === "regen") log("turn_result", `turn ${i + 2}/${1 + followups.length} (regenerate): same as previous answer: ${turns.at(-1)?.assistant === previous ? "yes" : "no"}`);
                 }
             }
         }

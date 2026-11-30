@@ -1,6 +1,6 @@
 // bench/raw/turn-script.js: the scripted follow-up messages of a multi-turn test URL, and the wording of cache reuse.
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_FOLLOWUPS, parseFollowups, reuseText, reuseTip, turnLine } from '../../bench/raw/turn-script.js';
+import { DEFAULT_FOLLOWUPS, followupAction, parseFollowups, reuseText, reuseTip, turnLine } from '../../bench/raw/turn-script.js';
 
 describe('parseFollowups', () => {
   it('splits on |, trims and drops empty pieces', () => {
@@ -33,5 +33,25 @@ describe('reuse wording', () => {
   it('one line per scripted turn', () => {
     expect(turnLine(2, 3, { prefillMs: 430, tps: 22.44, promptTokens: 1203, generated: 64, reusedTokens: 1180, prefillTokens: 23 })).toBe('turn 2/3: TTFT 0.43 s · 22.4 tokens/s · prompt 1203 (reused 1180, prefilled 23) + output 64');
     expect(turnLine(1, 3, { prefillMs: 1200, tps: 20, promptTokens: 900, generated: 64, reuse: false })).toBe('turn 1/3: TTFT 1.20 s · 20.0 tokens/s · prompt 900 (reuse off) + output 64');
+  });
+});
+
+describe('scripted actions', () => {
+  it('@regen and @edit:<text> are actions, everything else is a message', () => {
+    expect(followupAction('@regen')).toEqual({ kind: 'regen', text: '' });
+    expect(followupAction(' @Regenerate ')).toEqual({ kind: 'regen', text: '' });
+    expect(followupAction('@edit:Now say it in French.')).toEqual({ kind: 'edit', text: 'Now say it in French.' });
+    expect(followupAction('@edit:')).toEqual({ kind: 'send', text: '@edit:' });
+    expect(followupAction('Make it shorter.')).toEqual({ kind: 'send', text: 'Make it shorter.' });
+  });
+  it('the actions survive the | split of the URL text', () => {
+    const list = parseFollowups('Make it shorter.|@regen|@edit:Now say it in French.', 4);
+    expect(list).toEqual(['Make it shorter.', '@regen', '@edit:Now say it in French.']);
+    expect(list.map((m) => followupAction(m).kind)).toEqual(['send', 'regen', 'edit']);
+  });
+  it('a regenerated or edited turn is named in its line', () => {
+    const result = { prefillMs: 100, tps: 20, promptTokens: 500, generated: 64, reusedTokens: 499, prefillTokens: 1 };
+    expect(turnLine(3, 4, result, 'regen')).toBe('turn 3/4 (regenerate): TTFT 0.10 s · 20.0 tokens/s · prompt 500 (reused 499, prefilled 1) + output 64');
+    expect(turnLine(4, 4, result, 'edit')).toMatch(/^turn 4\/4 \(edit last message\): TTFT/);
   });
 });

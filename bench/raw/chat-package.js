@@ -216,7 +216,9 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         if (useConversation) {
             const system = options.system ?? "";
             if (!conversation || convSystem !== system) { conversation = new Conversation(format, tokenizer, { system: options.system, imagePrompt }); convSystem = system; convIds = []; }
-            continued = convIds.length === turns.length - 1 && convIds.every((id, i) => id === turns[i].id);
+            const history = turns.slice(0, -1).map((turn) => turn.id);
+            if (history.length <= convIds.length && history.every((id, i) => id === convIds[i])) { while (convIds.length > history.length) { conversation.pop(); convIds.pop(); } }   // regenerate / edit the last message: the answered turn(s) after the history are forgotten (Conversation.pop), the prompt is built from the ids that were fed
+            continued = convIds.length === history.length && history.every((id, i) => id === convIds[i]);
             if (continued) { const last = promptTurns[promptTurns.length - 1]; ids = conversation.prompt(last.user, { images: last.images ?? 0, videos: Array.isArray(last.videos) ? last.videos : undefined }); }
             else { conversation.clear(); ids = tokenizer.encode(promptOf(promptTurns, options.system)); }
         } else ids = tokenizer.encode(promptOf(promptTurns, options.system));
