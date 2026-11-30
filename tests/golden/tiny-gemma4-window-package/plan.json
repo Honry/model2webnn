@@ -450,8 +450,12 @@
   ]
  },
  "kv_protocols": {
-  "description": "only the staged protocol: prefill = chunks (the last one left-padded) updating the main caches of the layers with K / V of their own; decode = the new row goes into a staging buffer, attention reads concat(main cache, staging), the flush graph (one per layer type) moves the staging rows into the main cache every staging_rows steps. Layers that share K / V read the cache of their producer: decode = its main cache + its staging buffer after this step's update; prefill = its cache after the update of the chunk.",
-  "sliding_window_cache": "profile.sliding_cache = window: the layers of type sliding_attention keep a ring of min(max_length - 1, 64) rows (profile.sliding_ring) instead of max_length - 1: position p lives in slot p mod ring (prefill chunk rows and flushed staging rows alike), and the masks / selectors of the layers of that type are built for the slots (protocol.py cache_rows / slot_positions; docs/superpowers/specs/2026-11-27-sliding-window-kv-design.md). Staged protocol only. Qwen3-like models: the BLOCK and flush graphs exist per layer type (decode.blocks / decode.flush / prefill.blocks: type -> graph) and decode.block_groups[K] is a schedule [{first_block, blocks, key, graph}] cut per sequence of layer types."
+  "description": "how the KV cache is written and attended, by the kv_style of a variant (cache rows P = max_length - 1; row j holds position j; protocol.py / protocol.ts); only the layers with K / V of their own write a cache. A layer that shares K / V reads the cache of its producer: staged decode = its main cache + its staging buffer after this step's update, every other case = the UPDATED cache of the producer (an output of the producer's graph; its mask columns are cache rows).",
+  "staged": "prefill: chunks, the last chunk is left-padded, one-hot row selectors write the real rows; decode: the new row goes into a staging buffer (staging_rows rows), attention reads concat(main cache, staging), the flush graph (per layer type with own K / V) moves the staging rows into the main cache every staging_rows steps",
+  "sliding_window_cache": "profile.sliding_cache = window: the layers of type sliding_attention keep a ring of min(max_length - 1, 64) rows (profile.sliding_ring) instead of max_length - 1: position p lives in slot p mod ring (prefill chunk rows and flushed staging rows alike), and the masks / selectors of the layers of that type are built for the slots (protocol.py cache_rows / slot_positions; docs/superpowers/specs/2026-11-27-sliding-window-kv-design.md). Staged protocol only. Qwen3-like models: the BLOCK and flush graphs exist per layer type (decode.blocks / decode.flush / prefill.blocks: type -> graph) and decode.block_groups[K] is a schedule [{first_block, blocks, key, graph}] cut per sequence of layer types.",
+  "onehot": "prefill as staged; decode: the graph writes the new row into the main cache with one-hot selectors (rows_to_keep / row_selector), attention reads concat(cache, new row)",
+  "scatterND": "prefill and decode: scatterND(cache, kv_indices, new rows) with the (0, head, cache row) of every new row, attention reads the updated cache; the pad rows of the left-padded last chunk are parked behind the real rows",
+  "tensorScatter": "prefill and decode: tensorScatter(cache, new rows, kv_write_index, axis 2), attention reads the updated cache; every chunk is full, the prompt padding is in FRONT of the prompt (cache rows 0..pad-1)"
  },
  "host": {
   "embed_scale": 11.313708498984761,
@@ -467,6 +471,7 @@
  "recommended": {
   "blocks_per_graph": 3,
   "prefill_blocks_per_graph": 1,
+  "kv_style": "staged",
   "sampling": {
    "temperature": 1.0,
    "top_p": 0.95,

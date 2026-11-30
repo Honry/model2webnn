@@ -573,8 +573,8 @@
   },
   {
    "path": "plan.json",
-   "bytes": 13410,
-   "sha256": "febd2dda7ffbcde59cde3e856bb0b896eb3c47bf6c1760411e27bb34570eab49"
+   "bytes": 13434,
+   "sha256": "1101da57a056fb9b2555d79f6a2ffb3ad889666834f0d08f68349cbefb3739e3"
   },
   {
    "path": "weights/embed.safetensors",

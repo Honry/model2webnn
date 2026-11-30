@@ -23,6 +23,8 @@
     "transpose",
     "reshape",
     "cast",
+    "tensorScatter",
+    "scatterND",
     "tanh"
    ],
    "dataTypes": [
@@ -35,6 +37,526 @@
   }
  },
  "files": [
+  {
+   "path": "graphs/onehot-float16/decode_block_full_attention_own_L128.json",
+   "bytes": 15888,
+   "sha256": "8b2225f0c049e2ad2ad407abd63464a7d0ec7b4db0c92dcdef5b677c439681cf"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_block_full_attention_shared_L128.json",
+   "bytes": 12971,
+   "sha256": "d9d54e412a45e27d46ca19450cd448161f933040659d435ae75f8d2f1268ecf3"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_block_sliding_attention_own_L128.json",
+   "bytes": 15955,
+   "sha256": "0074effc1e368b021aef81de9c61aee5cbd5f889e45fc236a2b389b39329a2e5"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_block_sliding_attention_shared_L128.json",
+   "bytes": 12908,
+   "sha256": "29ba7697383d7277f0e24b6504c2ffbb6b19891ef984a7c896b87e2770234e1c"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_group_fs-ss_L128.json",
+   "bytes": 25189,
+   "sha256": "9fb85337e84bdf7cdf5287bd98036d4d164b21053c4d9f99be64e4c6464ef151"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_group_so-fo-so-fs-ss_L128.json",
+   "bytes": 68908,
+   "sha256": "bacff6072e5beaf396c5f6c894ea839da204b20134ef07c05832892dca512518"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_group_so-fo-so-fs_L128.json",
+   "bytes": 57269,
+   "sha256": "a22d7041ca8a7c48d7664e46ccebaf58888db56af77211cc36daa1f413ccbd6a"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_group_so-fo-so_L128.json",
+   "bytes": 45642,
+   "sha256": "94e592a2f3e9dc4d7581bd10f1e28deda6c4dd650ab8b31b90adf3b3179e49ad"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_group_so-fo_L128.json",
+   "bytes": 31071,
+   "sha256": "b666083c2a7bec33bb63da68204893b9eb3e0636522c0af83047758c358049f1"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_group_so-fs_L128.json",
+   "bytes": 28213,
+   "sha256": "c86ecb98c3daff39f5101f5a3eb4a3d63b91dab2e658996de1a3b616bde3b42c"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_group_ss_L128.json",
+   "bytes": 13140,
+   "sha256": "a069ded75b84b63e747af6607b916fa9da1f26b7d53ef2c508e5f4e0da6a63b2"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_head_L128.json",
+   "bytes": 12857,
+   "sha256": "4376d3d94bfc65f824fb11cf8fac6d595329d624fd59e864dd1705a90da34f8b"
+  },
+  {
+   "path": "graphs/onehot-float16/decode_tail.json",
+   "bytes": 7773,
+   "sha256": "d418b67f117a0a734249b8a364c2bf13e5360ffc2d1432aa41214e1790d4724c"
+  },
+  {
+   "path": "graphs/onehot-float16/lm_head.json",
+   "bytes": 1143,
+   "sha256": "08ae9cdc8067781761eb06a18ee5b7e9c6201d45dac84114ac2cae18af7a5480"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_full_attention_own_L128_C16.json",
+   "bytes": 15927,
+   "sha256": "e541576e278d47bde9d2223745f54d4ee3c9ac7b2d2e1def96671a16c488cbb7"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_full_attention_own_L128_C8.json",
+   "bytes": 15892,
+   "sha256": "144a1111ed3bb044821d95807c174a7f9690a6be5b9f0e45f06e563425c33493"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_full_attention_shared_L128_C16.json",
+   "bytes": 13002,
+   "sha256": "eb0b7a296bfa5960b2b3a546ce2c3192ad6316aac6f0db32460a963c761bc370"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_full_attention_shared_L128_C8.json",
+   "bytes": 12975,
+   "sha256": "dcc53a24bf0d2ac18102ee015d36d7fbfb7c51feaea55e6bc5c78571dc2123fe"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_sliding_attention_own_L128_C16.json",
+   "bytes": 15994,
+   "sha256": "f4808112cae368a4eb05b2b5bb287fed5ac8600cce0776039f541958f8cac8d4"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_sliding_attention_own_L128_C8.json",
+   "bytes": 15959,
+   "sha256": "8ee6af1c6d0f2e37be405b59c0f2ce0e8045053da5f847dc463100e06722ad46"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_sliding_attention_shared_L128_C16.json",
+   "bytes": 12939,
+   "sha256": "87ca2b98f44763239a10c61c7902e5890649263cc513d1bf7233e613a2bba29e"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 12912,
+   "sha256": "df897b7c5468716e3cee78c151be825cdf98451fd07d10896764bde2bc85ae1c"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_head_L128_C16.json",
+   "bytes": 12908,
+   "sha256": "5e0e9c1033ba02a74f5bae8c3dda423f55eb658971d7a1214e281c0de8083fbe"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_head_L128_C8.json",
+   "bytes": 12861,
+   "sha256": "f5d83b8b2244be2383fc00f91efb16c80157d217be0efdc79a6667bf0e074a6e"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_tail_C16.json",
+   "bytes": 7889,
+   "sha256": "d56954cc856017fc082b80ec8b084654dd017ea41f1319060c20bbf53848fe1c"
+  },
+  {
+   "path": "graphs/onehot-float16/prefill_tail_C8.json",
+   "bytes": 7874,
+   "sha256": "17b65751586631410236435fa4f452b00b612aa8efc6b3091dfa7af849b02b72"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_block_full_attention_own_L128.json",
+   "bytes": 18085,
+   "sha256": "d5a25f6d5469927d6fa3a458ab8ecfd8ac2c35677bc70f0b460a437a8b4d0bbd"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_block_full_attention_shared_L128.json",
+   "bytes": 14772,
+   "sha256": "75254a9cf7fa4b39832d2bdc5cd7cb782939018f4d299751e763ad0d0b29da1c"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_block_sliding_attention_own_L128.json",
+   "bytes": 18152,
+   "sha256": "e86d8dfecc06a5d4e4f1dc5282d3d5ff1a4c6fe40791c45de566f84dcf22246b"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_block_sliding_attention_shared_L128.json",
+   "bytes": 14709,
+   "sha256": "50e0708b8cf46659a774e6400e3089c0d9bd6e90518731e0b6f83aa095c47185"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_group_fs-ss_L128.json",
+   "bytes": 28793,
+   "sha256": "4e12eb51cdccd88cee764be27887d9559e5cbf179d0e1d98f40137a17cc72c83"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_group_so-fo-so-fs-ss_L128.json",
+   "bytes": 79105,
+   "sha256": "db63c145c13283e113d68dd334c46532f846c40a76f8ff59865f444e09f75571"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_group_so-fo-so-fs_L128.json",
+   "bytes": 65663,
+   "sha256": "6f556fe91dc850fea925c461841070d8e88a35208828cf331531677ef697254a"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_group_so-fo-so_L128.json",
+   "bytes": 52233,
+   "sha256": "b6116d30a31b334dca5f973f70a5c0bed9f217e69b4f7d5267f7894a97a10528"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_group_so-fo_L128.json",
+   "bytes": 35465,
+   "sha256": "8664473b65bc5b32fe20e4bcd13ccb893431be41e3933d934d395192ed4bdce4"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_group_so-fs_L128.json",
+   "bytes": 32213,
+   "sha256": "1012f793dfe26b9c5a51cebcdaced9564e70fb450eec789acd365867791f3b18"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_group_ss_L128.json",
+   "bytes": 14941,
+   "sha256": "45c5365210ccc9adec5192ffa88009345f6242add2cc5c4871f5cfdf3900e0af"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_head_L128.json",
+   "bytes": 14844,
+   "sha256": "bd6093c361b654f9b6ecfdab2dfdd579b4cb41c81d3df14bdf96cd908db80c6a"
+  },
+  {
+   "path": "graphs/onehot-float32/decode_tail.json",
+   "bytes": 8766,
+   "sha256": "ea51d8825a5cbdf74c5a14c91718b03bd1c4785a4f4809d81f8698725e21db78"
+  },
+  {
+   "path": "graphs/onehot-float32/lm_head.json",
+   "bytes": 1371,
+   "sha256": "ba611f5c085ae4001bb344631deee8b82aab56a7b81f1e2eee16677eb58f1b23"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_full_attention_own_L128_C16.json",
+   "bytes": 18124,
+   "sha256": "d15a26df1f2a5a8d786e46d34e1638bdc5fdd9aff6493fe2a4d6741fff02bf72"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_full_attention_own_L128_C8.json",
+   "bytes": 18089,
+   "sha256": "c7ceee3c359c53b26680ede9ca69fdc4c655cbf8ee31696ba9f5f0ca920be036"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_full_attention_shared_L128_C16.json",
+   "bytes": 14803,
+   "sha256": "602de65badfa705b8f8493055ee8a15fef891a61b94fe3942e1e468d72cf34d1"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_full_attention_shared_L128_C8.json",
+   "bytes": 14776,
+   "sha256": "8f90e61b9a08c8a79a9dddf8794b56139d693092db84935bb75f75c432d7a999"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_sliding_attention_own_L128_C16.json",
+   "bytes": 18191,
+   "sha256": "594bc563c7834431a520da84b6c96a23832877863862a7c030d7e696b72ecc81"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_sliding_attention_own_L128_C8.json",
+   "bytes": 18156,
+   "sha256": "b261e84ea8a3b54f7df16ae8cb21d605ae16a1ae7db9169f9412721124cd145b"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_sliding_attention_shared_L128_C16.json",
+   "bytes": 14740,
+   "sha256": "2e7b493695de30ec9aa3a3f6b11a473e5914a789709d1cd3daa312ce801a072b"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 14713,
+   "sha256": "3c345f6a569bf1948d66ba1c6169d15a75f383c4925ba74bd002853634a5c9e7"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_head_L128_C16.json",
+   "bytes": 14894,
+   "sha256": "8dcc1dfe2375701ca6cb315ee034ba12245830f0cd9291251e33f324659601ec"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_head_L128_C8.json",
+   "bytes": 14848,
+   "sha256": "83bd7689cec1d30dd867f30dbd010a50d865e2e3475be58662d217c89ce87d33"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_tail_C16.json",
+   "bytes": 8884,
+   "sha256": "a7209b1403c1143259e5d74d241f76793e7cb9a15318f68d590b0acc74d3cce9"
+  },
+  {
+   "path": "graphs/onehot-float32/prefill_tail_C8.json",
+   "bytes": 8869,
+   "sha256": "82f555e6157d56345137823f7a3265c7f261e73bb35272c10c02d14f989d5938"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_block_full_attention_own_L128.json",
+   "bytes": 15400,
+   "sha256": "8998a5f26b354a5acee92c77ee7640650d156e9cfeccb5b0f8d16b1504455d73"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_block_full_attention_shared_L128.json",
+   "bytes": 12971,
+   "sha256": "d9d54e412a45e27d46ca19450cd448161f933040659d435ae75f8d2f1268ecf3"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_block_sliding_attention_own_L128.json",
+   "bytes": 15467,
+   "sha256": "b715f7d0c1087a05071a147cd70454d2dc2d9c7c48dfa7682ffb0af7cbb512c1"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_block_sliding_attention_shared_L128.json",
+   "bytes": 12908,
+   "sha256": "29ba7697383d7277f0e24b6504c2ffbb6b19891ef984a7c896b87e2770234e1c"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_group_fs-ss_L128.json",
+   "bytes": 25161,
+   "sha256": "24ad7bc83ce75b88820417a40380c13ad3406ac96e2fb2caf12a8200876b60fb"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_group_so-fo-so-fs-ss_L128.json",
+   "bytes": 67373,
+   "sha256": "153c3757d4e93748ac13606f7026422e602ba7c5bff23bac45fa957edb38c430"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_group_so-fo-so-fs_L128.json",
+   "bytes": 55850,
+   "sha256": "05a58574387a2f970dd872d782a47f4450556f3d42555dc0ebbd39a3c7abc544"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_group_so-fo-so_L128.json",
+   "bytes": 44336,
+   "sha256": "bbc23aae06f0d6096606c3ab87dff875c9ddc05e165e13e89a3798c865c6298a"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_group_so-fo_L128.json",
+   "bytes": 30171,
+   "sha256": "9732493fcdbeea710abc49050b0516fd85bc2f82f0b0219d54702d11c0a08f0e"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_group_so-fs_L128.json",
+   "bytes": 27705,
+   "sha256": "af8caaf9294ebe5b7e448bb539f7dec7da165dd7375663fb4a7910da9995da58"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_group_ss_L128.json",
+   "bytes": 13126,
+   "sha256": "7d3c4410c9ba05e70628d37015194c7a458a816e37e563828c0f007febbbf3dc"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_head_L128.json",
+   "bytes": 12369,
+   "sha256": "fc85bbdf6333e7af987aa301e8c9d310174bdcf0bf6ed2afb85cec95d37df9e4"
+  },
+  {
+   "path": "graphs/scatterND-float16/decode_tail.json",
+   "bytes": 7773,
+   "sha256": "d418b67f117a0a734249b8a364c2bf13e5360ffc2d1432aa41214e1790d4724c"
+  },
+  {
+   "path": "graphs/scatterND-float16/lm_head.json",
+   "bytes": 1143,
+   "sha256": "08ae9cdc8067781761eb06a18ee5b7e9c6201d45dac84114ac2cae18af7a5480"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_full_attention_own_L128_C16.json",
+   "bytes": 15439,
+   "sha256": "145707dff37051e6bc55ffd72eb4d55cf359ce7d8f48a45e299a53fc1b69e37c"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_full_attention_own_L128_C8.json",
+   "bytes": 15404,
+   "sha256": "e6a51f806987aeac061ac995a7920b181a60c72158a2a2e855e1668debe6ac05"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_full_attention_shared_L128_C16.json",
+   "bytes": 13002,
+   "sha256": "eb0b7a296bfa5960b2b3a546ce2c3192ad6316aac6f0db32460a963c761bc370"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_full_attention_shared_L128_C8.json",
+   "bytes": 12975,
+   "sha256": "dcc53a24bf0d2ac18102ee015d36d7fbfb7c51feaea55e6bc5c78571dc2123fe"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_sliding_attention_own_L128_C16.json",
+   "bytes": 15506,
+   "sha256": "8ba07f8e814166c1b187fe1eca8201f6b963bdc1cddad4be786c1a287a952706"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_sliding_attention_own_L128_C8.json",
+   "bytes": 15471,
+   "sha256": "bba48baa71a42c27a4d1806dcb88626c0e0b881f3b077719566eb75edff0a595"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_sliding_attention_shared_L128_C16.json",
+   "bytes": 12939,
+   "sha256": "87ca2b98f44763239a10c61c7902e5890649263cc513d1bf7233e613a2bba29e"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 12912,
+   "sha256": "df897b7c5468716e3cee78c151be825cdf98451fd07d10896764bde2bc85ae1c"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_head_L128_C16.json",
+   "bytes": 12420,
+   "sha256": "362b03462280bbf2e69e23f229b305d0bd9c3dfb905b2f13bca2273d4768e356"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_head_L128_C8.json",
+   "bytes": 12373,
+   "sha256": "11bc498df4cd0ee2c9021cb7420d347b67b2ced628138f3d21b105fa9cae416c"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_tail_C16.json",
+   "bytes": 7889,
+   "sha256": "d56954cc856017fc082b80ec8b084654dd017ea41f1319060c20bbf53848fe1c"
+  },
+  {
+   "path": "graphs/scatterND-float16/prefill_tail_C8.json",
+   "bytes": 7874,
+   "sha256": "17b65751586631410236435fa4f452b00b612aa8efc6b3091dfa7af849b02b72"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_block_full_attention_own_L128.json",
+   "bytes": 17597,
+   "sha256": "18fc43261823557862449716877400104961bc9de46e5fa73be3ffe59a70d4dc"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_block_full_attention_shared_L128.json",
+   "bytes": 14772,
+   "sha256": "75254a9cf7fa4b39832d2bdc5cd7cb782939018f4d299751e763ad0d0b29da1c"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_block_sliding_attention_own_L128.json",
+   "bytes": 17664,
+   "sha256": "1407f4365fe695aeb9b8a6fe77e643afa11340d970fa3e3c42852d7b1c142bb5"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_block_sliding_attention_shared_L128.json",
+   "bytes": 14709,
+   "sha256": "50e0708b8cf46659a774e6400e3089c0d9bd6e90518731e0b6f83aa095c47185"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_group_fs-ss_L128.json",
+   "bytes": 28765,
+   "sha256": "92749d954b22c48bcc76460158735e124a57b2aade57004e617e3f6e77b480f1"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_group_so-fo-so-fs-ss_L128.json",
+   "bytes": 77570,
+   "sha256": "89533409a8d63aa2e18edf63687d13b336954f98d72b2a9412a788bcb1203563"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_group_so-fo-so-fs_L128.json",
+   "bytes": 64244,
+   "sha256": "318631fb31fc82058f9806ea52ed5f19e06d9b2ea41be03348d7cc393bd63c39"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_group_so-fo-so_L128.json",
+   "bytes": 50927,
+   "sha256": "40a4aab092e6230bc88435537afcda132c326bd4612e52185cd56eab233118f1"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_group_so-fo_L128.json",
+   "bytes": 34565,
+   "sha256": "aaf20c9e6d2878a97e9d21907d4fea3a5481f468878cbc10eef6779f36be0063"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_group_so-fs_L128.json",
+   "bytes": 31705,
+   "sha256": "4eae4b5011579578892be2d8ae74c2cffba09f0548b2076450450ab378035a70"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_group_ss_L128.json",
+   "bytes": 14927,
+   "sha256": "dd78d93d0bf5dfbf7b500f157e52cfdcefb573362c13aad73fffe12ddec337ea"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_head_L128.json",
+   "bytes": 14358,
+   "sha256": "74eba1922638228b51f12e075f8ae8da78b42eac3f70821f8c9f060949f507fd"
+  },
+  {
+   "path": "graphs/scatterND-float32/decode_tail.json",
+   "bytes": 8766,
+   "sha256": "ea51d8825a5cbdf74c5a14c91718b03bd1c4785a4f4809d81f8698725e21db78"
+  },
+  {
+   "path": "graphs/scatterND-float32/lm_head.json",
+   "bytes": 1371,
+   "sha256": "ba611f5c085ae4001bb344631deee8b82aab56a7b81f1e2eee16677eb58f1b23"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_full_attention_own_L128_C16.json",
+   "bytes": 17636,
+   "sha256": "4d9097a7efdc0fda3847c0a5124387ef35c491c32e07c5c3f483ec23451f6671"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_full_attention_own_L128_C8.json",
+   "bytes": 17601,
+   "sha256": "1a997d35a6f806062991859327dc01205400a2f3ea3b7aa1b4b2d3f9e78d3182"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_full_attention_shared_L128_C16.json",
+   "bytes": 14803,
+   "sha256": "602de65badfa705b8f8493055ee8a15fef891a61b94fe3942e1e468d72cf34d1"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_full_attention_shared_L128_C8.json",
+   "bytes": 14776,
+   "sha256": "8f90e61b9a08c8a79a9dddf8794b56139d693092db84935bb75f75c432d7a999"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_sliding_attention_own_L128_C16.json",
+   "bytes": 17703,
+   "sha256": "aa78bb84b8d5512c2a920ff1de53c4cd2d6c26a21affaeb2c77cae5e4e0dbbf6"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_sliding_attention_own_L128_C8.json",
+   "bytes": 17668,
+   "sha256": "35d865097461ecd6597b6769163272e89cde574a5b5a0fb1a07a48e5ba9dafba"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_sliding_attention_shared_L128_C16.json",
+   "bytes": 14740,
+   "sha256": "2e7b493695de30ec9aa3a3f6b11a473e5914a789709d1cd3daa312ce801a072b"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 14713,
+   "sha256": "3c345f6a569bf1948d66ba1c6169d15a75f383c4925ba74bd002853634a5c9e7"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_head_L128_C16.json",
+   "bytes": 14408,
+   "sha256": "02ae90f879241f3569d4dd29d4ebb019319739ba9e80a7cca3f0a012796a3eee"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_head_L128_C8.json",
+   "bytes": 14362,
+   "sha256": "f2de56cac09594641e00901d0e0de64dc5d02df5b22c364f82b020c28134cdee"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_tail_C16.json",
+   "bytes": 8884,
+   "sha256": "a7209b1403c1143259e5d74d241f76793e7cb9a15318f68d590b0acc74d3cce9"
+  },
+  {
+   "path": "graphs/scatterND-float32/prefill_tail_C8.json",
+   "bytes": 8869,
+   "sha256": "82f555e6157d56345137823f7a3265c7f261e73bb35272c10c02d14f989d5938"
+  },
   {
    "path": "graphs/staged-r8-float16/decode_block_full_attention_own_L128.json",
    "bytes": 16086,
@@ -178,7 +700,7 @@
   {
    "path": "graphs/staged-r8-float32/decode_block_full_attention_own_L128.json",
    "bytes": 18439,
-   "sha256": "b375765a0a050d42b849f5661e6a43189effe953459a5e80b1aeddd6451163c9"
+   "sha256": "a584db88bbf956a739ca4f4f8c9cdf06c0ddeca2b887b29ff5b107f6667124c8"
   },
   {
    "path": "graphs/staged-r8-float32/decode_block_full_attention_shared_L128.json",
@@ -188,7 +710,7 @@
   {
    "path": "graphs/staged-r8-float32/decode_block_sliding_attention_own_L128.json",
    "bytes": 18506,
-   "sha256": "70bec0c0733078e79c7fbba50ed9750b259cab9fe8d70cedf33dc360c9b12a12"
+   "sha256": "541effcc41dc8ba61fc1a9dbb1cf98f40428b82435308ee373d1a34f4afce8a2"
   },
   {
    "path": "graphs/staged-r8-float32/decode_block_sliding_attention_shared_L128.json",
@@ -203,27 +725,27 @@
   {
    "path": "graphs/staged-r8-float32/decode_group_so-fo-so-fs-ss_L128.json",
    "bytes": 80600,
-   "sha256": "88d11040656a95de2334c8cc6ea8704f15ab8164be2980b758a6b424f3501711"
+   "sha256": "90ad620d5559b88efe7522d31fb7b1f1d5e6ec1de05015fa42132260895977b4"
   },
   {
    "path": "graphs/staged-r8-float32/decode_group_so-fo-so-fs_L128.json",
    "bytes": 66940,
-   "sha256": "f463816cffad6b88ecd3f54289d202a6ebc4326f7a38b83f859834a9e01b8e06"
+   "sha256": "a24a7135b1adbc25390b72bec874130a3974675560e82349e5e776c8c3e68940"
   },
   {
    "path": "graphs/staged-r8-float32/decode_group_so-fo-so_L128.json",
    "bytes": 53289,
-   "sha256": "7ad8db5b9ac2c8b4bd519bac1f377b35018f34f10439fb791019e986a02ba98d"
+   "sha256": "1cdd42010e89e886c66dc71553ce948a6ddf96b0de035777e7e9d62017bfd920"
   },
   {
    "path": "graphs/staged-r8-float32/decode_group_so-fo_L128.json",
    "bytes": 36173,
-   "sha256": "fa4ec09e6805a55030bb692b805263446493a29283f6e7feba823729fd7573dc"
+   "sha256": "d0e8b2aab54377f1642565ce3c5c06d627647bfa5e95ef5fbcb280fc920ad5fb"
   },
   {
    "path": "graphs/staged-r8-float32/decode_group_so-fs_L128.json",
    "bytes": 33057,
-   "sha256": "72febc0b358e790be1dc659f49e5749fc054823cf1c95c878e491b869b4078f6"
+   "sha256": "2767f39f833a0b31e70ba895d07c64002a0f4c0b49a62ce9b5884075e8335753"
   },
   {
    "path": "graphs/staged-r8-float32/decode_group_ss_L128.json",
@@ -233,7 +755,7 @@
   {
    "path": "graphs/staged-r8-float32/decode_head_L128.json",
    "bytes": 15200,
-   "sha256": "437db79ec4d7737c12606c58febe971f9800d011e318b4222fff92e4e9848765"
+   "sha256": "0bd8e33ef5312b986eb7e9734095a3bb8e39442b5ab2784ab239fcd5d4521c21"
   },
   {
    "path": "graphs/staged-r8-float32/decode_tail.json",
@@ -258,12 +780,12 @@
   {
    "path": "graphs/staged-r8-float32/prefill_block_full_attention_own_L128_C16.json",
    "bytes": 18124,
-   "sha256": "6d0e974949d11be17904ac09b4535c6201b746b2155168578df5b3dea791469f"
+   "sha256": "d15a26df1f2a5a8d786e46d34e1638bdc5fdd9aff6493fe2a4d6741fff02bf72"
   },
   {
    "path": "graphs/staged-r8-float32/prefill_block_full_attention_own_L128_C8.json",
    "bytes": 18089,
-   "sha256": "0053b17c4d7187483a5b903533a288775f8bcbe3b7392e9df0979fbc48f9b1be"
+   "sha256": "c7ceee3c359c53b26680ede9ca69fdc4c655cbf8ee31696ba9f5f0ca920be036"
   },
   {
    "path": "graphs/staged-r8-float32/prefill_block_full_attention_shared_L128_C16.json",
@@ -278,12 +800,12 @@
   {
    "path": "graphs/staged-r8-float32/prefill_block_sliding_attention_own_L128_C16.json",
    "bytes": 18191,
-   "sha256": "5646b20da3dba6fc6b9b7b2fc91c09778e5c37bbd5b8e3c4aaa8ce0c7907b85a"
+   "sha256": "594bc563c7834431a520da84b6c96a23832877863862a7c030d7e696b72ecc81"
   },
   {
    "path": "graphs/staged-r8-float32/prefill_block_sliding_attention_own_L128_C8.json",
    "bytes": 18156,
-   "sha256": "c9dcf854fee64fbbdd21279e43301f471668c23d89db352500174145972ed46c"
+   "sha256": "b261e84ea8a3b54f7df16ae8cb21d605ae16a1ae7db9169f9412721124cd145b"
   },
   {
    "path": "graphs/staged-r8-float32/prefill_block_sliding_attention_shared_L128_C16.json",
@@ -298,12 +820,12 @@
   {
    "path": "graphs/staged-r8-float32/prefill_head_L128_C16.json",
    "bytes": 14894,
-   "sha256": "681489005add896ab8bd674300ef962653ae9437b313fa33f4f04c1382d1a125"
+   "sha256": "8dcc1dfe2375701ca6cb315ee034ba12245830f0cd9291251e33f324659601ec"
   },
   {
    "path": "graphs/staged-r8-float32/prefill_head_L128_C8.json",
    "bytes": 14848,
-   "sha256": "1eec363211ffd6fb382135662bf43754d5b22a467a74db61ca9ca1a2b365f722"
+   "sha256": "83bd7689cec1d30dd867f30dbd010a50d865e2e3475be58662d217c89ce87d33"
   },
   {
    "path": "graphs/staged-r8-float32/prefill_tail_C16.json",
@@ -316,14 +838,274 @@
    "sha256": "82f555e6157d56345137823f7a3265c7f261e73bb35272c10c02d14f989d5938"
   },
   {
+   "path": "graphs/tensorScatter-float16/decode_block_full_attention_own_L128.json",
+   "bytes": 15456,
+   "sha256": "3736426ccb8bdd830ff8f58e5445b607a12c822e8f51de80fe3b6dd5f7421662"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_block_full_attention_shared_L128.json",
+   "bytes": 12971,
+   "sha256": "d9d54e412a45e27d46ca19450cd448161f933040659d435ae75f8d2f1268ecf3"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_block_sliding_attention_own_L128.json",
+   "bytes": 15523,
+   "sha256": "c525d5d6880ecd0692902751b5ee019aa2edd46d1cc2e4af2cb31e1afb6ad888"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_block_sliding_attention_shared_L128.json",
+   "bytes": 12908,
+   "sha256": "29ba7697383d7277f0e24b6504c2ffbb6b19891ef984a7c896b87e2770234e1c"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_group_fs-ss_L128.json",
+   "bytes": 25161,
+   "sha256": "24ad7bc83ce75b88820417a40380c13ad3406ac96e2fb2caf12a8200876b60fb"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_group_so-fo-so-fs-ss_L128.json",
+   "bytes": 67545,
+   "sha256": "1e705ad24ace59274dfbfcabafc0abc1b104c424450a14d91673f980ae03ef83"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_group_so-fo-so-fs_L128.json",
+   "bytes": 56022,
+   "sha256": "85c7fc5a99b18f60d41a676c1fa68e5cef04f3309cfadf8dff454ac595e18ad6"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_group_so-fo-so_L128.json",
+   "bytes": 44508,
+   "sha256": "162eb0d4d6d563264f9cde6c7eebb39adff1eb4b50745da5f28e7ac1983250fb"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_group_so-fo_L128.json",
+   "bytes": 30285,
+   "sha256": "cec769ad410e391f1e375855d73d572de328ed087cec0efb5b1c2e2573707354"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_group_so-fs_L128.json",
+   "bytes": 27761,
+   "sha256": "e9bee900bf11f268bab1eec08fd9128798c225a961cf5199d21d107315debe45"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_group_ss_L128.json",
+   "bytes": 13126,
+   "sha256": "7d3c4410c9ba05e70628d37015194c7a458a816e37e563828c0f007febbbf3dc"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_head_L128.json",
+   "bytes": 12425,
+   "sha256": "c470a84aab801b37611d750449d53964da1310c0aa680e0bca17c224d28e063a"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/decode_tail.json",
+   "bytes": 7773,
+   "sha256": "d418b67f117a0a734249b8a364c2bf13e5360ffc2d1432aa41214e1790d4724c"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/lm_head.json",
+   "bytes": 1143,
+   "sha256": "08ae9cdc8067781761eb06a18ee5b7e9c6201d45dac84114ac2cae18af7a5480"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_full_attention_own_L128_C16.json",
+   "bytes": 15494,
+   "sha256": "a0ed63481371fa5e315df726197cc08b3bb3a5385453cd34a7d7c8284d959d6b"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_full_attention_own_L128_C8.json",
+   "bytes": 15460,
+   "sha256": "a23e811b5e5c36d7484d4b0f9d18f3d808b2aeedc5a8d86148bc472828356eea"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_full_attention_shared_L128_C16.json",
+   "bytes": 13002,
+   "sha256": "eb0b7a296bfa5960b2b3a546ce2c3192ad6316aac6f0db32460a963c761bc370"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_full_attention_shared_L128_C8.json",
+   "bytes": 12975,
+   "sha256": "dcc53a24bf0d2ac18102ee015d36d7fbfb7c51feaea55e6bc5c78571dc2123fe"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_sliding_attention_own_L128_C16.json",
+   "bytes": 15561,
+   "sha256": "17f9f4bea18e36396f2973bc845a818fd81938c274918e5e02ab2cbd8a877745"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_sliding_attention_own_L128_C8.json",
+   "bytes": 15527,
+   "sha256": "51bc7399eaf062931d8e9cac7f82d95868d2f9c69b4097073c45874d601c45ad"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_sliding_attention_shared_L128_C16.json",
+   "bytes": 12939,
+   "sha256": "87ca2b98f44763239a10c61c7902e5890649263cc513d1bf7233e613a2bba29e"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 12912,
+   "sha256": "df897b7c5468716e3cee78c151be825cdf98451fd07d10896764bde2bc85ae1c"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_head_L128_C16.json",
+   "bytes": 12475,
+   "sha256": "189638b83635deb325795c42f1790b0dd717271df84710dc8b7fd2d85c389d9b"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_head_L128_C8.json",
+   "bytes": 12429,
+   "sha256": "6dc5e857a9f93d79e32fbe969c1471b74661e63c1ecfbe647ba97049847839f2"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_tail_C16.json",
+   "bytes": 7889,
+   "sha256": "d56954cc856017fc082b80ec8b084654dd017ea41f1319060c20bbf53848fe1c"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/prefill_tail_C8.json",
+   "bytes": 7874,
+   "sha256": "17b65751586631410236435fa4f452b00b612aa8efc6b3091dfa7af849b02b72"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_block_full_attention_own_L128.json",
+   "bytes": 17653,
+   "sha256": "0a88bde7472dac32ac3d9c2bf715e7982c30f78da8c1d12ffb328cdc75a815f0"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_block_full_attention_shared_L128.json",
+   "bytes": 14772,
+   "sha256": "75254a9cf7fa4b39832d2bdc5cd7cb782939018f4d299751e763ad0d0b29da1c"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_block_sliding_attention_own_L128.json",
+   "bytes": 17720,
+   "sha256": "2ebef20cd70f0457cdc1b4e9cb05739fde147ebe2231e38075a37d8479846b23"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_block_sliding_attention_shared_L128.json",
+   "bytes": 14709,
+   "sha256": "50e0708b8cf46659a774e6400e3089c0d9bd6e90518731e0b6f83aa095c47185"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_group_fs-ss_L128.json",
+   "bytes": 28765,
+   "sha256": "92749d954b22c48bcc76460158735e124a57b2aade57004e617e3f6e77b480f1"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_group_so-fo-so-fs-ss_L128.json",
+   "bytes": 77742,
+   "sha256": "58445afa103a6204e9309eb2f517f2ef26515f323afd19d5fe79d6866e1cae09"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_group_so-fo-so-fs_L128.json",
+   "bytes": 64416,
+   "sha256": "e0100056e60855031d66fe059901bdcd029b8759db5be8b3dd8a78c461c9fd63"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_group_so-fo-so_L128.json",
+   "bytes": 51099,
+   "sha256": "68c1a01cad3cd1332095d51ff85c23b36fd7eeae476e8c1790b32984bd965de8"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_group_so-fo_L128.json",
+   "bytes": 34679,
+   "sha256": "fac7f501c0800585c6bb29ad8da5b8cbb57d0309d59546f733f906a62bee1145"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_group_so-fs_L128.json",
+   "bytes": 31761,
+   "sha256": "3e9f4b7d2c600969ed367e8ad2433a0f18822083d7d40ee091c1dd7dac59fbc1"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_group_ss_L128.json",
+   "bytes": 14927,
+   "sha256": "dd78d93d0bf5dfbf7b500f157e52cfdcefb573362c13aad73fffe12ddec337ea"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_head_L128.json",
+   "bytes": 14414,
+   "sha256": "31ca60f44b7f6db8acd07de3114658ed7465887a13a9caf9d9a8a8f6ece6d400"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/decode_tail.json",
+   "bytes": 8766,
+   "sha256": "ea51d8825a5cbdf74c5a14c91718b03bd1c4785a4f4809d81f8698725e21db78"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/lm_head.json",
+   "bytes": 1371,
+   "sha256": "ba611f5c085ae4001bb344631deee8b82aab56a7b81f1e2eee16677eb58f1b23"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_full_attention_own_L128_C16.json",
+   "bytes": 17691,
+   "sha256": "38806f3fc31a81fc569faeb379850070c85c7f3db1654c2731b222d22cb49828"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_full_attention_own_L128_C8.json",
+   "bytes": 17657,
+   "sha256": "321cd81028ea915461b0ed2b6d6cf23b8ac58502f4bc4d4b6afdf014d6054176"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_full_attention_shared_L128_C16.json",
+   "bytes": 14803,
+   "sha256": "602de65badfa705b8f8493055ee8a15fef891a61b94fe3942e1e468d72cf34d1"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_full_attention_shared_L128_C8.json",
+   "bytes": 14776,
+   "sha256": "8f90e61b9a08c8a79a9dddf8794b56139d693092db84935bb75f75c432d7a999"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_sliding_attention_own_L128_C16.json",
+   "bytes": 17758,
+   "sha256": "cb304a32c1ea804dd15430769a1e92e88a0b31398af616ff1ea7843dc2333c95"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_sliding_attention_own_L128_C8.json",
+   "bytes": 17724,
+   "sha256": "93aa8209ac84f8e710032b5a22048b5e8173e82f81b7c6b49f81681cdeab4b4f"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_sliding_attention_shared_L128_C16.json",
+   "bytes": 14740,
+   "sha256": "2e7b493695de30ec9aa3a3f6b11a473e5914a789709d1cd3daa312ce801a072b"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 14713,
+   "sha256": "3c345f6a569bf1948d66ba1c6169d15a75f383c4925ba74bd002853634a5c9e7"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_head_L128_C16.json",
+   "bytes": 14463,
+   "sha256": "86b85bb18d22ca8c1cd84c460e729000a0af54cb9139f1a0c87bb232f6cfe9e0"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_head_L128_C8.json",
+   "bytes": 14418,
+   "sha256": "bbaf5615612895f5dbd1de92408f4b794933361e3ebfe5511f98186ffd4a5163"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_tail_C16.json",
+   "bytes": 8884,
+   "sha256": "a7209b1403c1143259e5d74d241f76793e7cb9a15318f68d590b0acc74d3cce9"
+  },
+  {
+   "path": "graphs/tensorScatter-float32/prefill_tail_C8.json",
+   "bytes": 8869,
+   "sha256": "82f555e6157d56345137823f7a3265c7f261e73bb35272c10c02d14f989d5938"
+  },
+  {
    "path": "model.json",
    "bytes": 2924,
    "sha256": "c758539878587ff09c8f2715ff49ee2e6b08477e9cfceb3817f0687e6c1f9122"
   },
   {
    "path": "plan.json",
-   "bytes": 14052,
-   "sha256": "01983ae59856a00d3efcd4d230dcee92eeb01187ca153f0a00d5528b4499a20e"
+   "bytes": 36153,
+   "sha256": "081180764f6df9ff4fbcb6f677f25d3439b2a4c05210d318451e76840095ae89"
   },
   {
    "path": "weights/embed.safetensors",
@@ -397,7 +1179,13 @@
   ],
   "variants": [
    "staged-r8-float32",
-   "staged-r8-float16"
+   "staged-r8-float16",
+   "onehot-float32",
+   "onehot-float16",
+   "tensorScatter-float32",
+   "tensorScatter-float16",
+   "scatterND-float32",
+   "scatterND-float16"
   ],
   "weights_bytes": 946188
  }
