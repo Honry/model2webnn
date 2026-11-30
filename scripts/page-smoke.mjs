@@ -34,7 +34,7 @@ export const env = {};
 const NL = '\n';
 const chatFormat = { format: 'm2w-chat', version: 0, first_prefix: `<|im_start|>user${NL}`, first_prefix_with_system: `<|im_start|>system${NL}<<system>><|im_end|>${NL}<|im_start|>user${NL}`,
   user_suffix_generation_prompt: `<|im_end|>${NL}<|im_start|>assistant${NL}`, assistant_suffix: `<|im_end|>${NL}`, next_user_prefix: `<|im_start|>user${NL}`, user_suffix_assistant_prefix: `<|im_end|>${NL}<|im_start|>assistant${NL}` };
-const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.txt': 'text/plain', '.css': 'text/css' };
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.txt': 'text/plain', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/__mock/mock-ml.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(mockSource); return; }

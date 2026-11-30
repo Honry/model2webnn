@@ -961,7 +961,7 @@ async function run() {
     const deviceSelect = byId("deviceSelect");
     for (const device of ["npu", "gpu", "cpu"]) deviceSelect.add(new Option(device.toUpperCase(), device));
     deviceSelect.value = deviceType;
-    if (deviceType !== "npu") { const tag = byId("deviceTag"); tag.textContent = deviceType.toUpperCase(); tag.hidden = false; }   // the device is chosen by the URL only; anything but the NPU is shown as a tag
+    if (deviceType !== "npu") { const tag = byId("deviceTag"); tag.textContent = deviceType.toUpperCase(); tag.className = `devtag ${deviceType}`; tag.hidden = false; }   // the device is chosen by the URL only; anything but the NPU is shown as a tag
     deviceSelect.addEventListener("change", () => { syncUrl(); location.reload(); });   // a different device needs a new WebNN context and new weight tensors: simplest and safest is a fresh page
     // model: the built-in hand-written Qwen3-4B graphs (all options) or a package written by `m2w compile` (see chat-package.js); a different model reloads the page
     const modelSelect = byId("modelSelect");
