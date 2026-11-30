@@ -35,9 +35,9 @@
     --bg: #ffffff; --side: #f8f9fb; --surface: #ffffff; --surface2: #f5f7ff; --surface3: #e8edfb; --line: #e6e6e6; --line2: #d3d8e6;
     --text: #2d2d2d; --text2: #3b4150; --dim: #6b7280;
     --accent: #265cff; --accent2: #184fee; --accent-bg: rgba(39, 94, 254, .08); --main-1: rgba(39, 94, 254, .1); --on-accent: #fff; --highlight: #275efe;
-    --cyan: #04607c; --warn: #7a5000; --green: #2f6d00; --red: #bb0c45; --green-03: rgba(124, 207, 0, .08); --green-2: rgba(124, 207, 0, .4);
+    --cyan: #184fee; --warn: #7a5000; --green: #2f6d00; --red: #bb0c45; --green-03: rgba(124, 207, 0, .08); --green-2: rgba(124, 207, 0, .4);
     --orange: var(--warn); --amber: var(--warn); --blue: var(--accent2); --violet: var(--accent2); --teal: var(--cyan); --pink: var(--warn);
-    --m-ttft: #04607c; --m-speed: #2f6d00; --m-tokens: #184fee; --m-tpot: #4a43c4;
+    --m-ttft: #184fee; --m-speed: #2f6d00; --m-tokens: #6b3fc7; --m-tpot: #4a5a85;   /* the colour of each performance number: the theme's own blue, green and purple */
     --host: #8a5a1f; --device: #184fee; --helper: #2f6d00;
     --user-bg: #eef2ff; --btn-bg: #ffffff; --btn-fg: #184fee; --btn-border: #265cff;
     --shadow: 0 8px 26px rgba(30, 50, 100, .12); --code: #f5f7ff;
@@ -57,9 +57,9 @@
     --bg: #131314; --side: #1e1f20; --surface: #1e1f20; --surface2: #282a2c; --surface3: #333537; --line: #2b2d2f; --line2: #444746;
     --text: #e3e3e3; --text2: #c4c7c5; --dim: #a6aaad;
     --accent: #a8c7fa; --accent2: #a8c7fa; --accent-bg: rgba(168, 199, 250, .16); --main-1: rgba(168, 199, 250, .14); --on-accent: #062e6f; --highlight: #a8c7fa;
-    --cyan: #7fdcff; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
+    --cyan: #a8c7fa; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
     --orange: var(--warn); --amber: var(--warn); --blue: var(--accent2); --violet: var(--accent2); --teal: var(--cyan); --pink: var(--warn);
-    --m-ttft: #7fdcff; --m-speed: #6dd58c; --m-tokens: #a8c7fa; --m-tpot: #cfbcff;   /* the colour of each performance number */
+    --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
     --host: #e6b073; --device: #a8c7fa; --helper: #6dd58c;
     --user-bg: #282a2c; --btn-bg: transparent; --btn-fg: #a8c7fa; --btn-border: #444746;
     --grad: #a8c7fa; --grad-hover: #c2d7fb; --on-grad: #062e6f; --sel-bg: #0842a0; --sel-fg: #d3e3fd; --sel-hover: #0b57d0; --row-sel: #37393b;
@@ -72,9 +72,9 @@
     --bg: #131314; --side: #1e1f20; --surface: #1e1f20; --surface2: #282a2c; --surface3: #333537; --line: #2b2d2f; --line2: #444746;
     --text: #e3e3e3; --text2: #c4c7c5; --dim: #a6aaad;
     --accent: #a8c7fa; --accent2: #a8c7fa; --accent-bg: rgba(168, 199, 250, .16); --main-1: rgba(168, 199, 250, .14); --on-accent: #062e6f; --highlight: #a8c7fa;
-    --cyan: #7fdcff; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
+    --cyan: #a8c7fa; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
     --orange: var(--warn); --amber: var(--warn); --blue: var(--accent2); --violet: var(--accent2); --teal: var(--cyan); --pink: var(--warn);
-    --m-ttft: #7fdcff; --m-speed: #6dd58c; --m-tokens: #a8c7fa; --m-tpot: #cfbcff;   /* the colour of each performance number */
+    --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
     --host: #e6b073; --device: #a8c7fa; --helper: #6dd58c;
     --user-bg: #282a2c; --btn-bg: transparent; --btn-fg: #a8c7fa; --btn-border: #444746;
     --grad: #a8c7fa; --grad-hover: #c2d7fb; --on-grad: #062e6f; --sel-bg: #0842a0; --sel-fg: #d3e3fd; --sel-hover: #0b57d0; --row-sel: #37393b;
@@ -240,7 +240,8 @@
   .msg.assistant .answer-box:empty::before { content: attr(data-placeholder); color: var(--dim); }
   .msg .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: var(--fs-xs); color: var(--dim); }
   .msg .toolbar .meta { display: contents; }
-  .mchip { --c: var(--text2); display: inline-flex; align-items: baseline; gap: 4px; height: 22px; padding: 0 9px; align-items: center; border-radius: 999px; background: color-mix(in srgb, var(--c) 15%, transparent); font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mchip { --c: var(--text2); display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border-radius: 999px; background: color-mix(in srgb, var(--c) 9%, var(--surface2)); font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mchip .ic, .stat .ic, .ctx .ic { width: 14px; height: 14px; stroke-width: 2; color: var(--c); }
   .mchip b { font-size: var(--fs-s); font-weight: 600; color: var(--c); }
   .mchip.ttft { --c: var(--m-ttft); } .mchip.speed { --c: var(--m-speed); } .mchip.tokens { --c: var(--m-tokens); } .mchip.warn { --c: var(--warn); }
   .mchip.warn b, .mchip.warn { color: var(--warn); }
@@ -372,15 +373,17 @@
 
   /* the numbers of the last turn: a row of tinted pills, value first (big, semibold, tabular), unit and label small and muted; every number has its own hue, the context turns yellow / red as it fills */
   .statsbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 0 0; min-height: 32px; font-size: var(--fs-s); }
-  .stat { --c: var(--text2); display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; background: color-mix(in srgb, var(--c) 15%, transparent); white-space: nowrap; }
+  .stat { --c: var(--text2); display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; background: color-mix(in srgb, var(--c) 9%, var(--surface2)); white-space: nowrap; }
+  .stat .ic { order: -1; }
   .stat .v { order: 0; font-size: var(--fs-m); font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
   .stat .v small { margin-left: 3px; font-size: var(--fs-xs); font-weight: 500; color: var(--text2); }
   .stat .k { order: 1; font-size: var(--fs-xs); color: var(--text2); }
   .stat .s { display: none; }
-  #chip-ttft { --c: var(--m-ttft); } #chip-tps { --c: var(--m-speed); } #chip-tokens, #chip-images { --c: var(--m-tokens); } #chip-tpot { --c: var(--m-tpot); }
+  #lv-dropped .ic { color: var(--warn); }
+  #chip-ttft, #chip-startup { --c: var(--m-ttft); } #chip-tps { --c: var(--m-speed); } #chip-tokens, #chip-images { --c: var(--m-tokens); } #chip-tpot { --c: var(--m-tpot); }
   #chip-cache[data-level=warn] { --c: var(--warn); } #chip-cache[data-level=full], #chip-cache.full { --c: var(--red); }
   .statsbar .grow { flex: 1; }
-  .ctx { --c: var(--text2); display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: var(--fs-xs); color: var(--text2); background: color-mix(in srgb, var(--c) 15%, transparent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .ctx { --c: var(--m-tpot); display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: var(--fs-xs); color: var(--text2); background: color-mix(in srgb, var(--c) 9%, var(--surface2)); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .ctx b { font-size: var(--fs-m); font-weight: 600; color: var(--c); }
   .ctx .mu { font-size: var(--fs-xs); }
   .ctxgroup { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
@@ -597,6 +600,11 @@
   <symbol id="i-live" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-stopwatch" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 2h5M12 2v3"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 24 24"><path d="M12 3L3 8l9 5 9-5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5" transform="translate(0 -1)"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-skip" viewBox="0 0 24 24"><path d="M5 5l9 7-9 7V5zM18 5v14"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></symbol>
   <!-- status states -->
   <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></symbol>
@@ -708,10 +716,10 @@
           <div id="livePanel" class="livepanel" hidden>
             <div id="liveCaption" class="live-caption" aria-live="polite"></div>
             <div class="live-pills">
-              <div class="stat" id="lv-latency" data-tip="Time from capturing the frame to the last token of its caption."><b class="v">–</b><span class="k">latency</span></div>
-              <div class="stat" id="lv-fpm" data-tip="Captions finished in the last minute."><b class="v">–</b><span class="k">frames/min</span></div>
-              <div class="stat" id="lv-dropped" data-tip="Camera frames that arrived while the model was busy. Only the newest frame is used: the older ones are dropped."><b class="v">0</b><span class="k">dropped</span></div>
-              <div class="stat" id="lv-skipped" data-tip="Frames skipped because the scene did not change."><b class="v">0</b><span class="k">skipped</span></div>
+              <div class="stat" id="lv-latency" data-tip="Time from capturing the frame to the last token of its caption."><svg class="ic"><use href="#i-stopwatch"/></svg><b class="v">–</b><span class="k">latency</span></div>
+              <div class="stat" id="lv-fpm" data-tip="Captions finished in the last minute."><svg class="ic"><use href="#i-gauge"/></svg><b class="v">–</b><span class="k">frames/min</span></div>
+              <div class="stat" id="lv-dropped" data-tip="Camera frames that arrived while the model was busy. Only the newest frame is used: the older ones are dropped."><svg class="ic"><use href="#i-stack"/></svg><b class="v">0</b><span class="k">dropped</span></div>
+              <div class="stat" id="lv-skipped" data-tip="Frames skipped because the scene did not change."><svg class="ic"><use href="#i-skip"/></svg><b class="v">0</b><span class="k">skipped</span></div>
             </div>
             <div id="livePrep" class="lp" hidden><div class="lp-bar"><i class="pulse" style="width:100%"></i></div><div class="lp-caption">Preparing live view…</div></div>
             <div class="live-controls">
@@ -753,10 +761,10 @@
       </div>
 
       <div class="statsbar">
-        <div class="stat" id="chip-ttft" data-plain="Time to first token: how long the prompt took to process before the first token appeared."><span class="k">TTFT</span><b class="v" id="metric-ttft">–</b><span class="s" id="metric-ttft-sub"></span></div>
-        <div class="stat" id="chip-tps" data-plain="Decode speed in tokens per second."><span class="k">Speed</span><b class="v" id="metric-tps">–</b><span class="s" id="metric-tps-sub"></span></div>
-        <div class="stat" id="chip-tokens"><span class="k">Tokens</span><b class="v" id="sum-tokens" data-tip="Prompt tokens (of them image tokens) + generated tokens of the last answer.">–</b></div>
-        <div class="stat" id="chip-images" hidden><span class="k">Images</span><b class="v" id="chip-images-v"></b></div>
+        <div class="stat" id="chip-ttft" data-plain="Time to first token: how long the prompt took to process before the first token appeared."><svg class="ic"><use href="#i-stopwatch"/></svg><span class="k">TTFT</span><b class="v" id="metric-ttft">–</b><span class="s" id="metric-ttft-sub"></span></div>
+        <div class="stat" id="chip-tps" data-plain="Decode speed in tokens per second."><svg class="ic"><use href="#i-bolt"/></svg><span class="k">Speed</span><b class="v" id="metric-tps">–</b><span class="s" id="metric-tps-sub"></span></div>
+        <div class="stat" id="chip-tokens"><svg class="ic"><use href="#i-stack"/></svg><span class="k">Tokens</span><b class="v" id="sum-tokens" data-tip="Prompt tokens (of them image tokens) + generated tokens of the last answer.">–</b></div>
+        <div class="stat" id="chip-images" hidden><svg class="ic"><use href="#i-image"/></svg><span class="k">Images</span><b class="v" id="chip-images-v"></b></div>
         <span class="grow"></span>
         <span class="ctxgroup"><span id="ctxHint" class="ctxhint" hidden></span><span id="promptTokenCount" class="ctx"></span></span>
         <button id="perfToggle" class="btn ghost" type="button" aria-expanded="false">Details<svg class="ic"><use href="#i-down"/></svg></button>
@@ -852,9 +860,9 @@
 <div class="perf-panel" id="perfPanel" hidden>
   <div class="perf-head"><b>Details of the last answer</b><span id="summaryLine"></span><span class="grow"></span></div>
   <div class="numbers">
-    <div class="stat" id="chip-tpot" data-plain="Time per output token: the inverse of the speed."><span class="k">Time per token (TPOT)</span><b class="v" id="metric-tpot">–</b><span class="s" id="metric-tpot-sub"></span></div>
-    <div class="stat" id="chip-cache"><span class="k">KV cache rows used</span><b class="v" id="sum-cache">–</b></div>
-    <div class="stat" id="chip-startup" data-tip="The time of the last model load"><span class="k">Startup</span><b class="v" id="metric-startup">–</b><span class="s" id="metric-startup-sub"></span></div>
+    <div class="stat" id="chip-tpot" data-plain="Time per output token: the inverse of the speed."><svg class="ic"><use href="#i-gauge"/></svg><span class="k">Time per token (TPOT)</span><b class="v" id="metric-tpot">–</b><span class="s" id="metric-tpot-sub"></span></div>
+    <div class="stat" id="chip-cache"><svg class="ic"><use href="#i-stack"/></svg><span class="k">KV cache rows used</span><b class="v" id="sum-cache">–</b></div>
+    <div class="stat" id="chip-startup" data-tip="The time of the last model load"><svg class="ic"><use href="#i-stopwatch"/></svg><span class="k">Startup</span><b class="v" id="metric-startup">–</b><span class="s" id="metric-startup-sub"></span></div>
   </div>
   <div id="sessionLine"></div>
   <div class="perf-grid">
@@ -881,6 +889,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130p"></script>
+<script type="module" src="chat.js?v=20261130q"></script>
 </body>
 </html>

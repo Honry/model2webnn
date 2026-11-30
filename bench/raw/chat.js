@@ -35,11 +35,11 @@ import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } 
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=4";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=14";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=15";
 import { chipGroup, formats } from "./chips.js?v=5";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=1";
-import { createLiveUi } from "./live-ui.js?v=3";
+import { createLiveUi } from "./live-ui.js?v=4";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=6";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
@@ -1287,7 +1287,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const setContext = (out, used, capacity, limit, full = false) => {
         const parts = contextParts(used, capacity, limit), unit = document.createElement("span"), label = document.createElement("span"), value = document.createElement("b");
         value.textContent = parts.value; unit.className = "mu"; unit.textContent = parts.unit; label.className = "k"; label.textContent = full ? `${parts.label} · full` : parts.label;
-        out.replaceChildren(value, unit, label);
+        out.replaceChildren(icon("gauge"), value, unit, label);
     };
     const renderLive = () => {
         live.frame = 0;

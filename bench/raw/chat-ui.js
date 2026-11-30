@@ -83,6 +83,8 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                     meta.replaceChildren();
                     for (const part of parts) {
                         const chip = el("span", ["mchip", part.kind, part.warn && "warn"].filter(Boolean).join(" "));
+                        const iconName = { ttft: "stopwatch", speed: "bolt", tokens: "stack" }[part.kind] ?? (part.warn ? "alert" : "");
+                        if (iconName) chip.append(icon(iconName));
                         if (part.value !== undefined) chip.append(el("b", "", part.value));
                         if (part.unit) chip.append(part.unit);
                         if (part.label) chip.append(el("span", "k", part.label));

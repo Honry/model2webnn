@@ -7,7 +7,7 @@
 //     host.lock(width, height, detail) -> { grid, tokens }     choose the preset       host.prepare(grid) -> Promise   build its graphs      host.ask({ frame, grid, detail, maxNewTokens, instruction, signal, onText }) -> Promise<summary>
 //     host.setStatus(raw)   host.addNote(text, time)   host.notify(text, warn)
 //   live.running / live.open / live.pause(reason) / live.stopAndWait(reason) / live.start() / live.stop() / live.show(on)
-import { createLiveLoop } from "./live-loop.js?v=2";
+import { createLiveLoop } from "./live-loop.js?v=3";
 import { LIVE_SPEEDS, LIVE_LENGTHS, LIVE_INTERVALS, DEFAULT_LIVE_QUESTION, SCENE_SIZE, sceneChanged, toGray, framesPerMinute } from "./camera-logic.js?v=1";
 import { chipGroup } from "./chips.js?v=5";
 import { withTechnical, plainError } from "./plain-text.js?v=4";
@@ -157,11 +157,13 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
     };
     // settings that change the picture or the answer restart the loop with a new locked grid; the interval and the skip apply at once
     const restart = async () => { speedTips(); if (loop?.state === "running") { await loop.pause("settings"); await api.resume(); } };
-    speedSelect.addEventListener("change", () => { lengthSelect.value = LIVE_SPEEDS[speedSelect.value].length; restart(); });
-    lengthSelect.addEventListener("change", () => { if (loop) { /* the length is read for every frame */ } });
+    // a change of the speed, the length, the instruction or the skip switch makes the next frame run even when the scene did not change
+    speedSelect.addEventListener("change", () => { lengthSelect.value = LIVE_SPEEDS[speedSelect.value].length; loop?.invalidate(); restart(); });
+    lengthSelect.addEventListener("change", () => loop?.invalidate());   // the length is read for every frame
+    questionBox.addEventListener("input", () => loop?.invalidate());
     intervalSelect.addEventListener("change", () => loop?.setInterval(+intervalSelect.value));
-    skipBox.addEventListener("change", () => loop?.setSkipUnchanged(skipBox.checked));
-    byId("liveReset").onclick = () => { questionBox.value = ""; questionBox.focus(); };
+    skipBox.addEventListener("change", () => { loop?.setSkipUnchanged(skipBox.checked); loop?.invalidate(); });
+    byId("liveReset").onclick = () => { questionBox.value = ""; questionBox.focus(); loop?.invalidate(); };
     liveToggle.onclick = () => api.show(!shown);
     startButton.onclick = () => { if (loop?.state === "running") api.pause("paused"); else if (loop?.state === "paused") api.resume(); else api.start(); };
     stopButton.onclick = () => api.stop();

@@ -9,14 +9,14 @@
 //     sleep(ms, signal)               -> a promise that resolves after ms (or at once when the signal aborts)       now() -> ms
 //     frameCounter()                  -> the number of frames the camera has delivered so far (optional; frame.index is its value when the frame was taken). Frames that arrive during a generation, except the newest, count as dropped
 //   loop.start() / pause(reason) / resume() / stop()     loop.state: "idle" | "running" | "paused" | "stopped"     loop.stats: { processed, dropped, skipped, lastLatencyMs }
-//   loop.setInterval(ms) / setSkipUnchanged(on)     take effect at the next iteration       loop.idle()  a promise that resolves when no generation is running
+//   loop.setInterval(ms) / setSkipUnchanged(on)     take effect at the next iteration       loop.invalidate()  the next frame runs even if the scene is unchanged (after a change of the instruction / speed / length)       loop.idle()  a promise that resolves when no generation is running
 //   events: { type: "state", state, reason } | { type: "frame", frame } | { type: "text", text } | { type: "caption", result, latencyMs, text, frame } | { type: "skipped", stats } | { type: "dropped", count }
 //           | { type: "aborted", text } | { type: "error", error } | { type: "autopause" }
 export const SKIP_POLL_MS = 250;   // how long to wait before looking at the camera again when the scene is unchanged and the interval is 0 (as fast as possible)
 export const MAX_RUN_MS = 10 * 60 * 1000;   // the safeguard: a live run pauses by itself after this much running time
 
 export function createLiveLoop({ capture, ask, now = () => performance.now(), sleep, onEvent = () => {}, intervalMs = 0, skipUnchanged = true, changed = () => true, maxRunMs = MAX_RUN_MS, frameCounter = null, createController = () => new AbortController() }) {
-    let state = "idle", interval = intervalMs, skip = skipUnchanged, controller = null, running = null, ranMs = 0, runStart = 0, lastGray = null;
+    let state = "idle", interval = intervalMs, skip = skipUnchanged, controller = null, running = null, ranMs = 0, runStart = 0, lastGray = null, forceNext = false;
     const stats = { processed: 0, dropped: 0, skipped: 0, lastLatencyMs: 0 };
     const emit = (event) => { try { onEvent(event); } catch { /* a listener must not stop the loop */ } };
     const setState = (next, reason = "") => { state = next; emit({ type: "state", state, reason }); };
@@ -28,12 +28,12 @@ export function createLiveLoop({ capture, ask, now = () => performance.now(), sl
         if (!alive()) return;
         emit({ type: "frame", frame });
         const index = frame.index ?? null;   // the camera's frame number of this frame (the frames that arrive while it is processed are dropped, see below)
-        if (skip && lastGray && !changed(lastGray, frame.gray)) {   // the first frame always runs: lastGray is empty until a frame was processed
+        if (skip && lastGray && !forceNext && !changed(lastGray, frame.gray)) {   // the first frame always runs: lastGray is empty until a frame was processed
             stats.skipped++; emit({ type: "skipped", stats: { ...stats } });
             await sleep(interval > 0 ? Math.max(interval - (now() - started), 0) : SKIP_POLL_MS, controller.signal);
             return;
         }
-        lastGray = frame.gray;
+        lastGray = frame.gray; forceNext = false;   // a change of the settings made before this frame is served by it; one made while it runs applies to the next
         controller.signal.throwIfAborted?.();
         let text = "";
         const signal = controller.signal;
@@ -84,6 +84,8 @@ export function createLiveLoop({ capture, ask, now = () => performance.now(), sl
         stop() { const done = pause("stop"); state = "stopped"; emit({ type: "state", state, reason: "stop" }); return done; },
         setInterval(ms) { interval = Math.max(0, +ms || 0); },
         setSkipUnchanged(on) { skip = !!on; },
+        /** the last processed frame no longer counts (the instruction, the speed or the length changed): the next frame runs even when the scene is unchanged */
+        invalidate() { forceNext = true; lastGray = null; },
         idle() { return running ?? Promise.resolve(); },
         get state() { return state; },
         get stats() { return { ...stats }; },

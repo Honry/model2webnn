@@ -80,6 +80,36 @@ describe('the interval and the dropped frames', () => {
   });
 });
 
+describe('invalidate: a change of the settings makes the next frame run', () => {
+  it('an unchanged scene is processed again after invalidate()', async () => {
+    let invalidated = false;
+    const events: any[] = [];
+    // after the first caption the user changes the instruction; the camera still shows the same scene
+    const result = createLiveLoop({
+      capture: async () => ({ image: {}, gray: still, index: 0 }),
+      ask: async () => ({ text: 'caption' }),
+      now: (() => { let t = 0; return () => t; })(), sleep: (() => { let n = 0; return async () => { if (++n > 6) result.pause('test'); }; })(),
+      changed: sceneChanged,
+      onEvent: (e: any) => { events.push(e); if (e.type === 'caption' && !invalidated) { invalidated = true; result.invalidate(); } },
+    } as any);
+    await result.start(); await result.idle();
+    const captions = events.filter((e) => e.type === 'caption').length, skipped = events.filter((e) => e.type === 'skipped').length;
+    expect(captions).toBe(2);   // the first frame, and the next one right after the invalidation
+    expect(skipped).toBeGreaterThan(0);   // afterwards the unchanged scene is skipped again
+  });
+  it('an invalidation made while a caption is running applies to the next frame (it is not lost)', async () => {
+    const events: any[] = [];
+    let loop: any, calls = 0, sleeps = 0;
+    loop = createLiveLoop({
+      capture: async () => ({ image: {}, gray: still, index: 0 }),
+      ask: async () => { calls++; if (calls === 1) loop.invalidate(); return { text: 'c' + calls }; },   // the instruction changes while the first caption is generated
+      now: () => 0, sleep: async () => { if (++sleeps > 4) loop.pause('test'); }, changed: sceneChanged, onEvent: (e: any) => events.push(e),
+    } as any);
+    await loop.start(); await loop.idle();
+    expect(calls).toBe(2);
+  });
+});
+
 describe('abort, pause, resume, stop, limits', () => {
   /** an ask that waits until it is aborted */
   function blocking() {

@@ -9,6 +9,7 @@ export interface LiveLoop {
   stop(): Promise<void>;
   setInterval(ms: number): void;
   setSkipUnchanged(on: boolean): void;
+  invalidate(): void;
   idle(): Promise<void>;
   readonly state: 'idle' | 'running' | 'paused' | 'stopped';
   readonly stats: { processed: number; dropped: number; skipped: number; lastLatencyMs: number };
