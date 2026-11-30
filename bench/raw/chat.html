@@ -34,7 +34,7 @@
       --text: #1d2233; --text2: #474c58; --dim: #626a80;
       --accent: #2555a0; --accent2: #2555a0; --accent-bg: rgba(37, 85, 160, .09);
       --cyan: #086b91; --warn: #7d5400; --green: #11704a; --red: #b3281f;
-      --m-ttft: #06607f; --m-speed: #0e6643; --m-tokens: #2555a0; --m-tpot: #264f94;
+      --m-ttft: #055a77; --m-speed: #0b5c3b; --m-tokens: #1f4a91; --m-tpot: #214787;
       --host: #8a5a1f; --device: #2555a0; --helper: #11704a;
       --shadow: 0 8px 26px rgba(30, 50, 100, .14); --code: #eef2f9;
     }
@@ -190,7 +190,7 @@
   .msg.assistant .answer-box:empty::before { content: attr(data-placeholder); color: var(--dim); }
   .msg .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: var(--fs-xs); color: var(--dim); }
   .msg .toolbar .meta { display: contents; }
-  .mchip { --c: var(--text2); display: inline-flex; align-items: baseline; gap: 4px; height: 24px; padding: 0 10px; align-items: center; border-radius: 999px; background: color-mix(in srgb, var(--c) 13%, transparent); font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mchip { --c: var(--text2); display: inline-flex; align-items: baseline; gap: 4px; height: 22px; padding: 0 9px; align-items: center; border-radius: 999px; background: color-mix(in srgb, var(--c) 15%, transparent); box-shadow: inset 2px 0 0 var(--c); font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .mchip b { font-size: var(--fs-s); font-weight: 600; color: var(--c); }
   .mchip.ttft { --c: var(--m-ttft); } .mchip.speed { --c: var(--m-speed); } .mchip.tokens { --c: var(--m-tokens); } .mchip.warn { --c: var(--warn); }
   .mchip.warn b, .mchip.warn { color: var(--warn); }
@@ -284,17 +284,17 @@
   .lb-caption { max-width: 100%; font-size: var(--fs-s); line-height: 1.5; color: var(--text2); overflow-wrap: anywhere; }
 
   /* the numbers of the last turn: a row of tinted pills, value first (big, semibold, tabular), unit and label small and muted; every number has its own hue, the context turns yellow / red as it fills */
-  .statsbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 0 0; min-height: 40px; font-size: var(--fs-s); }
-  .stat { --c: var(--text2); display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: color-mix(in srgb, var(--c) 13%, transparent); white-space: nowrap; }
-  .stat .v { order: 0; font-size: var(--fs-l); font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
+  .statsbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 0 0; min-height: 32px; font-size: var(--fs-s); }
+  .stat { --c: var(--text2); display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; background: color-mix(in srgb, var(--c) 15%, transparent); box-shadow: inset 2px 0 0 var(--c); white-space: nowrap; }
+  .stat .v { order: 0; font-size: var(--fs-m); font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
   .stat .v small { margin-left: 3px; font-size: var(--fs-xs); font-weight: 500; color: var(--text2); }
   .stat .k { order: 1; font-size: var(--fs-xs); color: var(--text2); }
   .stat .s { display: none; }
   #chip-ttft { --c: var(--m-ttft); } #chip-tps { --c: var(--m-speed); } #chip-tokens, #chip-images { --c: var(--m-tokens); } #chip-tpot { --c: var(--m-tpot); }
   #chip-cache[data-level=warn] { --c: var(--warn); } #chip-cache[data-level=full], #chip-cache.full { --c: var(--red); }
   .statsbar .grow { flex: 1; }
-  .ctx { --c: var(--text2); display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; font-size: var(--fs-xs); color: var(--text2); background: color-mix(in srgb, var(--c) 13%, transparent); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .ctx b { font-size: var(--fs-l); font-weight: 600; color: var(--c); }
+  .ctx { --c: var(--text2); display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: var(--fs-xs); color: var(--text2); background: color-mix(in srgb, var(--c) 15%, transparent); box-shadow: inset 2px 0 0 var(--c); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .ctx b { font-size: var(--fs-m); font-weight: 600; color: var(--c); }
   .ctx .mu { font-size: var(--fs-xs); }
   .ctxgroup { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
   .ctxhint { font-size: var(--fs-xs); color: var(--warn); white-space: nowrap; }
@@ -312,7 +312,7 @@
   .perf-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
   .perf-head .grow { flex: 1; }
   .perf-head b { font-size: var(--fs-m); font-weight: 600; }
-  .numbers { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 8px 0 6px; }
+  .numbers { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 8px 0 6px; }
   #summaryLine, #sessionLine { color: var(--dim); font-size: var(--fs-s); }
   #summaryLine:empty, #sessionLine:empty { display: none; }
   .perf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 22px; margin-top: 10px; }
@@ -700,6 +700,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130h"></script>
+<script type="module" src="chat.js?v=20261130j"></script>
 </body>
 </html>
