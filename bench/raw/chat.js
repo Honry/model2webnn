@@ -45,7 +45,7 @@ import { createFileAttach } from "./file-attach.js?v=2";
 import { composeUserText } from "./file-kinds.js?v=1";
 import { createLiveUi } from "./live-ui.js?v=9";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
-import { createLoadProgress } from "./progress-ui.js?v=7";
+import { createLoadProgress } from "./progress-ui.js?v=11";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
 import { renderPipeline, updatePipelineSession } from "./pipeline.js?v=1";
 import { setRawOutput, rawOutputOn } from "./answer-view.js?v=6";
@@ -1206,7 +1206,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     for (const button of document.querySelectorAll("[data-question]")) button.onclick = () => { promptBox.value = QUESTIONS[button.dataset.question]; presetSelect.value = "custom"; scheduleContext(); promptBox.focus(); };
 
     // ---- load progress bars (the stepper in the session card and the empty chat, a line along the top bar) and the bars inside the assistant message while the prompt is read
-    progressUi = createLoadProgress({ roots: [byId("loadProgress"), byId("emptyProgress")], topBar: byId("topProgress") });
+    progressUi = createLoadProgress({ roots: [byId("loadProgress"), byId("emptyProgress")], topBar: byId("topProgress"), device: deviceType.toUpperCase() });
     let activeBubble = null;
     const onProgress = (p) => {   // the runtime's events: while a message is answered the prefill and the first use of a picture grid go to its bubble, everything else to the load bars
         if (p.stage === "begin") { progressUi.begin(p.fresh); return; }

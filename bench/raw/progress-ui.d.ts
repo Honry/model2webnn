@@ -1,0 +1,3 @@
+export declare const mb: (bytes: number) => string;
+export declare function describeDownload(event?: { loaded?: number; total?: number; fromCache?: number }, speed?: number): { frac: number; state: 'waiting' | 'running' | 'done' | 'cached'; numbers: { text?: string; main?: string; of?: string; unit?: string }; caption: string; detail?: string };
+export declare function createLoadProgress(options: { roots: HTMLElement[]; topBar?: HTMLElement | null; device?: string }): { begin(fresh?: boolean): void; event(event: { stage: string; message?: string; loaded?: number; total?: number; fromCache?: number }): void; files(done: number, total: number): void; fail(message: string): void; done(): void; hide(): void };
