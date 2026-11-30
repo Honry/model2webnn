@@ -35,7 +35,7 @@ import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } 
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=18";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=19";
 import { chipGroup, formats } from "./chips.js?v=7";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
@@ -199,7 +199,7 @@ const setMetric = (id, value, unit = "", sub = "", { live = false } = {}) => {
     let trend = chip.querySelector(".trend");
     if (perf && isNumber && !live) {   // a finished turn: the arrow compares it with the previous finished turn
         const direction = perfTrend(perf.metric, lastFinal[id], number); lastFinal[id] = number;
-        if (direction && direction !== "same") { if (!trend) { trend = document.createElement("span"); trend.className = "trend"; chip.append(trend); } trend.dataset.direction = direction; trend.textContent = (direction === "better") === (perf.metric === "tps") ? "↑" : "↓"; trend.title = direction === "better" ? "better than the previous answer" : "worse than the previous answer"; }
+        if (direction && direction !== "same") { if (!trend) { trend = document.createElement("span"); trend.className = "trend"; out.append(trend); } trend.dataset.direction = direction; trend.textContent = (direction === "better") === (perf.metric === "tps") ? "↑" : "↓"; trend.title = direction === "better" ? "better than the previous answer" : "worse than the previous answer"; }
         else trend?.remove();
     } else if (!perf || !isNumber) { trend?.remove(); if (!isNumber) delete lastFinal[id]; }
     const parts = [chip.dataset.plain ?? "", perf ? perfLegend(perf.metric) : "", sub ? `Technical: ${sub}` : ""].filter(Boolean);
@@ -1354,7 +1354,9 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const setContext = (out, used, capacity, limit, full = false) => {
         const parts = contextParts(used, capacity, limit), unit = document.createElement("span"), label = document.createElement("span"), value = document.createElement("b");
         value.textContent = parts.value; unit.className = "mu"; unit.textContent = parts.unit; label.className = "k"; label.textContent = full ? `${parts.label} · full` : parts.label;
-        out.replaceChildren(icon("gauge"), value, unit, label);
+        value.className = "v"; value.append(unit);   // the right segment: "812 / 4096 tokens"; the left one: the gauge icon and "Context"
+        const seg = document.createElement("span"); seg.className = "seg"; seg.append(icon("gauge"), label);
+        out.replaceChildren(seg, value);
     };
     const renderLive = () => {
         live.frame = 0;

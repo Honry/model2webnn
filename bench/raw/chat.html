@@ -37,9 +37,9 @@
     --accent: #265cff; --accent2: #184fee; --accent-bg: rgba(39, 94, 254, .08); --main-1: rgba(39, 94, 254, .1); --on-accent: #fff; --highlight: #275efe;
     --cyan: #184fee; --warn: #7a5000; --green: #2f6d00; --red: #bb0c45; --green-03: rgba(124, 207, 0, .08); --green-2: rgba(124, 207, 0, .4);
     --orange: var(--warn);
-    --prog-a: #7c3aed; --prog-b: #db2f8e; --progress: #7c3aed; --prog-grad: linear-gradient(90deg, var(--prog-a), var(--prog-b));   /* progress bars: violet to magenta, not the blue of the buttons */
+    --prog-a: #7ccf00; --prog-b: #2f9e44; --progress: #2f9e44; --prog-grad: linear-gradient(90deg, var(--prog-a), var(--prog-b));   /* progress bars: the WebNN lime to green in light (violet to rose in dark), never the blue of the buttons */
     --m-ttft: #184fee; --m-speed: #2f6d00; --m-tokens: #6b3fc7; --m-tpot: #4a5a85;   /* the colour of each performance number: the theme's own blue, green and purple */
-    --pill-fill: 17%; --pill-line: 40%;   /* a pill: this share of its hue over the surface as the fill, a 1 px border of the same hue (WCAG AA for the value, both gradient ends, and the muted label) */
+    --pill-tint: 14%; --ink-to: black; --ink-p: 50%; --hue-tokens: #0f766e;   /* a badge: the right segment is this share of its hue over the surface, the value an ink mixed from the hue towards --ink-to; Tokens is teal in light, violet in dark */
     --lv-good-a: #17692b; --lv-good-b: #266a00; --lv-ok-a: #7f4b00; --lv-ok-b: #8a5200; --lv-slow-a: #ae0a3d; --lv-slow-b: #b30046;   /* green / amber / red values of the speed numbers */
     --host: #8a5a1f; --device: #184fee; --helper: #2f6d00;
     --user-bg: #eef2ff; --btn-bg: #ffffff; --btn-fg: #2d2d2d; --btn-border: #d3d8e6;
@@ -69,7 +69,7 @@
     --orange: var(--warn);
     --prog-a: #9b72cb; --prog-b: #d96570; --progress: #b794e6; --prog-grad: linear-gradient(90deg, var(--prog-a), var(--prog-b));
     --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
-    --pill-fill: 24%; --pill-line: 42%;
+    --pill-tint: 24%; --ink-to: white; --ink-p: 70%; --hue-tokens: #7e57c2;
     --lv-good-a: #6dd58c; --lv-good-b: #b9f6ca; --lv-ok-a: #ffd8a1; --lv-ok-b: #ffbc1f; --lv-slow-a: #f2b8b5; --lv-slow-b: #ffa3c4;
     --host: #e6b073; --device: #a8c7fa; --helper: #6dd58c;
     --user-bg: #282a2c; --btn-bg: transparent; --btn-fg: #e3e3e3; --btn-border: #444746;
@@ -87,7 +87,7 @@
     --orange: var(--warn);
     --prog-a: #9b72cb; --prog-b: #d96570; --progress: #b794e6; --prog-grad: linear-gradient(90deg, var(--prog-a), var(--prog-b));
     --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
-    --pill-fill: 24%; --pill-line: 42%;
+    --pill-tint: 24%; --ink-to: white; --ink-p: 70%; --hue-tokens: #7e57c2;
     --lv-good-a: #6dd58c; --lv-good-b: #b9f6ca; --lv-ok-a: #ffd8a1; --lv-ok-b: #ffbc1f; --lv-slow-a: #f2b8b5; --lv-slow-b: #ffa3c4;
     --host: #e6b073; --device: #a8c7fa; --helper: #6dd58c;
     --user-bg: #282a2c; --btn-bg: transparent; --btn-fg: #e3e3e3; --btn-border: #444746;
@@ -259,27 +259,35 @@
   .msg.assistant .answer-box:empty::before { content: attr(data-placeholder); color: var(--dim); }
   .msg .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: var(--fs-xs); color: var(--dim); }
   .msg .toolbar .meta { display: contents; }
-  .mchip { --c: var(--text2); display: inline-flex; align-items: center; gap: 4px; height: var(--pill-h-s); padding: 0 calc(var(--gap-3) - 1px); border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--c) var(--pill-line), transparent); background: color-mix(in srgb, var(--c) var(--pill-fill), var(--surface)); font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .stat[data-level=good], .mchip[data-level=good] { --lv-a: var(--lv-good-a); --lv-b: var(--lv-good-b); --c: var(--lv-good-a); }
-  .stat[data-level=ok], .mchip[data-level=ok] { --lv-a: var(--lv-ok-a); --lv-b: var(--lv-ok-b); --c: var(--lv-ok-a); }
-  .stat[data-level=slow], .mchip[data-level=slow] { --lv-a: var(--lv-slow-a); --lv-b: var(--lv-slow-b); --c: var(--lv-slow-a); }
-  /* the VALUE is coloured by how fast it is: a gradient text per level (the unit and the label stay calm) */
-  .stat[data-level=good] .v .n, .stat[data-level=ok] .v .n, .stat[data-level=slow] .v .n, .mchip[data-level=good] b, .mchip[data-level=ok] b, .mchip[data-level=slow] b { background: linear-gradient(90deg, var(--lv-a), var(--lv-b)); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; }
-  /* the level as a small meter IN FRONT of the value: three bars, 1 / 2 / 3 lit for slow / ok / good (it used to be a 3 px bar under the value, which read as an underline) */
-  .stat.gauge .v::before { content: ""; display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; --on: var(--lv-a, var(--c)); --off: color-mix(in srgb, var(--c) 28%, transparent); --b1: var(--on); --b2: var(--off); --b3: var(--off);
-    background: linear-gradient(var(--b1), var(--b1)) 0 100% / 3px 45% no-repeat, linear-gradient(var(--b2), var(--b2)) 4px 100% / 3px 72% no-repeat, linear-gradient(var(--b3), var(--b3)) 8px 100% / 3px 100% no-repeat; border-radius: 1px; }
-  .stat.gauge[data-level=ok] .v::before { --b2: var(--on); } .stat.gauge[data-level=good] .v::before { --b2: var(--on); --b3: var(--on); }
+  /* ---- the metric badges (shields.io style): ONE rounded shape (overflow hidden), no border. Left segment: icon + label on a solid gradient of the hue, white text (WCAG AA with white at both ends);
+     right segment: the value (+ unit) in an ink of the same hue on a light tint of it. The colour of the left segment IS the level: green / amber / rose; neutral grey-blue while the value is pending. */
+  :root { --hue-green: #15803d; --hue-amber: #b45309; --hue-rose: #be123c; --hue-teal: #0f766e; --hue-steel: #3f6389; --hue-slate: #475569; --hue-cyan: #0e7490; --hue-neutral: #64748b; }
+  .stat, .mchip, .ctx { --h: var(--hue-neutral); --ink: color-mix(in srgb, var(--h), var(--ink-to) var(--ink-p)); display: inline-flex; align-items: stretch; height: var(--pill-h); border-radius: var(--r-pill); overflow: hidden; border: 0; background: color-mix(in srgb, var(--h) var(--pill-tint), var(--surface)); color: var(--ink); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; transition: background .25s; }
+  .mchip { height: var(--pill-h-s); }
+  .stat .seg, .mchip .seg, .ctx .seg { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px 0 9px; color: #fff; font-size: var(--fs-xs); font-weight: 600; background: linear-gradient(135deg, var(--h), color-mix(in srgb, var(--h) 84%, black)); transition: background .25s; }
+  .stat .seg .ic, .mchip .seg .ic, .ctx .seg .ic { width: 14px; height: 14px; stroke-width: 2; color: #fff; }
+  .stat .k, .mchip .k, .ctx .k { color: #fff; font-size: var(--fs-xs); font-weight: 600; }
+  .stat .v, .mchip .v, .ctx .v { display: inline-flex; align-items: center; gap: 3px; padding: 0 10px; font-size: var(--fs-m); font-weight: 600; color: var(--ink); }
+  .mchip .v { font-size: var(--fs-s); }
+  .stat .v small, .mchip .v small, .ctx .v .mu { font-size: var(--fs-xs); font-weight: 500; color: inherit; }
+  .stat .trend { margin-left: 2px; font-size: var(--fs-xs); font-weight: 600; line-height: 1; }
+  .stat .s { display: none; }
+  /* the hue of each badge: the level (green / amber / rose) where there is one, else the metric's own hue */
+  .stat[data-level=good], .mchip[data-level=good] { --h: var(--hue-green); }
+  .stat[data-level=ok], .mchip[data-level=ok] { --h: var(--hue-amber); }
+  .stat[data-level=slow], .mchip[data-level=slow] { --h: var(--hue-rose); }
+  .stat[data-pending], .mchip[data-pending] { --h: var(--hue-neutral); }
+  .mchip.tokens, #chip-tokens { --h: var(--hue-tokens); }
+  .mchip.warn, #lv-dropped { --h: var(--hue-amber); }
+  #chip-images, #lv-fpm { --h: var(--hue-cyan); }
+  #chip-tpot, #chip-startup, #chip-cache, #lv-skipped { --h: var(--hue-slate); }
+  #chip-cache[data-level=warn] { --h: var(--hue-amber); } #chip-cache[data-level=full], #chip-cache.full { --h: var(--hue-rose); }
+  .ctx { --h: var(--hue-steel); } .ctx[data-level=warn] { --h: var(--hue-amber); } .ctx[data-level=full] { --h: var(--hue-rose); }
   /* nothing under the pill values: no underline, no dotted tooltip hint */
   .stat, .stat *, .mchip, .mchip *, .ctx, .ctx * { text-decoration: none; border-bottom: 0; }
   /* not known yet (the prompt is still being read): the value is a quiet pulse */
-  .stat[data-pending] .v .n, .mchip[data-pending] b { color: var(--text2); -webkit-text-fill-color: currentColor; background: none; animation: pulse 1.2s ease-in-out infinite; }
-  .stat .trend { order: 2; font-size: var(--fs-xs); font-weight: 600; line-height: 1; }
-  .stat .trend[data-direction=better] { color: var(--lv-good-a); } .stat .trend[data-direction=worse] { color: var(--lv-slow-a); }
-  @media (prefers-reduced-motion: reduce) { .stat[data-pending] .v .n, .mchip[data-pending] b { animation: none; } }
-  .mchip .ic, .stat .ic, .ctx .ic { width: 14px; height: 14px; stroke-width: 2; color: var(--c); }
-  .mchip b { font-size: var(--fs-s); font-weight: 600; color: var(--c); }
-  .mchip.ttft:not([data-level]) { --c: var(--m-ttft); } .mchip.speed:not([data-level]) { --c: var(--m-speed); } .mchip.tokens { --c: var(--m-tokens); } .mchip.warn { --c: var(--warn); }
-  .mchip.warn b, .mchip.warn { color: var(--warn); }
+  .stat[data-pending] .v .n, .mchip[data-pending] .v { animation: pulse 1.2s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .stat[data-pending] .v .n, .mchip[data-pending] .v { animation: none; } }
   .msg .toolbar .spacer { flex: 1; }
   .msg.dropped { opacity: .4; }
   .msg.assistant[data-state=error] .answer-box { color: var(--red); }
@@ -376,8 +384,7 @@
   .live-caption[data-kind=note] { color: var(--dim); font-size: var(--fs-m); }
   .live-caption[data-kind=streaming] { color: var(--text2); }
   .live-caption[data-kind=error] { color: var(--red); font-size: var(--fs-m); }
-  .live-pills { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: var(--pill-h); overflow: clip; overflow-clip-margin: 3px; }   /* one line of constant height too (pill-row.js) */
-  #lv-latency:not([data-level]) { --c: var(--m-ttft); } #lv-fpm { --c: var(--m-speed); } #lv-dropped { --c: var(--warn); } #lv-skipped { --c: var(--m-tokens); }
+  .live-pills { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: calc(var(--pill-h) + 6px); overflow-x: clip; overflow-y: visible; }   /* one line of constant height too (pill-row.js); clipped sideways only, with a little room above and below */
   .iconbtn.go { color: var(--on-grad); background: var(--grad); }
   .iconbtn.go:hover:not(:disabled) { background: var(--grad-hover); box-shadow: var(--glow); }
   .shutter { display: inline-grid; place-items: center; width: var(--control-h-l); height: var(--control-h-l); padding: 0; border: 0; border-radius: 50%; background: var(--surface2); color: var(--text); transition: background .15s, box-shadow .15s; }
@@ -434,31 +441,18 @@
   .lb-caption { max-width: 100%; font-size: var(--fs-s); line-height: 1.5; color: var(--text2); overflow-wrap: anywhere; }
 
   /* the numbers of the last turn: a row of tinted pills, value first (big, semibold, tabular), unit and label small and muted; every number has its own hue, the context turns yellow / red as it fills */
-  .statsbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: 38px; padding: 6px 0 0; overflow: clip; overflow-clip-margin: 3px; font-size: var(--fs-s); }   /* ONE line of constant height: pill-row.js hides what does not fit behind "+N" */
+  .statsbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: 38px; padding: 6px 0 3px; overflow-x: clip; overflow-y: visible; font-size: var(--fs-s); }   /* ONE line of constant height: pill-row.js hides what does not fit behind "+N"; clipped sideways only, so nothing is ever cut at the bottom */
   .statsbar > *, .live-pills > * { flex: none; }
   .pill-off { display: none !important; }
-  .stat { --c: var(--text2); display: inline-flex; align-items: center; gap: 5px; height: var(--pill-h); padding: 0 calc(var(--gap-3) - 1px); border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--c) var(--pill-line), transparent); background: color-mix(in srgb, var(--c) var(--pill-fill), var(--surface)); white-space: nowrap; transition: background .25s, border-color .25s; }
-  .stat.more { --c: var(--text2); padding: 0 var(--gap-3); font: inherit; font-size: var(--fs-s); font-weight: 600; color: var(--text2); cursor: pointer; font-variant-numeric: tabular-nums; }
-  .stat.more:hover { background: color-mix(in srgb, var(--c) 26%, var(--surface)); }
-  .stat .ic { order: -1; }
-  .stat .v { order: 0; font-size: var(--fs-m); font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; }
-  .stat .v small { margin-left: 3px; font-size: var(--fs-xs); font-weight: 500; color: var(--text2); }
-  .stat .k { order: 1; font-size: var(--fs-xs); color: var(--text2); }
-  .stat .s { display: none; }
   #overflowNumbers { margin-top: 0; }
-  #lv-dropped .ic { color: var(--warn); }
-  #chip-ttft:not([data-level]), #chip-startup { --c: var(--m-ttft); } #chip-tps:not([data-level]) { --c: var(--m-speed); }   /* once a level is known it sets the hue (green / amber / red) */ #chip-tokens, #chip-images { --c: var(--m-tokens); } #chip-tpot { --c: var(--m-tpot); }
-  #chip-cache[data-level=warn] { --c: var(--warn); } #chip-cache[data-level=full], #chip-cache.full { --c: var(--red); }
+  .stat.more { --h: var(--hue-neutral); padding: 0 11px; font: inherit; font-size: var(--fs-s); font-weight: 600; color: #fff; cursor: pointer; align-items: center; background: linear-gradient(135deg, var(--hue-neutral), color-mix(in srgb, var(--hue-neutral) 84%, black)); }
+  .stat.more:hover { filter: brightness(1.12); }
   .statsbar .grow { flex: 1 1 0; min-width: 0; }
-  .ctx { --c: var(--m-tpot); display: inline-flex; align-items: center; gap: 5px; height: var(--pill-h); padding: 0 calc(var(--gap-3) - 1px); border-radius: var(--r-pill); font-size: var(--fs-xs); color: var(--text2); border: 1px solid color-mix(in srgb, var(--c) var(--pill-line), transparent); background: color-mix(in srgb, var(--c) var(--pill-fill), var(--surface)); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .ctx b { font-size: var(--fs-m); font-weight: 600; color: var(--c); }
-  .ctx .mu { font-size: var(--fs-xs); }
+  .ctx .v .mu { margin-left: 0; }
   .ctxgroup { display: contents; }
   .ctxhint { font-size: var(--fs-xs); color: var(--warn); white-space: nowrap; }
   .ctxhint[data-level=full] { color: var(--red); }
   .ctx:empty { display: none; }
-  .ctx[data-level=warn] { --c: var(--warn); }
-  .ctx[data-level=full] { --c: var(--red); }
   .gnote { margin-top: 8px; font-size: var(--fs-s); color: var(--dim); }
   .gnote[data-kind=cut] { padding: var(--gap-2) var(--gap-3); border-radius: var(--r-s); color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
   #perfToggle { height: var(--pill-h); padding: 0 8px 0 10px; font-size: var(--fs-s); }
@@ -527,7 +521,7 @@
   .lp-bar i { display: block; height: 100%; width: 0; border-radius: 2px; transition: width .2s ease; background: var(--prog-grad); }
   .lp-row[data-state=done] .lp-bar i { background: var(--green); }
   .lp-row[data-state=cached] .lp-bar i { background: var(--green); }
-  .lp-row[data-state=running] .lp-bar i { background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, .3), transparent); background-size: 60px 100%; background-repeat: no-repeat; animation: sheen 1.2s linear infinite; }
+  .lp-row[data-state=running] .lp-bar i { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .35), transparent) 0 0 / 60px 100% no-repeat, var(--prog-grad); animation: sheen 1.2s linear infinite; }
   .lp-num { justify-self: end; min-width: 5ch; text-align: right; font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .lp-num b { font-weight: 600; color: var(--text); }
   .lp-row[data-state=cached] .lp-num { color: var(--green); font-weight: 600; }
@@ -733,7 +727,6 @@
     <h2><svg class="ic"><use href="#i-sliders"/></svg>Session<i class="tip" data-tip="The context length: how many tokens (your messages and the answers together) the model keeps in view. A longer max length needs more memory and makes every decode step slower. It is applied at Load.&#10;Technical: max length = KV cache capacity; the static graphs attend the whole cache, hence the slower decode. The small number is the memory this length is expected to need (an estimate calibrated on one measurement: browsers hide the real RAM).">i</i></h2>
     <div class="fl">Max length<span class="sub">tokens · expected memory</span></div>
     <select id="maxLengthSelect" hidden aria-label="Max length"></select>
-    <p class="fine">Longer keeps more of the chat but needs more memory and decodes slower. Applied at Load.</p>
     <div id="fitWarning" hidden></div>
     <div class="rowbtns">
       <button id="loadButton" class="btn primary" style="flex:1"><svg class="ic"><use href="#i-play"/></svg><span class="lbl">Load model</span></button>
@@ -798,10 +791,10 @@
           <div id="livePanel" class="livepanel" hidden>
             <div id="liveCaption" class="live-caption" aria-live="polite"></div>
             <div class="live-pills">
-              <div class="stat" id="lv-latency" data-priority="1" data-tip="Time from capturing the frame to the caption. It shows the time to the FIRST token as soon as that token is there, then the time to the last token."><svg class="ic"><use href="#i-stopwatch"/></svg><b class="v">–</b><span class="k">latency</span></div>
-              <div class="stat" id="lv-fpm" data-priority="2" data-tip="Captions finished in the last minute."><svg class="ic"><use href="#i-gauge"/></svg><b class="v">–</b><span class="k">frames/min</span></div>
-              <div class="stat" id="lv-dropped" data-priority="3" data-tip="Camera frames that arrived while the model was busy. Only the newest frame is used: the older ones are dropped."><svg class="ic"><use href="#i-stack"/></svg><b class="v">0</b><span class="k">dropped</span></div>
-              <div class="stat" id="lv-skipped" data-priority="4" data-tip="Frames skipped because the scene did not change."><svg class="ic"><use href="#i-skip"/></svg><b class="v">0</b><span class="k">skipped</span></div>
+              <div class="stat" id="lv-latency" data-priority="1" data-tip="Time from capturing the frame to the caption. It shows the time to the FIRST token as soon as that token is there, then the time to the last token."><span class="seg"><svg class="ic"><use href="#i-stopwatch"/></svg><span class="k">latency</span></span><b class="v">–</b></div>
+              <div class="stat" id="lv-fpm" data-priority="2" data-tip="Captions finished in the last minute."><span class="seg"><svg class="ic"><use href="#i-gauge"/></svg><span class="k">frames/min</span></span><b class="v">–</b></div>
+              <div class="stat" id="lv-dropped" data-priority="3" data-tip="Camera frames that arrived while the model was busy. Only the newest frame is used: the older ones are dropped."><span class="seg"><svg class="ic"><use href="#i-stack"/></svg><span class="k">dropped</span></span><b class="v">0</b></div>
+              <div class="stat" id="lv-skipped" data-priority="4" data-tip="Frames skipped because the scene did not change."><span class="seg"><svg class="ic"><use href="#i-skip"/></svg><span class="k">skipped</span></span><b class="v">0</b></div>
             <button id="liveMore" class="stat more" type="button" aria-label="More numbers" hidden>+0</button>
             </div>
             <div id="livePrep" class="lp" hidden><div class="lp-bar"><i class="pulse" style="width:100%"></i></div><div class="lp-caption">Preparing live view…</div></div>
@@ -844,10 +837,10 @@
       </div>
 
       <div class="statsbar">
-        <div class="stat" id="chip-ttft" data-priority="1" data-plain="Time to first token: how long the prompt took to process before the first token appeared."><svg class="ic"><use href="#i-stopwatch"/></svg><span class="k">TTFT</span><b class="v" id="metric-ttft">–</b><span class="s" id="metric-ttft-sub"></span></div>
-        <div class="stat" id="chip-tps" data-priority="2" data-plain="Decode speed in tokens per second."><svg class="ic"><use href="#i-bolt"/></svg><span class="k">Speed</span><b class="v" id="metric-tps">–</b><span class="s" id="metric-tps-sub"></span></div>
-        <div class="stat" id="chip-tokens" data-priority="3"><svg class="ic"><use href="#i-stack"/></svg><span class="k">Tokens</span><b class="v" id="sum-tokens" data-tip="Prompt tokens (of them image tokens) + generated tokens of the last answer.">–</b></div>
-        <div class="stat" id="chip-images" data-priority="5" hidden><svg class="ic"><use href="#i-image"/></svg><span class="k">Images</span><b class="v" id="chip-images-v"></b></div>
+        <div class="stat" id="chip-ttft" data-priority="1" data-plain="Time to first token: how long the prompt took to process before the first token appeared."><span class="seg"><svg class="ic"><use href="#i-stopwatch"/></svg><span class="k">TTFT</span></span><b class="v" id="metric-ttft">–</b><span class="s" id="metric-ttft-sub"></span></div>
+        <div class="stat" id="chip-tps" data-priority="2" data-plain="Decode speed in tokens per second."><span class="seg"><svg class="ic"><use href="#i-bolt"/></svg><span class="k">Speed</span></span><b class="v" id="metric-tps">–</b><span class="s" id="metric-tps-sub"></span></div>
+        <div class="stat" id="chip-tokens" data-priority="3"><span class="seg"><svg class="ic"><use href="#i-stack"/></svg><span class="k">Tokens</span></span><b class="v" id="sum-tokens" data-tip="Prompt tokens (of them image tokens) + generated tokens of the last answer.">–</b></div>
+        <div class="stat" id="chip-images" data-priority="5" hidden><span class="seg"><svg class="ic"><use href="#i-image"/></svg><span class="k">Images</span></span><b class="v" id="chip-images-v"></b></div>
         <button id="pillMore" class="stat more" type="button" aria-label="More numbers" hidden>+0</button>
         <span class="grow"></span>
         <span class="ctxgroup"><span id="ctxHint" class="ctxhint" data-priority="6" hidden></span><span id="promptTokenCount" class="ctx" data-priority="4"></span></span>
@@ -967,9 +960,9 @@
 <div class="perf-panel" id="perfPanel" hidden>
   <div class="perf-head"><b>Details of the last answer</b><span id="summaryLine"></span><span class="grow"></span></div>
   <div class="numbers">
-    <div class="stat" id="chip-tpot" data-plain="Time per output token: the inverse of the speed."><svg class="ic"><use href="#i-gauge"/></svg><span class="k">Time per token (TPOT)</span><b class="v" id="metric-tpot">–</b><span class="s" id="metric-tpot-sub"></span></div>
-    <div class="stat" id="chip-cache"><svg class="ic"><use href="#i-stack"/></svg><span class="k">KV cache rows used</span><b class="v" id="sum-cache">–</b></div>
-    <div class="stat" id="chip-startup" data-tip="The time of the last model load"><svg class="ic"><use href="#i-stopwatch"/></svg><span class="k">Startup</span><b class="v" id="metric-startup">–</b><span class="s" id="metric-startup-sub"></span></div>
+    <div class="stat" id="chip-tpot" data-plain="Time per output token: the inverse of the speed."><span class="seg"><svg class="ic"><use href="#i-gauge"/></svg><span class="k">Time per token (TPOT)</span></span><b class="v" id="metric-tpot">–</b><span class="s" id="metric-tpot-sub"></span></div>
+    <div class="stat" id="chip-cache"><span class="seg"><svg class="ic"><use href="#i-stack"/></svg><span class="k">KV cache rows used</span></span><b class="v" id="sum-cache">–</b></div>
+    <div class="stat" id="chip-startup" data-tip="The time of the last model load"><span class="seg"><svg class="ic"><use href="#i-stopwatch"/></svg><span class="k">Startup</span></span><b class="v" id="metric-startup">–</b><span class="s" id="metric-startup-sub"></span></div>
   </div>
   <div class="numbers" id="overflowNumbers" hidden></div>   <!-- the numbers of the bottom row that did not fit (pill-row.js) -->
   <div id="sessionLine"></div>
@@ -997,6 +990,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201h"></script>
+<script type="module" src="chat.js?v=20261201i"></script>
 </body>
 </html>

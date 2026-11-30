@@ -85,12 +85,18 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                     for (const part of parts) {
                         const chip = el("span", ["mchip", part.kind, part.warn && "warn"].filter(Boolean).join(" "));
                         const iconName = { ttft: "stopwatch", speed: "bolt", tokens: "stack" }[part.kind] ?? (part.warn ? "alert" : "");
-                        if (iconName) chip.append(icon(iconName));
-                        if (part.level) chip.dataset.level = part.level;   // green / amber / red value (perf-levels.js)
-                        if (part.pending) { chip.dataset.pending = "1"; chip.append(el("b", "", "…")); }   // not known yet (the prompt is still being read): a quiet pulse instead of a value
-                        if (part.value !== undefined) chip.append(el("b", "", part.value));
-                        if (part.unit) chip.append(part.unit);
-                        if (part.label) chip.append(el("span", "k", part.label));
+                        const label = part.label ?? { ttft: "TTFT", speed: "Speed", tokens: "Tokens" }[part.kind];
+                        if (part.level) chip.dataset.level = part.level;   // green / amber / rose left segment (perf-levels.js)
+                        if (part.pending) chip.dataset.pending = "1";   // not known yet (the prompt is still being read): neutral left segment, a quiet pulse as the value
+                        const seg = el("span", "seg");   // left segment: icon + label on the solid hue
+                        if (iconName) seg.append(icon(iconName));
+                        if (label) seg.append(el("span", "k", label));
+                        chip.append(seg);
+                        if (part.pending || part.value !== undefined) {   // right segment: the value and its unit
+                            const v = el("b", "v", part.pending ? "…" : part.value);
+                            if (part.unit) v.append(el("small", "", part.unit));
+                            chip.append(v);
+                        }
                         if (part.tip) chip.dataset.tip = part.tip;
                         meta.append(chip);
                     }
