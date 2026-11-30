@@ -1,0 +1,63 @@
+// bench/raw/plain-text.js: the plain-language texts of the chat page.
+import { describe, expect, it } from 'vitest';
+import { approxWords, plainError, plainStatus, withTechnical } from '../../bench/raw/plain-text.js';
+
+describe('plainStatus', () => {
+  it('says what is going on without runtime words', () => {
+    expect(plainStatus('decode step 5/200')).toBe('Writing the answer…');
+    expect(plainStatus('decode step 12')).toBe('Writing the answer…');
+    expect(plainStatus('prefill chunk 1/3')).toBe('Reading your message…');
+    expect(plainStatus('prefill')).toBe('Reading your message…');
+    expect(plainStatus('ready')).toBe('Ready');
+    expect(plainStatus('stopping…')).toBe('Stopping…');
+    expect(plainStatus('Not loaded')).toBe('Not loaded');
+    expect(plainStatus('FAILED: Error: out of memory')).toBe('Something went wrong');
+  });
+  it('shows a percentage while the model downloads or loads', () => {
+    expect(plainStatus('downloading weights 120 / 480 MB')).toBe('Downloading the model… 25%');
+    expect(plainStatus('loading weights: layer 19/36')).toBe('Loading the model… 50%');
+  });
+  it('groups the preparation steps', () => {
+    for (const raw of ['opening the package', 'loading the tokenizer', 'loading tokenizer']) expect(plainStatus(raw)).toBe('Getting ready…');
+    for (const raw of ['building graph: decode block', 'build: prefill head', 'state', 'loading embedding table (389 MB)']) expect(plainStatus(raw)).toBe('Preparing the model…');
+    expect(plainStatus('build vision 24x16 head')).toBe('Preparing the picture…');
+  });
+  it('keeps an unknown status as it is', () => {
+    expect(plainStatus('something new')).toBe('something new');
+    expect(plainStatus('')).toBe('');
+  });
+});
+
+describe('plainError', () => {
+  it('a plain sentence first, the raw text for the details', () => {
+    const e = plainError(new Error('prompt has 3000 tokens but max length is 1024'));
+    expect(e.summary).toMatch(/too long for the chat memory/);
+    expect(e.detail).toBe('prompt has 3000 tokens but max length is 1024');
+  });
+  it('tells a memory problem apart from the rest', () => {
+    expect(plainError('RangeError: Array buffer allocation failed', { phase: 'load' }).summary).toMatch(/needs more memory/);
+    expect(plainError('RangeError: Array buffer allocation failed').summary).toMatch(/ran out of memory/);
+    expect(plainError('something odd', { phase: 'load' }).summary).toBe('The model could not be loaded. Try again.');
+    expect(plainError('something odd').summary).toBe('The answer could not be written. Try again.');
+  });
+  it('knows a missing image tower, a failed download and a browser without WebNN', () => {
+    expect(plainError(new Error('the image tower is not loaded (this package has none)')).summary).toBe('This model cannot read pictures.');
+    expect(plainError(new Error('failed to fetch http://x/weights.bin: 404')).summary).toMatch(/could not be downloaded/);
+    expect(plainError(new Error("Cannot read properties of undefined (reading 'createContext') navigator.ml")).summary).toMatch(/WebNN is needed/);
+  });
+  it('strips the Error: prefix from the detail', () => {
+    expect(plainError('FAILED: Error: boom').detail).toBe('boom');
+  });
+});
+
+describe('small helpers', () => {
+  it('a tooltip is the plain sentence, then the exact term', () => {
+    expect(withTechnical('Time to the first word.', 'TTFT 1.2 s')).toBe('Time to the first word.\nTechnical: TTFT 1.2 s');
+    expect(withTechnical('Time to the first word.')).toBe('Time to the first word.');
+  });
+  it('a token is about three quarters of a word', () => {
+    expect(approxWords(100)).toBe(75);
+    expect(approxWords(1024)).toBe(770);
+    expect(approxWords(4096)).toBe(3070);
+  });
+});

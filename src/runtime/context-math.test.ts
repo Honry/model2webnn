@@ -28,9 +28,9 @@ describe('rows used', () => {
     expect(rowsUsed(1000, 40, 1023)).toEqual({ used: 1023, full: true });
   });
   it('the texts show an unknown count as a dash and mark FULL', () => {
-    expect(contextText(null, 4095)).toBe('Context – / 4095');
-    expect(contextText(53, 1023)).toBe('Context 53 / 1023');
-    expect(contextText(188, 127)).toBe('Context 127 / 127');   // never more than the capacity
+    expect(contextText(null, 4095)).toBe('Used – of 4095');
+    expect(contextText(53, 1023)).toBe('Used 53 of 1023');
+    expect(contextText(188, 127)).toBe('Used 127 of 127');   // never more than the capacity
     expect(cacheText(63, 1023, false)).toBe('63 / 1023');
     expect(cacheText(1200, 1023, true)).toBe('1023 / 1023 · FULL');
   });
@@ -38,9 +38,9 @@ describe('rows used', () => {
     expect(shownRows(53, 1023, 1024)).toEqual({ used: 53, limit: 1024 });
     expect(shownRows(5000, 1023, 1024)).toEqual({ used: 1023, limit: 1024 });
     expect(shownRows(null, 1023, 1024)).toEqual({ used: null, limit: 1024 });
-    expect(contextText(53, 1023, 1024)).toBe('Context 53 / 1024');
-    expect(contextText(null, 1023, 1024)).toBe('Context – / 1024');
-    expect(contextText(2154, 1023, 1024)).toBe('Context 1023 / 1024');
+    expect(contextText(53, 1023, 1024)).toBe('Used 53 of 1024');
+    expect(contextText(null, 1023, 1024)).toBe('Used – of 1024');
+    expect(contextText(2154, 1023, 1024)).toBe('Used 1023 of 1024');
     expect(cacheText(28, 1023, false, 1024)).toBe('28 / 1024');
     expect(cacheText(1500, 1023, true, 1024)).toBe('1023 / 1024 · FULL');
     expect(lastPositionHint(1023, 1024)).toContain('max length - 1 rows plus the token being computed');
@@ -78,14 +78,14 @@ describe('context preview (what the next prompt will hold)', () => {
     expect(p.used).toBe(600);
     expect(p.overflow).toBe(500);
     expect(p.level).toBe('ok');
-    expect(contextNote(p)).toEqual({ text: '+500 tokens: older turns will be dropped', level: 'warn' });
+    expect(contextNote(p)).toEqual({ text: 'Older messages will be left out (500 tokens)', level: 'warn' });
   });
   it('a message that does not fit alone is red, "message too long", and used never exceeds the capacity', () => {
     const p = contextPreview({ total: 5000, kept: 5000, own: 5000, capacity, reserve });
     expect(p.used).toBe(capacity);
     expect(p.tooLong).toBe(true);
     expect(p.level).toBe('full');
-    expect(contextNote(p)).toEqual({ text: 'message too long', level: 'full' });
+    expect(contextNote(p)).toEqual({ text: 'Message too long for this memory', level: 'full' });
     expect(contextPreview({ total: 1008, kept: 1008, own: 1008, capacity, reserve }).tooLong).toBe(true);   // 1008 + 16 > 1023
     expect(contextPreview({ total: 1007, kept: 1007, own: 1007, capacity, reserve }).tooLong).toBe(false);   // 1007 + 16 = 1023
   });
