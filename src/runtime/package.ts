@@ -33,8 +33,9 @@ export interface GraphTable {
 }
 /** One decode block group of a Gemma 4 package: BLOCKs first_block .. first_block + blocks - 1 in one graph (plan.chain.block_groups) */
 export interface GemmaBlockGroup { first_block: number; blocks: number; key: string; graph: string }
-export interface GemmaDecodeTable { head: string; blocks: Record<string, string>; tail: string; flush: Record<string, string>; block_groups?: Record<string, GemmaBlockGroup[]> }
-export interface QwenDecodeTable { head: string; blocks: Record<string, string>; tail: string; flush: string; block_groups?: Record<string, GemmaBlockGroup[]> }
+/** flush: only the staged protocol has flush graphs (the other protocols write the new rows inside the attention graphs) */
+export interface GemmaDecodeTable { head: string; blocks: Record<string, string>; tail: string; flush?: Record<string, string>; block_groups?: Record<string, GemmaBlockGroup[]> }
+export interface QwenDecodeTable { head: string; blocks: Record<string, string>; tail: string; flush?: string; block_groups?: Record<string, GemmaBlockGroup[]> }
 /** One set of graphs of the package: a KV protocol x a compute type (x the staging rows of the staged protocol). Weights are shared by all variants. */
 export interface Variant { id: string; kv_style: 'staged' | 'onehot' | 'tensorScatter' | 'scatterND'; compute_type: 'float32' | 'float16'; staging_rows?: number; scatter_index_type?: 'int32' | 'int64'; value_layout?: 'natural' | 'transposed' }
 export interface VariantGraphs { lm_head: string; decode: Record<string, GraphTable>; prefill: Record<string, Record<string, GraphTable>> }
@@ -45,7 +46,7 @@ export interface Plan {
   graphs: Record<string, VariantGraphs>;
   weights: { attention: string[] | Record<string, string[]>; ffn: string[]; final_norm: string[]; embedding: string[]; head_extra?: string[]; ple_table?: string[] };
   /** the session options the model family runs best with (families/*.json `recommended`): used when the caller does not choose; a group size the package does not contain is already 1 here */
-  recommended?: { blocks_per_graph?: number; prefill_blocks_per_graph?: number; prefill_chunks?: number[]; sampling?: { temperature?: number; top_p?: number; top_k?: number; presence_penalty?: number } };
+  recommended?: { kv_style?: Variant['kv_style']; blocks_per_graph?: number; prefill_blocks_per_graph?: number; prefill_chunks?: number[]; sampling?: { temperature?: number; top_p?: number; top_k?: number; presence_penalty?: number } };
   architecture_kind?: 'gemma4' | 'qwen35';
   vision?: VisionPlan;
   state?: { conv_channels: number; v_heads: number; k_dim: number; v_dim: number; layers: number[] };   // qwen35: the layers that carry a Gated DeltaNet state instead of a KV cache

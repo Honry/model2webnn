@@ -119,7 +119,11 @@ describe('Gemma 4 runtime on a validating mock of WebNN', () => {
     expect(llm.variant.id).toBe('staged-r8-float16');
     expect(weightWrites()).toBe(before);
     expect((await run(llm, prompt.slice(0, 21), 3)).length).toBe(3);
-    await expect(llm.reconfigure({ kvStyle: 'onehot' })).rejects.toThrow(/staged/);
+    for (const kvStyle of ['onehot', 'scatterND', 'tensorScatter'] as const) {   // every KV style is a variant of the package: the weights stay on the device
+      await llm.reconfigure({ kvStyle, chunkSize: 16 });
+      expect(llm.variant.id).toBe(`${kvStyle}-float32`);
+      expect(weightWrites()).toBe(before);
+    }
     await expect(llm.reconfigure({ blocksPerGraph: 6 })).rejects.toThrow(/block groups/);
   });
 

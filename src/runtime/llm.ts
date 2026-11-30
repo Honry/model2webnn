@@ -73,7 +73,8 @@ interface DecodeSet {
   head: Built; block: Built; blocks: Map<string, Built> | null; tail: Built; flush: Built | null; flushes: Map<string, Built> | null; groups: Map<number, Built>; schedule: { first: number; blocks: number; built: Built }[] | null;
 }
 
-/** The variant of the package that matches the options (the default variant when none is asked for). */
+/** The variant of the package that matches the options (the default variant when none is asked for; the same for every model family). Not chosen by the caller: the KV style the family recommends
+ *  (plan.recommended.kv_style, when the package has a variant of it), the compute type and staging rows of the default variant. */
 export function resolveVariant(plan: ModelPackage['plan'], o: SessionOptions): Variant {
   if (o.variant) {
     const found = plan.variants.find((v) => v.id === o.variant);
@@ -81,7 +82,8 @@ export function resolveVariant(plan: ModelPackage['plan'], o: SessionOptions): V
     return found;
   }
   const base = plan.variants.find((v) => v.id === plan.default_variant) as Variant;
-  const kv = o.kvStyle ?? base.kv_style, compute = o.computeType ?? base.compute_type;
+  const recommended = plan.variants.some((v) => v.kv_style === plan.recommended?.kv_style) ? plan.recommended?.kv_style : undefined;
+  const kv = o.kvStyle ?? recommended ?? base.kv_style, compute = o.computeType ?? base.compute_type;
   const rows = o.stagingRows ?? (kv === base.kv_style ? base.staging_rows : plan.variants.find((v) => v.kv_style === kv)?.staging_rows);
   const found = plan.variants.find((v) => v.kv_style === kv && v.compute_type === compute && (kv !== 'staged' || v.staging_rows === rows));
   if (!found) throw new Error(`the package has no graphs for kv style ${kv}${kv === 'staged' ? `, ${rows} staging rows` : ''}, compute type ${compute} (variants: ${plan.variants.map((v) => v.id).join(', ')})`);
@@ -266,7 +268,7 @@ export class LLM {
     const scheduleGraphs = windowed && this.groupSize > 1 ? distinct(wdecode.block_groups?.[String(this.groupSize)].map((e) => e.graph) ?? []) : 0;
     const prefillExpected = (size: number) => (windowed ? 2 + distinct(blockTypes.map((t) => ((table.prefill[key][String(size)] as unknown as { blocks: Record<string, string> }).blocks[t]))) : 3 + groupCount(table.prefill[key][String(size)], this.prefillGroupSize));
     const expected = windowed
-      ? 1 + 2 + (this.groupSize > 1 ? scheduleGraphs : distinct(blockTypes.map((t) => wdecode.blocks[t]))) + distinct(Object.values(wdecode.flush)) + this.chunkSizes.reduce((n, size) => n + prefillExpected(size), 0)
+      ? 1 + 2 + (this.groupSize > 1 ? scheduleGraphs : distinct(blockTypes.map((t) => wdecode.blocks[t]))) + distinct(Object.values(wdecode.flush as Record<string, string>)) + this.chunkSizes.reduce((n, size) => n + prefillExpected(size), 0)
       : 1 + 3 + (this.style === 'staged' ? 1 : 0) + groupCount(decode, this.groupSize) + this.chunkSizes.reduce((n, size) => n + prefillExpected(size), 0);
     const built = new Map<string, Built>();   // window packages: one Built per graph file
     const build = async (path: string, label: string, provider?: (c: any) => ArrayBufferView): Promise<Built> => {
@@ -297,7 +299,7 @@ export class LLM {
       if (this.groupSize > 1) for (const e of wdecode.block_groups?.[String(this.groupSize)] as GemmaBlockGroup[]) schedule.push({ first: e.first_block, blocks: e.blocks, built: await once(e.graph, `decode group ${e.key}`) });
       this.decodeSet = {
         head: await build(decode.head, 'decode head'), block: null as any, blocks: this.groupSize > 1 ? new Map() : await byType(wdecode.blocks, blockTypes, 'decode block'), tail: await build(decode.tail, 'decode tail'),
-        flush: null, flushes: await byType(wdecode.flush, [...new Set(this.pkg.model.layer_types)], 'kv flush'), groups: new Map(), schedule: this.groupSize > 1 ? schedule : null,
+        flush: null, flushes: await byType(wdecode.flush as Record<string, string>, [...new Set(this.pkg.model.layer_types)], 'kv flush'), groups: new Map(), schedule: this.groupSize > 1 ? schedule : null,
       };
     } else {
       this.decodeSet = {

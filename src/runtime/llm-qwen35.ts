@@ -9,15 +9,19 @@
 //    interleaved MRoPE tables (protocol.ts ropeTablesMrope) and decode token i has the rope position i + ropeDelta. Without images everything is as before.
 //  * decode block groups (blocksPerGraph = K > 1, a package built with --blocks-per-graph K): the N - 1 BLOCKs in runs of K, one dispatch per run (plan.chain.block_groups); the inputs of a group graph
 //    are bound by NAME: residual / attention_output of its first block, the shared controls of the full attention layers, and b<j>_ = the weights and the state / caches of block j. Prefill has no groups.
-// Python counterpart (the executable specification): python/m2w/reference/qwen35_runner.py. Only the staged KV protocol exists.
+// Python counterpart (the executable specification): python/m2w/reference/qwen35_runner.py.
+// KV protocols (variant.kv_style, kv-protocol.ts) of the full attention layers: staged (staging buffer + flush graph), onehot / scatterND / tensorScatter (the attention graphs write the new rows into the
+// main cache). The Gated DeltaNet layers do not care: a pad row of a chunk (in front of the last chunk; with tensorScatter in front of the whole prompt, a chunk may be all padding) is a no-op of the
+// recurrence and skipped by the conv state, linearPrefillControls(C, the real rows of the chunk) builds that for every style.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { VisionTower, type PreparedImage } from './vision.js';
 import { checkTensorSize, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
-import type { GenerateOptions, LoadOptions, SessionOptions } from './llm.js';
+import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
+import { decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
 import { openPackage, type GemmaBlockGroup, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type QwenDecodeTable, type Variant } from './package.js';
 import {
-  decodeMasks, decodeSelectors, expandImageTokens, flushSelectors, layerTypesOf, linearPrefillControls, mropePositions, newHalf, planPrefill, prefillMasks, prefillSelectors,
+  decodeMasks, decodeSelectors, expandImageTokens, flushSelectors, layerTypesOf, linearPrefillControls, mropePositions, newHalf, planPrefill,
   ropeTables, ropeTablesMrope, type Detail, type Grid, type Half, type LayoutSpec,
 } from './protocol.js';
 
@@ -26,7 +30,7 @@ type ML = any;
 
 interface Activations { hidden: ML; ropeCos: ML; ropeSin: ML; mask: ML; residuals: ML[]; attentionOutputs: ML[]; finalHidden: ML }
 interface Selectors { keep: ML; select: ML }
-interface PrefillSet { head: Built; blocks: Map<string, Built>; tail: Built; act: Activations; sel: Selectors; validMask: ML; convPerm: ML }
+interface PrefillSet { head: Built; blocks: Map<string, Built>; tail: Built; act: Activations; sel: Selectors | null; indices: ML; validMask: ML; convPerm: ML }   // sel: the one-hot selectors of the chunk (staged / onehot); indices: scatterND
 type Cache = { key: ML; value: ML };
 type LinearState = { conv: ML; rec: ML };
 
@@ -46,12 +50,14 @@ export class Qwen35LLM {
   private weights: Record<string, ML>[] = [];
   private finalGamma!: ML;
   private lmHead!: Built;
-  private decodeSet!: { head: Built; blocks: Map<string, Built>; tail: Built; flush: Built; groups: { first: number; blocks: number; built: Built }[] };
+  private decodeSet!: { head: Built; blocks: Map<string, Built>; tail: Built; flush: Built | null; groups: { first: number; blocks: number; built: Built }[] };
   private prefillSets = new Map<number, PrefillSet>();
   private kv = new Map<number, Cache>(); private kvSpare = new Map<number, Cache>(); private stg = new Map<number, Cache>(); private stgSpare = new Map<number, Cache>();
   private state = new Map<number, LinearState>(); private stateSpare = new Map<number, LinearState>();
   private dec!: Activations;
-  private decodeSel!: Selectors; private flushSel!: Selectors;
+  private decodeSel: Selectors | null = null; private flushSel: Selectors | null = null;   // decodeSel: the staging selectors (staged) or the one-hot selectors of the new row (onehot)
+  private style: KvStyle = 'staged'; private pad = 0;   // pad: the rows in front of the prompt (tensorScatter)
+  private decodeIndices: ML = null; private writeIndexTensor: ML = null;   // scatterND: kv_indices of the decode step; tensorScatter: the first cache row of the dispatch
   private logitsTensor!: ML; private logits!: Half;
   private embed!: { weight: Int8Array; scale: Half };
   private weightTensors: ML[] = []; private stateTensors: ML[] = []; private builtGraphs: ML[] = [];
@@ -93,11 +99,7 @@ export class Qwen35LLM {
 
   private resolve(o: SessionOptions) {
     const plan = this.pkg.plan, key = String(o.maxLength ?? Math.min(...plan.max_lengths));
-    if (o.kvStyle && o.kvStyle !== 'staged') throw new Error('Qwen3.5 packages support the staged KV protocol only');
-    const base = plan.variants.find((v) => v.id === plan.default_variant) as Variant;
-    const compute = o.computeType ?? base.compute_type, rows = o.stagingRows ?? base.staging_rows;
-    const variant = o.variant ? plan.variants.find((v) => v.id === o.variant) : plan.variants.find((v) => v.compute_type === compute && v.staging_rows === rows);
-    if (!variant) throw new Error(`the package has no variant ${o.variant ?? `with compute type ${compute} and ${rows} staging rows`} (it has ${plan.variants.map((v) => v.id).join(', ')})`);
+    const variant = resolveVariant(plan, o);
     const table = plan.graphs[variant.id];
     if (!table.decode[key]) throw new Error(`the package has no graphs for max length ${key} (it has ${plan.max_lengths.join(', ')})`);
     const available = Object.keys(table.prefill[key]).map(Number).sort((a, b) => a - b);
@@ -113,7 +115,7 @@ export class Qwen35LLM {
   }
 
   private adopt(c: ReturnType<Qwen35LLM['resolve']>) {
-    this.maxLength = c.maxLength; this.variant = c.variant; this.chunkSizes = c.sizes; this.P = c.maxLength - 1; this.R = c.variant.staging_rows ?? 0; this.fixedTokens = c.fixedTokens; this.groupSize = c.group;
+    this.maxLength = c.maxLength; this.variant = c.variant; this.chunkSizes = c.sizes; this.P = c.maxLength - 1; this.R = c.variant.staging_rows ?? 0; this.style = c.variant.kv_style; this.fixedTokens = c.fixedTokens; this.groupSize = c.group;
   }
 
   private async createTensor(dataType: string, shape: number[], flags: { writable?: boolean; readable?: boolean } = {}, into = this.stateTensors) {
@@ -193,7 +195,7 @@ export class Qwen35LLM {
       return { name: doc.name, graph, inputs: Object.keys(inputs), outputs: Object.keys(outputs) };
     };
     const kindsNeeded = [...new Set(this.kinds.slice(1))];
-    expected = (this.groupSize > 1 ? new Set((decode.block_groups as Record<string, GemmaBlockGroup[]>)[String(this.groupSize)].map((e) => e.graph)).size : 0) + 1 + 1 + 2
+    expected = (this.groupSize > 1 ? new Set((decode.block_groups as Record<string, GemmaBlockGroup[]>)[String(this.groupSize)].map((e) => e.graph)).size : 0) + 1 + (decode.flush ? 1 : 0) + 2
       + (this.groupSize > 1 ? 0 : kindsNeeded.length) + this.chunkSizes.length * (2 + kindsNeeded.length);
     const blocks = async (paths: Record<string, string>, label: string) => {
       const map = new Map<string, Built>();
@@ -209,13 +211,13 @@ export class Qwen35LLM {
       }
     }
     this.lmHead = await build(table.lm_head, 'lm_head', external);
-    const flush = await build(decode.flush, 'kv flush');
+    const flush = decode.flush ? await build(decode.flush, 'kv flush') : null;   // only the staged protocol has a flush graph
     this.decodeSet = { head: await build(decode.head, 'decode head'), blocks: this.groupSize > 1 ? new Map() : await blocks(decode.blocks, 'decode'), tail: await build(decode.tail, 'decode tail'), flush, groups };
     this.prefillSets = new Map();
     for (const size of this.chunkSizes) {
       const files = table.prefill[key][String(size)] as unknown as GraphTable & { blocks: Record<string, string> }, label = `prefill c${size}`;
       this.prefillSets.set(size, { head: await build(files.head, `${label} head`), blocks: await blocks(files.blocks, label), tail: await build(files.tail, `${label} tail`),
-        act: null as any, sel: null as any, validMask: null, convPerm: null });
+        act: null as any, sel: null, indices: null, validMask: null, convPerm: null });
     }
     this.stats.buildMs = performance.now() - t;
     this.stats.graphBuilds = builds;
@@ -239,7 +241,7 @@ export class Qwen35LLM {
     for (const g of this.builtGraphs) g.destroy?.();
     this.stateTensors = []; this.builtGraphs = [];
     this.kv.clear(); this.kvSpare.clear(); this.stg.clear(); this.stgSpare.clear(); this.state.clear(); this.stateSpare.clear();
-    this.base = this.filled = this.position = 0;
+    this.base = this.filled = this.position = this.pad = 0;
   }
 
   private async allocateState() {
@@ -254,7 +256,7 @@ export class Qwen35LLM {
     for (let l = 0; l < N; l++) {
       if (this.kinds[l] === 'linear_attention') { this.state.set(l, await makeState()); this.stateSpare.set(l, await makeState()); continue; }
       this.kv.set(l, await makeCache(P)); this.kvSpare.set(l, await makeCache(P));
-      this.stg.set(l, await makeCache(R)); this.stgSpare.set(l, await makeCache(R));
+      if (this.style === 'staged') { this.stg.set(l, await makeCache(R)); this.stgSpare.set(l, await makeCache(R)); }
     }
     const activations = async (S: number, columns: number): Promise<Activations> => {
       const a: Activations = { hidden: await this.writable('float16', [1, S, s.hidden]), ropeCos: await this.writable('float16', [1, 1, S, s.head_dim]), ropeSin: await this.writable('float16', [1, 1, S, s.head_dim]),
@@ -268,15 +270,19 @@ export class Qwen35LLM {
       return a;
     };
     const pair = async (rows: number, columns: number): Promise<Selectors> => ({ keep: await this.writable('float16', [1, 1, rows, 1]), select: await this.writable('float16', [1, 1, rows, columns]) });
+    const style = this.style;
     for (const [size, set] of this.prefillSets) {
-      set.act = await activations(size, P + size);
-      set.sel = await pair(P, size);
+      set.act = await activations(size, maskColumns(style, false, false, P, size));
+      set.sel = style === 'staged' || style === 'onehot' ? await pair(P, size) : null;
+      if (style === 'scatterND') set.indices = await this.writable('int32', [1, s.num_kv_heads, size, 3]);
       set.validMask = await this.writable('float16', [1, 1, size, 1]);
       set.convPerm = await this.writable('float16', [1, size + 3, size + 3]);
     }
-    this.dec = await activations(1, P + R);
-    this.decodeSel = await pair(R, 1);
-    this.flushSel = await pair(P, R);
+    this.dec = await activations(1, maskColumns(style, false, true, P, R));
+    this.decodeSel = style === 'staged' ? await pair(R, 1) : style === 'onehot' ? await pair(P, 1) : null;
+    this.decodeIndices = style === 'scatterND' ? await this.writable('int32', [1, s.num_kv_heads, 1, 3]) : null;
+    this.writeIndexTensor = style === 'tensorScatter' ? await this.writable(this.variant.scatter_index_type ?? 'int32', [1]) : null;
+    this.flushSel = style === 'staged' ? await pair(P, R) : null;
     this.logitsTensor = await this.createTensor('float16', [1, 1, s.vocab_padded], { readable: true });
     this.logits = newHalf(s.vocab_padded);
   }
@@ -301,10 +307,14 @@ export class Qwen35LLM {
   private enqueue(size: number, lastChunk: boolean) {
     const decode = size === 0, set = decode ? this.decodeSet : (this.prefillSets.get(size) as PrefillSet), a = decode ? this.dec : (set as PrefillSet).act;
     const plan = this.pkg.plan, N = this.N, attentionNames = plan.weights.attention as Record<string, string[]>, ffnNames = plan.weights.ffn;
+    const stagedDecode = decode && this.style === 'staged';
+    // the selectors of the protocol: staged decode = the staging selectors, scatterND = kv_indices, tensorScatter = kv_write_index, onehot (decode: the new row) / a prefill chunk = rows_to_keep / row_selector
     const sel = decode ? this.decodeSel : (set as PrefillSet).sel;
-    const selectors = decode ? { staging_rows_to_keep: sel.keep, staging_row_selector: sel.select } : { rows_to_keep: sel.keep, row_selector: sel.select };
+    const selectors: Record<string, ML> = this.style === 'tensorScatter' ? { kv_write_index: this.writeIndexTensor }
+      : this.style === 'scatterND' ? { kv_indices: decode ? this.decodeIndices : (set as PrefillSet).indices }
+        : stagedDecode ? { staging_rows_to_keep: (sel as Selectors).keep, staging_row_selector: (sel as Selectors).select } : { rows_to_keep: (sel as Selectors).keep, row_selector: (sel as Selectors).select };
     const controls = decode ? {} : { valid_mask: (set as PrefillSet).validMask, conv_perm: (set as PrefillSet).convPerm };
-    const caches = decode ? this.stg : this.kv, spare = decode ? this.stgSpare : this.kvSpare;
+    const caches = stagedDecode ? this.stg : this.kv, spare = stagedDecode ? this.stgSpare : this.kvSpare;
     const dispatch = (graph: Built, inputs: Record<string, ML>, outputs: Record<string, ML>) => {
       const ins = this.bind(graph, inputs), outs = this.bind(graph, outputs, true);
       if (this.queue) this.queue.push({ label: graph.name, run: () => this.ctx.dispatch(graph.graph, ins, outs), sync: Object.values(outs).find((t: ML) => t.readable) });
@@ -320,7 +330,7 @@ export class Qwen35LLM {
       return {
         rope_cos: a.ropeCos, rope_sin: a.ropeSin, attention_mask: a.mask, ...selectors,
         past_key: (this.kv.get(layer) as Cache).key, past_value: (this.kv.get(layer) as Cache).value,
-        ...(decode ? { staging_key: (this.stg.get(layer) as Cache).key, staging_value: (this.stg.get(layer) as Cache).value } : {}),
+        ...(stagedDecode ? { staging_key: (this.stg.get(layer) as Cache).key, staging_value: (this.stg.get(layer) as Cache).value } : {}),
         ...this.pick(names, layer),
       };
     };
@@ -335,7 +345,7 @@ export class Qwen35LLM {
     // BLOCK i: feed-forward half of layer i + attention half of layer i + 1
     if (decode && this.groupSize > 1) {
       // a block group (decode only): BLOCKs first .. first + blocks - 1 in one dispatch; the inputs are bound by name: b<j>_<name> = block j's weight / state / cache, the rest is shared
-      const shared: Record<string, ML> = { rope_cos: a.ropeCos, rope_sin: a.ropeSin, attention_mask: a.mask, ...selectors };
+      const shared: Record<string, ML> = { rope_cos: a.ropeCos, rope_sin: a.ropeSin, attention_mask: a.mask, ...selectors };   // the controls and selectors are inputs of the group graph, shared by its full attention blocks
       for (const { first, blocks, built } of this.decodeSet.groups) {
         const inputs: Record<string, ML> = { residual: a.residuals[first], attention_output: a.attentionOutputs[first] };
         const outputs: Record<string, ML> = { next_residual: a.residuals[first + blocks], next_attention_output: a.attentionOutputs[first + blocks] };
@@ -436,7 +446,11 @@ export class Qwen35LLM {
     return { plan, prefill, prefillLogits, decode: await readAll(this.dec), decodeLogits };
   }
 
-  private get cacheFull() { return this.position >= this.P; }
+  /** No row left for the next decode step (tensorScatter: the padding rows in front of the prompt are used too). */
+  private get cacheFull() { return this.position + (this.style === 'tensorScatter' ? this.pad : 0) >= this.P; }
+  private writeIndex(row: number) {
+    this.ctx.writeTensor(this.writeIndexTensor, this.variant.scatter_index_type === 'int64' ? BigInt64Array.of(BigInt(row)) : Int32Array.of(row));
+  }
 
   // ------------------------------------------------------------------------------------------------------------------------------- generation
   /** returns the logits of the last prompt token (null: `signal` was aborted before or between the chunks, or between two image encodes) */
@@ -465,24 +479,28 @@ export class Qwen35LLM {
     if (n === 0) throw new Error('empty prompt');
     this.stats.promptTokens = n;
     const plan = this.planFor(n);
-    if (n >= P) throw new Error(`the prompt has ${n} tokens but the KV cache holds ${P}: load the package with a larger max length`);
+    const rowsOfChunks = plan.reduce((x, y) => x + y, 0);
+    if (n >= P || (this.style === 'tensorScatter' && rowsOfChunks > P)) throw new Error(`the prompt has ${n} tokens (${rowsOfChunks} rows of chunks) but the KV cache holds ${P}: load the package with a larger max length`);
     this.stats.prefillPlan = plan;
     this.resetStates();
+    const padTotal = promptPadding(this.style, plan, n);
     let start = 0;
     for (let index = 0; index < plan.length; index++) {
       if (signal?.aborted) return null;
       const C = plan[index], last = index === plan.length - 1, set = this.prefillSets.get(C) as PrefillSet, a = set.act;
-      const valid = Math.min(C, n - start), pad = C - valid, hidden = newHalf(C * s.hidden);
+      const host = prefillHost(s, this.style, P, C, start, n, padTotal, s.num_kv_heads), { valid, pad, first } = host;   // the pad rows are in front of the chunk (the last chunk; tensorScatter: the first chunk(s) of the prompt)
+      const hidden = newHalf(C * s.hidden);
       for (let i = 0; i < valid; i++) {
-        const row = imageRows?.get(start + i);
-        if (row) hidden.set(row, (pad + i) * s.hidden); else this.embedRow(tokens[start + i], hidden, (pad + i) * s.hidden);
+        const row = imageRows?.get(first + i);
+        if (row) hidden.set(row, (pad + i) * s.hidden); else this.embedRow(tokens[first + i], hidden, (pad + i) * s.hidden);
       }
       this.ctx.writeTensor(a.hidden, hidden);
-      this.writeRope(positions ? ropeTablesMrope(s as LayoutSpec & { mrope: { section: number[] } }, positions.map((p) => p.subarray(start, start + valid)), C, pad)
-        : ropeTables(s, Array.from({ length: valid }, (_, i) => start + i), C, pad), a);
-      this.ctx.writeTensor(a.mask, prefillMasks(s, P, C, start, valid)[layerTypesOf(s)[0]]);
-      const { rowsToKeep, rowSelector } = prefillSelectors(P, C, start, valid);
-      this.ctx.writeTensor(set.sel.keep, rowsToKeep); this.ctx.writeTensor(set.sel.select, rowSelector);
+      this.writeRope(positions ? ropeTablesMrope(s as LayoutSpec & { mrope: { section: number[] } }, positions.map((p) => p.subarray(first, first + valid)), C, pad)
+        : ropeTables(s, Array.from({ length: valid }, (_, i) => first + i), C, pad), a);
+      this.ctx.writeTensor(a.mask, host.masks[layerTypesOf(s)[0]]);
+      if (host.selectors && set.sel) { this.ctx.writeTensor(set.sel.keep, host.selectors.rowsToKeep); this.ctx.writeTensor(set.sel.select, host.selectors.rowSelector); }
+      if (host.indices) this.ctx.writeTensor(set.indices, host.indices);
+      if (host.writeIndex !== undefined) this.writeIndex(host.writeIndex);
       const { validMask, convPerm } = linearPrefillControls(C, valid);
       this.ctx.writeTensor(set.validMask, validMask); this.ctx.writeTensor(set.convPerm, convPerm);
       this.enqueue(C, last);
@@ -492,19 +510,19 @@ export class Qwen35LLM {
         if (signal.aborted) return null;
       }
       onProgress?.({ stage: 'prefill', loaded: index + 1, total: plan.length });
-      start += valid;
+      start += this.style === 'tensorScatter' ? C : valid;
     }
-    this.base = n; this.filled = 0; this.position = n; this.ropeDelta = ropeDelta;
+    this.base = n; this.filled = 0; this.position = n; this.ropeDelta = ropeDelta; this.pad = padTotal;
     return this.readLogits();
   }
 
   private flush() {
-    const { rowsToKeep, rowSelector } = flushSelectors(this.P, this.R, this.base);
-    this.ctx.writeTensor(this.flushSel.keep, rowsToKeep); this.ctx.writeTensor(this.flushSel.select, rowSelector);
-    const g = this.decodeSet.flush;
+    const flushSel = this.flushSel as Selectors, { rowsToKeep, rowSelector } = flushSelectors(this.P, this.R, this.base);
+    this.ctx.writeTensor(flushSel.keep, rowsToKeep); this.ctx.writeTensor(flushSel.select, rowSelector);
+    const g = this.decodeSet.flush as Built;
     for (const layer of this.kv.keys()) {
       const main = this.kv.get(layer) as Cache, staging = this.stg.get(layer) as Cache;
-      this.ctx.dispatch(g.graph, this.bind(g, { past_key: main.key, past_value: main.value, new_key: staging.key, new_value: staging.value, rows_to_keep: this.flushSel.keep, row_selector: this.flushSel.select }),
+      this.ctx.dispatch(g.graph, this.bind(g, { past_key: main.key, past_value: main.value, new_key: staging.key, new_value: staging.value, rows_to_keep: flushSel.keep, row_selector: flushSel.select }),
         this.bind(g, { updated_key: (this.kvSpare.get(layer) as Cache).key, updated_value: (this.kvSpare.get(layer) as Cache).value }, true));
       this.swap(this.kv, this.kvSpare, layer);
     }
@@ -515,15 +533,24 @@ export class Qwen35LLM {
     const s = this.pkg.model, { P, R } = this;
     if (this.cacheFull) throw new Error('the KV cache is full');
     let flushMs = 0;
-    if (this.filled === R) { const f = performance.now(); this.flush(); flushMs = performance.now() - f; this.stats.flushes++; }
+    if (this.style === 'staged' && this.filled === R) { const f = performance.now(); this.flush(); flushMs = performance.now() - f; this.stats.flushes++; }
     const t0 = performance.now();
     const pos = this.position, a = this.dec, hidden = newHalf(s.hidden);
     this.embedRow(token, hidden, 0);
     this.ctx.writeTensor(a.hidden, hidden);
     this.writeRope(ropeTables(s, [pos + this.ropeDelta], 1, 0), a);   // after an image the rope position is shifted by ropeDelta; the cache rows and masks use the sequence index
-    this.ctx.writeTensor(a.mask, decodeMasks(s, P, R, pos, this.base, this.filled)[layerTypesOf(s)[0]]);
-    const { rowsToKeep, rowSelector } = decodeSelectors(R, this.filled);
-    this.ctx.writeTensor(this.decodeSel.keep, rowsToKeep); this.ctx.writeTensor(this.decodeSel.select, rowSelector);
+    const type = layerTypesOf(s)[0];
+    if (this.style === 'staged') {
+      this.ctx.writeTensor(a.mask, decodeMasks(s, P, R, pos, this.base, this.filled)[type]);
+      const { rowsToKeep, rowSelector } = decodeSelectors(R, this.filled);
+      this.ctx.writeTensor((this.decodeSel as Selectors).keep, rowsToKeep); this.ctx.writeTensor((this.decodeSel as Selectors).select, rowSelector);
+    } else {
+      const host = decodeHost(s, this.style, P, pos, this.pad, s.num_kv_heads);
+      this.ctx.writeTensor(a.mask, host.masks[type]);
+      if (host.selectors) { this.ctx.writeTensor((this.decodeSel as Selectors).keep, host.selectors.rowsToKeep); this.ctx.writeTensor((this.decodeSel as Selectors).select, host.selectors.rowSelector); }
+      if (host.indices) this.ctx.writeTensor(this.decodeIndices, host.indices);
+      if (host.writeIndex !== undefined) this.writeIndex(host.writeIndex);
+    }
     const t1 = performance.now();
     this.enqueue(0, true);
     if (this.queue) await this.flushQueue();
