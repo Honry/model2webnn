@@ -1001,8 +1001,8 @@
         <tr><td data-tip="builder.build of every subgraph (decode + prefill head / block / tail, flush, lm_head)."><span class="dotted">Build (compile) graphs</span></td><td id="sum-build">–</td></tr>
         <tr><td data-tip="Tokenizer + loading the weights + building, until the page was ready."><span class="dotted">Startup total</span></td><td id="sum-startup">–</td></tr>
         <tr><td data-tip="How many tokens the whole prompt had: the conversation so far + your new message (a picture or video counts with its tokens)."><span class="dotted">Prompt tokens</span></td><td id="sum-prompt">–</td></tr>
-        <tr><td data-tip="Earlier turns are already in the model's memory, so only the new part is processed.&#10;Technical: KV cache reuse (reuse=0 in the URL turns it off)."><span class="dotted">Reused from the previous turn</span></td><td id="sum-reused">–</td></tr>
-        <tr><td data-tip="The tokens of the prompt that were processed now (the rest was reused)."><span class="dotted">Prefilled now</span></td><td id="sum-prefilled">–</td></tr>
+        <tr><td data-tip="Earlier turns are already in the model's memory, so only the new part is processed.&#10;Technical: KV cache reuse (reuse=0 in the URL turns it off)."><span class="dotted">Reused from earlier turns</span></td><td id="sum-reused">–</td></tr>
+        <tr><td data-tip="The tokens that were processed now: your message and the chat format markers (end-of-turn token, role headers, the generation prompt). Everything else came from the model's memory."><span class="dotted">New this turn</span></td><td id="sum-prefilled">–</td></tr>
         <tr><td data-tip="From your message to the first word: host preparation + all prefill dispatches + reading back the logits (with a picture: including the vision encode). Also called time to first token (TTFT)."><span class="dotted">Prefill (TTFT)</span></td><td id="sum-prefill">–</td></tr>
         </tbody>
         <tbody id="sumImages"></tbody>
@@ -1018,6 +1018,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201p"></script>
+<script type="module" src="chat.js?v=20261201q"></script>
 </body>
 </html>

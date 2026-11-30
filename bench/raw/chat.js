@@ -47,7 +47,7 @@ import { createCameraUi } from "./camera-ui.js?v=2";
 import { createFileAttach } from "./file-attach.js?v=3";
 import { createVideoAttach } from "./video-attach.js?v=2";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseFollowups, followupAction, reuseText, reuseTip, reuseAvailability, turnLine } from "./turn-script.js?v=3";
+import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=4";
 import { composeUserText } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=9";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
@@ -1326,6 +1326,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     let model = null;
     const conversation = createConversation(byId("conversation"), { onView: (image, from) => attachments?.view(image, from), jumpButton: byId("jumpLatest") });
     let turnCounter = 0, lastResult = null;
+    const reuseFlags = { reset: false, edited: false };   // what the page knows about a low reuse of the next turn (settings changed / the last message was edited)
     const turns = [];   // { id, text, images: [{ bitmap, name, detail, grid, tokens, ... }], assistant (the answer, also a stopped one), dropped, elements: [message elements] }
     const system = query.get("system") || undefined;   // system=<text>: a system prompt for the whole conversation (packages with a chat format)
     const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -1500,8 +1501,12 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         lastTurn = { used, full, capacity, limit: session.maxLength }; showCache();
         lastResult = result;
         byId("sum-prompt").textContent = String(result.promptTokens);
-        byId("sum-reused").textContent = result.reuse === undefined ? "–" : String(result.reusedTokens ?? 0);
-        byId("sum-prefilled").textContent = result.prefillTokens === undefined ? String(result.promptTokens) : String(result.prefillTokens);
+        const split = result.split, first = !(result.reusedTokens > 0);   // the first prompt has nothing to reuse: no reuse wording, but its parts in the tooltip
+        byId("sum-reused").textContent = first ? "–" : String(result.reusedTokens);
+        const fresh = byId("sum-prefilled"); fresh.textContent = String(split ? split.fresh : result.promptTokens);
+        if (split && !first) { const note = document.createElement("small"); note.textContent = ` (${reuseDetail(split)})`; fresh.append(note); }
+        if (split) byId("sum-prompt").dataset.tip = first ? firstPromptText(split, result.promptTokens) : `${result.promptTokens} tokens: ${result.reusedTokens} from earlier turns + ${split.fresh} new`;
+        else delete byId("sum-prompt").dataset.tip;
         byId("chip-images").hidden = !(result.images ?? []).length && !result.videoTokens; byId("chip-images-v").textContent = result.videoTokens ? `${result.videoTokens} video tok` : `${result.imageTokens ?? 0} tok`;
         renderImageRows(byId("sumImages"), result.images ?? [], packagePeek?.model.vision, result.visionMs);
         return full;
@@ -1522,7 +1527,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         result.prefillMs > 0 && { value: seconds(result.prefillMs), label: "TTFT", kind: "ttft", level: perfLevel("ttft", result.prefillMs), tip: `Time to first token: how long the prompt took to process before the first token appeared.\n${perfLegend("ttft")}` },
         result.tps > 0 && { value: String(rounded(result.tps)), unit: "tokens/s", kind: "speed", level: perfLevel("tps", result.tps), tip: `Decode speed.\n${perfLegend("tps")}\nTechnical: TPOT ${rounded(result.tpotMs)} ms/token` },
         { value: `${result.promptTokens}${visualLabel(result)} + ${result.generated}`, unit: "tokens", kind: "tokens", tip: "Prompt tokens + generated tokens." },
-        reuseText(result) && { label: reuseText(result), kind: "reuse", tip: reuseTip() },
+        result.split && result.reusedTokens > 0 && { label: reuseSummary(result.split, result.reuseReason), kind: "reuse", tip: reuseTipText(result.split) },
         full && { label: "context full: answer cut", warn: true, tip: "The answer stopped because the context (max length) was full." }].filter(Boolean);
 
     /** which turns the next prompt contains: the live history + the new message must fit the cache with the answer reserved; the OLDEST whole turns go first (the system prompt and the newest message never).
@@ -1561,7 +1566,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             const before = model.currentSession?.();
             const session = await model.getSession(maxLength, chunkSize, options);   // (rebuilds the graphs when the options changed since the last turn)
             loadedKey = selectionKey();
-            if (before && session !== before) resetResults();   // another session: the numbers of the old one do not stay
+            if (before && session !== before) { resetResults(); reuseFlags.reset = true; }   // another session: the numbers of the old one do not stay
             showSession(`session: ${session.label}`);
             if (cameraUi?.auto && cameraUi.active) await cameraUi.attachCurrent();   // "send the current camera view with every message"
             const message = { text, files: fileAttach.files.slice(), images: attachments ? attachments.items.slice() : [], videos: videoAttach ? videoAttach.items.slice() : [] };
@@ -1614,7 +1619,15 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
                 onText: (answer, count) => { if (answer) bubble.setProgress(null); bubble.view.set(answer); noteTokens(count); }, onPrefill: (n, m) => onProgress({ stage: "prefill", loaded: n, total: m }), signal: controller.signal });
             bubble.view.flush(); stopLive();
             if (result.stopped && !result.generated) { undo(); setHint("Stopped before the first token: the message is back in the box.", true); return; }
-            turn.assistant = result.text;
+            turn.assistant = result.text; turn.stopped = result.stopped;
+            if (result.reusedTokens !== undefined) {   // what is new this turn: your message + picture / video tokens + the chat format markers (the rest of the prompt came from the memory)
+                const yours = countText(userText(turn)).tokens, imageTokens = turn.images.reduce((n, image) => n + image.tokens, 0), videoTokens = turn.videos.reduce((n, video) => n + countText(video.prompt).tokens, 0);
+                result.split = reuseSplit({ promptTokens: result.promptTokens, reusedTokens: result.reusedTokens, userTokens: yours, imageTokens, videoTokens });
+                const previous = turns[turns.indexOf(turn) - 1];
+                result.reuseReason = reuseReason({ turn: turns.length, reuseOn: reuseToggle.checked, supported: reuseAvailability({ kvStyle: kvStyleSelect.value, slidingCache: packagePeek?.plan?.profile?.sliding_cache }).available, fresh: result.split.fresh, yourTokens: yours + imageTokens + videoTokens,
+                    trimmed: plan.dropped.length > 0, edited: reuseFlags.edited, reset: reuseFlags.reset, stopped: !!previous?.stopped });
+            }
+            reuseFlags.reset = reuseFlags.edited = false;
             const full = showRunResult(result, session);
             bubble.setNote(full ? CACHE_CUT_NOTE : null, "cut");   // the answer ran into the end of the cache: say so at the end of the message
             bubble.setMeta(turnMeta(result, full), result.stopped ? "stopped" : full ? "full" : "");
@@ -1640,7 +1653,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     };
     const redoLast = async (newText = null) => {
         if (!takeBackLast()) return false;
-        if (newText !== null) promptBox.value = newText;
+        if (newText !== null) { promptBox.value = newText; reuseFlags.edited = true; }
         await send();
         return true;
     };
@@ -1649,7 +1662,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         for (const button of document.querySelectorAll(".conversation button.act")) button.remove();
         const last = turns.at(-1), live = !byId("livePanel").hidden;
         if (!last || last.assistant === undefined || live) return;
-        const off = busy || generating, regenerate = actionButton("refresh", "Regenerate", () => redoLast()), edit = actionButton("pencil", "Edit and resend", () => { if (takeBackLast()) { promptBox.focus(); } });
+        const off = busy || generating, regenerate = actionButton("refresh", "Regenerate", () => redoLast()), edit = actionButton("pencil", "Edit and resend", () => { if (takeBackLast()) { reuseFlags.edited = true; promptBox.focus(); } });
         regenerate.disabled = edit.disabled = off;
         last.bubble?.element.querySelector(".answer-bar")?.append(regenerate);
         last.elements[0]?.prepend(edit);
