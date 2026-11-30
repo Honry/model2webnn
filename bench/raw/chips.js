@@ -44,7 +44,11 @@ export function chipGroup(select, { variant = "chips", format = defaultFormat, l
             const text = el("span", "cg-text"); text.append(el("span", "cg-main", shown.main));
             if (shown.sub) text.append(el("span", "cg-sub", shown.sub));
             button.append(text);
-            for (const tag of shown.tags ?? []) button.append(el("span", `cg-tag${tag === "recommended" ? " star" : ""}`, tag === "recommended" ? "★" : tag));
+            for (const tag of shown.tags ?? []) {
+                const chip = el("span", `cg-tag${tag === "recommended" ? " star" : ""}`);
+                if (tag === "camera" || tag === "image") { const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use"); svg.setAttribute("class", "ic"); use.setAttribute("href", `#i-${tag}`); svg.append(use); chip.append(svg); }   // a small icon in front of the image / camera tag
+                chip.append(tag === "recommended" ? "★" : tag); button.append(chip);
+            }
             if (shown.title) button.title = shown.title;
             if (shown.tip) button.dataset.tip = shown.tip;   // the shared tooltip of the page (data-tip: several lines, the technical one last)
             button.disabled = select.disabled;

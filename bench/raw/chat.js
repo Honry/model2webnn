@@ -36,10 +36,10 @@ import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=4";
 import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=15";
-import { chipGroup, formats } from "./chips.js?v=5";
+import { chipGroup, formats } from "./chips.js?v=6";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=2";
-import { createLiveUi } from "./live-ui.js?v=5";
+import { createLiveUi } from "./live-ui.js?v=6";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=6";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
@@ -140,6 +140,7 @@ const END_OF_TEXT_TOKENS = new Set([151645, 151643]);                   // <|im_
 // Page helpers: readable log + structured result line (the result file is read by the benchmark scripts)
 // ---------------------------------------------------------------------------------------------------------------------
 const byId = (id) => document.getElementById(id);
+const modelName = (label) => String(label).split(/\s+·\s+/)[0];   // "Qwen3.5-4B · text · image · camera" -> "Qwen3.5-4B": the parts after the name are tags
 const pageStartTime = performance.now();
 const seconds = (milliseconds) => (milliseconds / 1000).toFixed(1) + " s";
 const rounded = (value) => Math.round(value * 10) / 10;
@@ -966,7 +967,7 @@ async function run() {
     // model: the built-in hand-written Qwen3-4B graphs (all options) or a package written by `m2w compile` (see chat-package.js); a different model reloads the page
     const modelSelect = byId("modelSelect");
     const packages = (await listPackages()).filter((entry) => !entry.dev || query.get("dev") === "1" || entry.id === modelId);
-    modelSelect.add(new Option("Qwen3-4B · built-in (all options)", "js"));
+    modelSelect.add(new Option("Qwen3-4B · built-in · text", "js"));
     const devEntries = packages.filter((entry) => entry.dev);   // experiments and test models (?dev=1, or the one the URL names): their own group at the end
     for (const entry of packages) if (!entry.dev) modelSelect.add(new Option(entry.label, entry.id));
     if (devEntries.length) {
@@ -1057,8 +1058,8 @@ async function run() {
             } });
             if (parseLiveParams(query).camera !== "off") cameraUi.start();   // camera=1 (or live) opens the preview at load
         }
-        byId("pageTitle").textContent = packageEntry.label;
-        document.title = `${packageEntry.label} · WebNN chat`;
+        byId("pageTitle").textContent = modelName(packageEntry.label);   // the name only: the parts after it are tags (text, image, camera)
+        document.title = `${modelName(packageEntry.label)} · WebNN chat`;
         packageInfo = `compiled by m2w (${peek.index.compiler}), target ${peek.index.target}`;
     }
     const sessionSummary = () => {   // what the next generation uses: the loaded session, else the option selects
@@ -1083,7 +1084,17 @@ async function run() {
         if (computeTypeSelect.value && computeTypeSelect.value !== "float32") parts.push(computeTypeSelect.value);
         byId("advancedSummary").textContent = parts.length ? `· ${parts.join(" · ")}` : "";
     };
+    // the one filled primary button of the Session card: Load model while nothing is loaded, Apply options only while the session options differ from the loaded session; else a quiet secondary button
+    let loadedKey = null;
+    const selectionKey = () => JSON.stringify([+maxLengthSelect.value, chunkGroup ? chunkGroup.selection() : [], +blocksSelect.value, +prefillBlocksSelect.value, kvStyleSelect.value, +stagingRowsSelect.value, computeTypeSelect.value]);
+    const renderLoadButton = () => {
+        const button = byId("loadButton"), needed = !model || selectionKey() !== loadedKey;
+        button.classList.toggle("primary", needed);
+        button.querySelector(".lbl").textContent = model ? "Apply options" : "Load model";
+        button.title = model ? (needed ? "Reload the model with the settings above. The downloaded files stay." : "The model is loaded with these settings.") : "";
+    };
     const updateOptionControls = () => {
+        renderLoadButton();
         updateAdvancedSummary();
         showSession(sessionSummary());
         if (packageMode && !model) updatePipelineSession(byId("pipelineBody"), packagePeek, { blocksPerGraph: +blocksSelect.value || 1, prefillBlocksPerGraph: +prefillBlocksSelect.value || +blocksSelect.value || 1, kvStyle: kvStyleSelect.value, stagingRows: +stagingRowsSelect.value, chunks: chunkGroup.selection().join(" / "), pastLength: +maxLengthSelect.value - 1 });   // before the first load: what the options on the page would build
@@ -1262,7 +1273,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const showError = (error, phase) => { const { summary, detail } = plainError(error, { phase, memory: looksLikeMemoryError(error) }); setHint(summary, true, detail); return { summary, detail }; };
     const baseHint = () => (packageMode && packageChatFormat ? "Every message re-reads the whole conversation: TTFT grows with the history."
         : packageMode ? "This package has no chat format: every message is answered on its own." : "The built-in Qwen3-4B answers every message on its own (no history); pick another model for a conversation.") + (model ? "" : " The first Send loads the model.");
-    byId("emptyModel").textContent = packageMode ? packageEntry.label : "Qwen3-4B (built-in)";
+    byId("emptyModel").textContent = packageMode ? modelName(packageEntry.label) : "Qwen3-4B";
     setHint(baseHint());
     const liveTurns = () => (model?.multiTurn ? turns.filter((turn) => !turn.dropped) : []);   // what the next prompt contains (the dropped turns stay on the screen only)
     // camera frames in the history: only the newest N stay as pictures (Advanced), older ones are replaced by one line so that the prompt does not grow with every message
@@ -1389,7 +1400,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             setMetric("metric-startup", (startupMs / 1000).toFixed(1), "s", firstLoad ? `incl. weights; graphs built in ${seconds(model.sharedBuildMs + session.buildMs)}` : reused ? "already loaded" : `reload, weights kept; graphs ${seconds(session.buildMs)}`);
             byId("loadedLabel").textContent = "Loaded";   // the full session is the tooltip and the session line of the details
             byId("loadedLabel").title = packageMode ? session.label : `max length ${maxLength}, chunk ${session.chunkSizes.join("+")}, kv ${kvStyle}${stagedKv ? ` (${stagingRows} rows)` : ""}, ${computeType}, blocks/graph ${blocksPerGraph}${prefillBlocksPerGraph !== blocksPerGraph ? ` (prefill ${prefillBlocksPerGraph})` : ""}`;
-            byId("loadButton").querySelector(".lbl").textContent = "Apply"; byId("loadButton").title = "Reload the model with the settings above. The downloaded files stay.";
+            loadedKey = selectionKey();   // the Load button turns into a quiet "Apply options" (renderLoadButton, from setBusy)
             setStatus("ready"); progressUi.done();
             if (pendingPreset !== null && presetCache.get(pendingPreset)?.text === promptBox.value) { promptBox.value = presetText(pendingPreset); pendingPreset = null; scheduleContext(); }   // a long preset chosen before the load: counted again with the real tokenizer
             refreshPresets();
@@ -1459,6 +1470,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             const { maxLength, chunkSize, maxNewTokens: explicit, options } = selected();
             const before = model.currentSession?.();
             const session = await model.getSession(maxLength, chunkSize, options);   // (rebuilds the graphs when the options changed since the last turn)
+            loadedKey = selectionKey();
             if (before && session !== before) resetResults();   // another session: the numbers of the old one do not stay
             showSession(`session: ${session.label}`);
             if (cameraUi?.auto && cameraUi.active) await cameraUi.attachCurrent();   // "send the current camera view with every message"
