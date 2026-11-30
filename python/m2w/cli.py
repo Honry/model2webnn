@@ -42,7 +42,8 @@ def cmd_rebuild_graphs(args) -> int:
 def cmd_refresh_vision(args) -> int:
     from .compile import refresh_vision_spec
 
-    print("updated" if refresh_vision_spec(args.package, args.model, endpoint=args.endpoint, cache_dir=args.cache_dir) else "nothing to add: the package has video input already")
+    if refresh_vision_spec(args.package, args.model, endpoint=args.endpoint, cache_dir=args.cache_dir):   # (it says itself why it changed nothing)
+        print("updated")
     return 0
 
 
@@ -137,7 +138,7 @@ def main(argv=None) -> int:
     def graph_options(sp, defaults=True):
         """The graph variants of a package: kv style x staging rows (staged only) x compute type; the first of each list is the default. Weights are shared by all variants."""
         sp.add_argument("--max-length", type=int, nargs="+", default=[1024] if defaults else None, help="KV cache capacities to build graphs for (static shapes)")
-        sp.add_argument("--chunk", type=int, nargs="+", default=[64] if defaults else None, help="prefill chunk sizes (several: the runtime plans the chunk sequence of a prompt)")
+        sp.add_argument("--chunk", type=int, nargs="+", default=None, help="prefill chunk sizes (several: the runtime plans the chunk sequence of a prompt); default: " + ("the family's recommended set (64 256; Qwen3.5: 64 128)" if defaults else "the chunks the package has"))
         keep = "" if defaults else " (default: the variants the package has)"
         sp.add_argument("--kv-style", nargs="+", choices=["staged", "onehot", "tensorScatter", "scatterND"], default=["staged"] if defaults else None,
                         help="KV cache protocols, the same for every model family (see plan.json kv_protocols and docs/models/kv-styles.md)" + keep)
@@ -210,7 +211,7 @@ def main(argv=None) -> int:
     v.add_argument("--steps", type=int, default=6, help="greedy tokens to compare")
     v.add_argument("--token-ids", help="comma separated prompt token ids (instead of --prompt; for models without a tokenizer)")
     v.add_argument("--max-length", type=int, default=0, help="0 = the smallest max length of the package")
-    v.add_argument("--chunk", type=int, nargs="+", default=None, help="prefill chunk sizes to use (default: the smallest chunk of the package); several = planned per prompt")
+    v.add_argument("--chunk", type=int, nargs="+", default=None, help="prefill chunk sizes to use (default: the package's recommended chunks, else its smallest); several = planned per prompt")
     v.add_argument("--variant", nargs="+", default=None, help="graph variants to run (default: the default variant of the package); 'all' = every variant")
     v.add_argument("--blocks-per-graph", type=int, default=1, help="run the decode graphs with K blocks each (the package must contain them)")
     v.add_argument("--prefill-blocks-per-graph", type=int, default=1, help="the same for the prefill graphs")

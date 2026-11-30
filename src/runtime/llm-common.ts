@@ -20,7 +20,7 @@ export interface Built { name: string; graph: ML; inputs: string[]; outputs: str
 
 /**
  * The progress of the weight download of a load. The files are read lazily (a few ahead of the upload, graphs are built in between): check() first asks the local cache which of them it holds, counts
- * those as loaded from the start and emits the first event; file() then reports every read. `loaded` never goes down and (with a cache that holds the files) never below the cached bytes.
+ * those as loaded from the start and emits the first event; file() then reports every read. `loaded` never goes down and (with a cache that holds the files) never below the cached bytes; `fromCache` does not count a file that was downloaded after all.
  */
 export function downloadTracker(files: { file: string; bytes: number }[], progress: Progress) {
   const loaded = new Map<string, number>(), cachedBytes = new Map<string, number>(), total = files.reduce((s, f) => s + f.bytes, 0);
@@ -41,6 +41,7 @@ export function downloadTracker(files: { file: string; bytes: number }[], progre
     file(file: string, l: number, cached?: boolean): void {
       loaded.set(file, Math.max(loaded.get(file) ?? 0, l));
       if (cached) cachedBytes.set(file, Math.max(cachedBytes.get(file) ?? 0, l));
+      else if (cached === false) cachedBytes.delete(file);   // counted as cached by check(), but it was downloaded after all (the entry was gone or invalid): not from the cache
       emit(file);
     },
   };

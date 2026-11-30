@@ -70,7 +70,7 @@ export interface PackageIndex { format: string; version: number; compiler: strin
 /** stage: package | download | cache | embedding | build | weights | vision | video | state | ready | prefill. `loaded` / `total`: bytes for download, graphs for build, layers for weights / vision, chunks for prefill. `fromCache`: bytes of the download that came from the local cache.
  *  download: the weight files are read lazily (a few ahead of the upload, the graphs are built in between), so the runtime first asks the local cache which of them it holds (PackageSource.coverage, sizes only,
  *  no file is read) and emits ONE event { stage: 'download', loaded: cached bytes, total: all weight bytes, fromCache: cached bytes, message: 'checked the local cache' } before the first read: loaded == total
- *  = everything is on this device. The later download events count the cached files as loaded from the start: `loaded` never goes down and never falls below the cached bytes (fully cached: loaded == total in every event).
+ *  = everything is on this device. The later download events count the cached files as loaded from the start: `loaded` never goes down and never falls below the cached bytes (fully cached: loaded == total in every event). A file counted as cached that is downloaded after all (the entry vanished) leaves `fromCache`.
  *  cache: { stage: 'cache', message: 'could not store <file> in the local cache (storage full?)' }, at most once per load: the browser refused to keep a downloaded file (quota, private mode), the model is downloaded again next time.
  *  video: Qwen35LLM encodes a video group by group before the prefill: { stage: 'video', message: 'video 1 of 2: group 3 of 8', loaded: groups done, total: the groups of all the videos of the prompt }, once with
  *  loaded 0 before the first group and after every group; the prefill chunks follow as { stage: 'prefill' }. */
@@ -224,7 +224,8 @@ export class CachedSource implements PackageSource {
       const file = await (await (await this.directory(false)).getFileHandle(name)).getFile();
       if (file.size === info.bytes) { progress?.(file.size, file.size, true); return file.arrayBuffer(); }   // a hit counts as loaded at once, flagged as cached
     } catch { /* not cached */ }
-    const data = await this.inner.bytes(path, progress, info.bytes);
+    const data = await this.inner.bytes(path, progress && ((l, total) => progress(l, total, false)), info.bytes);
+    progress?.(data.byteLength, data.byteLength, false);   // cached: false = read from the inner source (a file the coverage check counted as cached, but that is gone, is not from the cache); also for a source that reports no progress
     try {
       const directory = await this.directory(true);
       const writable = await (await directory.getFileHandle(name, { create: true })).createWritable();

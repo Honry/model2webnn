@@ -159,7 +159,7 @@ class Qwen35Runner:
         info = next(v for v in plan["variants"] if v["id"] == (variant or plan["default_variant"]))
         table = plan["graphs"][info["id"]]
         L = max_length or min(plan["max_lengths"])
-        sizes = sorted(chunk_sizes or [min(int(c) for c in table["prefill"][str(L)])])
+        sizes = sorted(chunk_sizes or protocol.default_chunk_sizes(plan, table["prefill"][str(L)]))   # not given: plan.recommended.prefill_chunks (what the browser runs), else the smallest
         load = lambda path: serialize.load(package / path)   # noqa: E731
         d = table["decode"][str(L)]
         decode = {"head": load(d["head"]), "tail": load(d["tail"]), "blocks": {k: load(p) for k, p in d["blocks"].items()}}
@@ -307,7 +307,7 @@ class Qwen35Runner:
             pads = {s.vision["image_token_id"]: "image", s.vision.get("video_token_id", -1): "video"}
             runs = vision_runs(tokens, pads, {kind: [key_of(e) for e in es] for kind, es in entries.items()})
         self.prompt, n = list(tokens), len(tokens)
-        lcp = self._reuse_point(tokens, runs, reuse)
+        lcp = self._reuse_point(tokens, runs, reuse)   # (nothing is changed yet: every check below may still raise, and a failed prefill must leave the runner as it was)
         m = n - lcp   # the tokens to prefill
         plan = plan or self.plan(m)
         if sum(plan) < m or sum(plan[:-1]) >= m:
@@ -325,7 +325,9 @@ class Qwen35Runner:
             for r in range(len(embeds)):
                 rows[start + r] = embeds[r]
         if lcp:
-            self._roll_back(lcp)   # (the linear states were restored by _reuse_point)
+            if lcp != len(self.cache.tokens):   # an edit / regenerate: the linear states of the snapshot at the cut
+                self.conv, self.rec = (dict(d) for d in self.snapshots[lcp])
+            self._roll_back(lcp)
         else:
             self.reset()
         self.reused = lcp
@@ -351,16 +353,13 @@ class Qwen35Runner:
 
     def _reuse_point(self, tokens: list, runs: list, reuse: bool) -> int:
         """How many leading tokens the caches AND the linear-attention states hold. The states advance with every token: a continuation (the whole cache is a prefix of the prompt) needs nothing, otherwise the
-        states at the cut are needed: the largest snapshot position <= the common prefix (restored here), else nothing is reused."""
+        states at the cut are needed: the largest snapshot position <= the common prefix, else nothing is reused. Does not change the runner (prefill restores the snapshot after its checks)."""
         if not reuse or self.style == "tensorScatter":
             return 0
         lcp = self.cache.match(tokens, runs)
         if lcp and lcp != len(self.cache.tokens):
             usable = [p for p in self.snapshots if p <= lcp]
             lcp = max(usable, default=0)
-            if lcp:
-                conv, rec = self.snapshots[lcp]
-                self.conv, self.rec = dict(conv), dict(rec)
         return lcp
 
     def _roll_back(self, lcp: int) -> None:

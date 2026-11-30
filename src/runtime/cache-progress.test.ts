@@ -136,6 +136,21 @@ describe('the download progress of a load', () => {
     expect(last(d)?.fromCache).toBe(total - sizes[0] - sizes[1]);   // the two re-downloaded files do not count as from the cache
   });
 
+  it('a file the check counted as cached but that is downloaded after all does not stay in fromCache', async () => {
+    const { root } = setup();
+    await load('tiny-package', 'llm', []);
+    const directory = await cacheDirectory(root, 'tiny-package');
+    const events: Event[] = [];
+    installMockBuilder();
+    const options = { context: new MockContext(), cache: true, onProgress: (e: Event) => { events.push(e); if (e.message === 'checked the local cache') directory.files.clear(); } };   // the entries vanish after the check (evicted)
+    const llm: any = await LLM.load(sourceOf('tiny-package'), options as any);
+    llm.destroy();
+    const d = downloads(events), total = d[0].total as number;
+    expect(d[0]).toMatchObject({ loaded: total, fromCache: total });   // what the check saw
+    expect(last(d)).toMatchObject({ loaded: total, fromCache: 0 });    // what really came from the cache
+    for (let i = 1; i < d.length; i++) expect(d[i].loaded as number).toBeGreaterThanOrEqual(d[i - 1].loaded as number);
+  });
+
   it('a source without a cache (a plain URL / directory source) emits no cache check', async () => {
     const events: Event[] = [];
     installMockBuilder();

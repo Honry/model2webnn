@@ -495,6 +495,14 @@ def resolve_blocks_per_graph(spec: arch.ModelSpec, blocks_per_graph) -> tuple:
     return (1, k) if k > 1 else (1,)
 
 
+def default_chunks(spec: arch.ModelSpec, max_lengths, sliding_cache: str = "full") -> tuple:
+    """The prefill chunk sizes of a build that names none: the family's recommended set that fits the smallest max length (the short suffix of a later chat turn runs the small chunk), else 64.
+    A window cache keeps 64: its ring is window + the largest chunk rows."""
+    rec = [int(c) for c in arch.recommended_session(spec).get("prefill_chunks", [])] if sliding_cache != "window" else []
+    fit = sorted({c for c in rec if c < min(max_lengths)})
+    return tuple(fit) if fit else (64,)
+
+
 def recommended_for(spec: arch.ModelSpec, plan: dict) -> dict:
     """plan.recommended: the family's recommendation, restricted to what this package contains (a group size that was not built falls back to 1)."""
     rec = arch.recommended_session(spec)
@@ -661,11 +669,12 @@ def _vision_options(spec: arch.ModelSpec, weights: str, grids, compute_type: str
     return {"weights": weights, "grids": [tuple(g) for g in (grids or V.DEFAULT_GRIDS)], "compute_type": compute_type}
 
 
-def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=(64,), kv_styles=("staged",), staging_rows=(64,), compute_types=("float32",), blocks_per_graph=None,
+def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=None, kv_styles=("staged",), staging_rows=(64,), compute_types=("float32",), blocks_per_graph=None,
                   prefill_blocks_per_graph=(1,), merge_projections: bool = True, lm_head_format: str = "int8-sym", search: bool = True, workers: int = 4,
                   endpoint: Optional[str] = None, cache_dir=None, progress: Callable[[str], None] = print, vision: bool = True, vision_weights: str = "int8g128",
                   vision_grids=None, vision_compute_type: str = "float32", sliding_cache: str = "full") -> Path:
     """Graph variants = kv_styles x staging_rows (staged only) x compute_types; the first one is the default variant. Weights are shared by all variants.
+    `chunks` (prefill chunk sizes): not given = the family's recommended set (default_chunks: 64 + 256 for Qwen3 / Aion / Gemma 4, 64 + 128 for Qwen3.5), so plan.recommended.prefill_chunks is in the package.
     `sliding_cache` "window": the sliding-attention layers keep a ring of window + chunk rows instead of the whole max length (staged protocol only; see the design note).
     A Qwen3.5 checkpoint with a vision tower gets the image tower too (images only): `vision_weights` int8 | int8g128 | int4 | float16, `vision_grids` the (grid_h, grid_w) presets in patches
     (default vision.DEFAULT_GRIDS), `vision_compute_type` of its graphs; vision=False leaves it out."""
@@ -682,6 +691,7 @@ def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=(64,), kv_
     vision_opt = _vision_options(spec, vision_weights, vision_grids, vision_compute_type)
     blocks_per_graph = resolve_blocks_per_graph(spec, blocks_per_graph)
     _check_lengths(spec, max_lengths, progress)
+    chunks = tuple(chunks) if chunks else default_chunks(spec, max_lengths, sliding_cache)
     if spec.builder == "gemma4" and any(k > 1 for k in prefill_blocks_per_graph):   # before the (long) quantization
         raise ValueError("block groups of Gemma 4 packages are for decode only: prefill blocks per graph must be 1")
     hybrid = spec.builder in ("gemma4", "qwen35")
@@ -726,6 +736,7 @@ def rebuild_graphs(package_dir, *, max_lengths=None, chunks=None, kv_styles=None
     index_old = json.loads((out / "m2w.json").read_text(encoding="utf-8"))
     spec = arch.ModelSpec.from_dict(json.loads((out / "model.json").read_text(encoding="utf-8")))
     manifest = json.loads((out / "weights" / "manifest.json").read_text(encoding="utf-8"))
+    chunks_given = bool(chunks)
     max_lengths, chunks = tuple(max_lengths or old["max_lengths"]), tuple(chunks or old["prefill_chunks"])
     blocks_per_graph = tuple(blocks_per_graph) if blocks_per_graph is not None else tuple(old.get("blocks_per_graph", [1]))   # not given: keep the groups the package has
     prefill_blocks_per_graph = tuple(prefill_blocks_per_graph) if prefill_blocks_per_graph is not None else tuple(old.get("prefill_blocks_per_graph", [1]))
@@ -746,6 +757,9 @@ def rebuild_graphs(package_dir, *, max_lengths=None, chunks=None, kv_styles=None
     tokenizer_files = [Path(f).name for f in index_old.get("tokenizer", [])]
     index = _write_index(out, spec, index_old.get("source", ""), plan, manifest, index_old.get("chat_format"), tokenizer_files)
     progress(f"rewrote the graphs of {out}: variants {', '.join(index['summary']['variants'])}")
+    missing = [c for c in default_chunks(spec, max_lengths, plan["profile"].get("sliding_cache", "full")) if c not in chunks]
+    if not chunks_given and missing:   # the chunks of the package are kept; the family's recommended set needs these too
+        progress(f"note: the package has no prefill chunk {', '.join(map(str, missing))} that the family recommends (plan.recommended.prefill_chunks): add them with --chunk {' '.join(map(str, sorted(set(chunks) | set(missing))))}")
     return out
 
 
@@ -792,7 +806,11 @@ def refresh_vision_spec(package_dir, model: str, *, endpoint: Optional[str] = No
     source = hub.resolve_model(model, cache_dir=cache_dir, endpoint=endpoint, weights=False)
     fresh = arch.spec_from_config(json.loads((source / "config.json").read_text(encoding="utf-8")), None, _load_preprocessor(source))
     added = {k: fresh.vision[k] for k in ("video_token_id", "video_prompt") if k in fresh.vision}
-    if not added or all(spec.vision.get(k) == v for k, v in added.items()):
+    if not added:
+        progress(f"nothing to add: the source config of {model} has no video_token_id / video prompt (a checkpoint without video input)")
+        return False
+    if all(spec.vision.get(k) == v for k, v in added.items()):
+        progress(f"nothing to add: the package has video input already ({added})")
         return False
     spec.vision.update(added)
     (out / "model.json").write_text(json.dumps(spec.to_dict(), indent=1), encoding="utf-8", newline="\n")

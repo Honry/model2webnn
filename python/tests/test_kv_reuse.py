@@ -116,6 +116,8 @@ def test_prompt_cache_match():
     cache.commit([1, 7, 7, 7, 7, 2, 3], runs)
     assert cache.match([1, 7, 7, 7, 7, 2, 3, 4], vision_runs([1, 7, 7, 7, 7, 2, 3, 4], {7: "image"}, {"image": ["aa"]})) == 7
     assert cache.match([1, 7, 7, 7, 7, 2, 3, 4], vision_runs([1, 7, 7, 7, 7, 2, 3, 4], {7: "image"}, {"image": ["bb"]})) == 1
+    with pytest.raises(ValueError):   # no pixels, no key: no identity (two such pictures must not match)
+        vision_key(None)
     assert vision_key(np.ones((2, 3))) == vision_key(np.ones((2, 3))) != vision_key(np.zeros((2, 3)))
     # text that holds the same token ids as a cached picture is not that picture (the check runs both ways)
     assert cache.match([1, 7, 7, 7, 7, 2, 3, 4], []) == 1
@@ -314,3 +316,65 @@ def test_a_video_of_turn_one_is_not_encoded_again(qwen_package, style):
         token = int(np.argmax(want))
         got, want = runner.step(token), full.step(token)
         same_logits(got, want, ("decode", k))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# a prefill that raises changes nothing (the linear states were rewound to a snapshot before the checks: a retry took the "continuation" path on rewound states)
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("family", FAMILIES)
+def test_a_prefill_that_raises_leaves_the_runner_as_it_was(make, family):
+    runner = make(family, "staged", (16, 32) if family == "qwen35" else (16,))
+    turn1 = tokens_of(45, 1)
+    _, sampled, _ = generate(runner, turn1, 6)
+    cached = list(runner.cache.tokens)
+    too_long = turn1[:40] + tokens_of(300, 5)   # the common prefix is inside the cache (an edit: Qwen3.5 rewinds to a snapshot) but the prompt does not fit
+    with pytest.raises(ValueError):
+        runner.prefill(too_long)
+    assert runner.cache.tokens == cached
+    nxt = cached + tokens_of(6, 9)   # the continuation of what the runner really holds
+    got = runner.prefill(nxt)
+    assert runner.reused == len(cached)
+    full = make(family, "staged", (16, 32) if family == "qwen35" else (16,))
+    same_logits(got, full.prefill(nxt, reuse=False), family)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the default chunk plan: plan.recommended.prefill_chunks, in the compiler default, the runners and verify (what the browser runs)
+# ---------------------------------------------------------------------------------------------------------------------
+def test_default_chunks_of_a_build(generic_package, gemma_package, qwen_package):
+    assert C.default_chunks(generic_package[1], (1024, 2048)) == (64, 256)
+    assert C.default_chunks(gemma_package[2], (1024,)) == (64, 256)
+    assert C.default_chunks(qwen_package[2], (1024,)) == (64, 128)
+    assert C.default_chunks(generic_package[1], (128,)) == (64,)   # 256 does not fit a cache of 128 rows
+    assert C.default_chunks(generic_package[1], (64,)) == (64,)
+    assert C.default_chunks(gemma_package[2], (1024,), "window") == (64,)   # a window ring holds window + the largest chunk rows
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_runners_and_verify_use_the_recommended_chunks(tmp_path, generic_package, gemma_package, qwen_package, family):
+    import shutil
+
+    from m2w.verify import verify_package
+
+    if family == "generic":
+        src, spec, hf, cls = generic_package[0], generic_package[1], generic_package[0].parent / "hf", PackageRunner
+    elif family == "gemma4":
+        src, hf, spec, cls = gemma_package[0], gemma_package[1], gemma_package[2], Gemma4Runner
+    else:
+        src, hf, spec, cls = qwen_package[0], qwen_package[1], qwen_package[2], Qwen35Runner
+    pkg = tmp_path / "pkg"
+    shutil.copytree(src, pkg)
+    plan = json.loads((pkg / "plan.json").read_text())
+    sizes = sorted(plan["prefill_chunks"])
+    assert "prefill_chunks" not in plan["recommended"]
+    runner = cls.from_package(pkg, spec, variant="staged-r8-float32")
+    assert runner.sizes == [sizes[0]]   # no recommendation: the smallest chunk
+    plan["recommended"]["prefill_chunks"] = sizes + [4096]   # sizes the package lacks are ignored
+    (pkg / "plan.json").write_text(json.dumps(plan))
+    runner = cls.from_package(pkg, spec, variant="staged-r8-float32")
+    assert runner.sizes == sizes
+    assert cls.from_package(pkg, spec, variant="staged-r8-float32", chunk_sizes=[sizes[-1]]).sizes == [sizes[-1]]   # an explicit choice wins
+    ids = tokens_of(40, 3)
+    assert verify_package(pkg, str(hf), prompt="", steps=3, token_ids=ids, variants=["staged-r8-float32"], skip_float_reference=True) == 0
+    done = json.loads((pkg / "verification.json").read_text())
+    assert done["chunks"] == sizes and done["chunk"] == sizes[0]   # verify ran the chunk plan of the browser: several chunks planned per prompt

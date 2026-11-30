@@ -134,6 +134,14 @@ def flush_selectors(P: int, R: int, base: int, wrap: bool = False):
 # ---------------------------------------------------------------------------------------------------------------------
 # prefill planning (several chunk sizes)
 # ---------------------------------------------------------------------------------------------------------------------
+def default_chunk_sizes(plan: dict, available) -> list:
+    """The prefill chunk sizes used when the caller gives none: plan.recommended.prefill_chunks that exist in `available` (the chunk sizes of the graphs at the max length in use), else the smallest chunk.
+    The same rule as the TypeScript runtimes (the chunk plan of the browser)."""
+    have = sorted(int(c) for c in available)
+    chosen = [int(c) for c in (plan.get("recommended") or {}).get("prefill_chunks", []) if int(c) in have]
+    return sorted(set(chosen)) or [have[0]]
+
+
 def plan_prefill(sizes, token_count: int, fixed_tokens: int = 200) -> list:
     """The chunk sizes to use for a prompt of `token_count` tokens: every chunk but the last is full, the last one is left-padded (tensorScatter: the first
     chunk holds the padding). A dispatch costs fixed_tokens + size 'token units' (the int4 weights are dequantized again by every dispatch); minimises the

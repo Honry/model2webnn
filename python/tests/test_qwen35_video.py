@@ -166,4 +166,19 @@ def test_refresh_vision_adds_the_video_tokens_to_an_older_package(package, tmp_p
     assert C.refresh_vision_spec(copy, str(tmp_path / "hf"), progress=lambda m: None) is True
     assert {k: json.loads((copy / "model.json").read_text())["vision"][k] for k in want} == want == {"video_token_id": 291, "video_prompt": "<|vision_start|><|video_pad|><|vision_end|>"}
     assert any(f["path"] == "model.json" and f["bytes"] == (copy / "model.json").stat().st_size for f in json.loads((copy / "m2w.json").read_text())["files"])
-    assert C.refresh_vision_spec(copy, str(tmp_path / "hf"), progress=lambda m: None) is False
+    said = []
+    assert C.refresh_vision_spec(copy, str(tmp_path / "hf"), progress=said.append) is False
+    assert said and "already" in said[0]   # the package has the fields
+    # a source config without video_token_id: another message (nothing to add from it)
+    import shutil as _sh
+    _sh.copytree(tmp_path / "hf", tmp_path / "hf_novideo")
+    config = json.loads((tmp_path / "hf_novideo" / "config.json").read_text())
+    config.pop("video_token_id", None)
+    (tmp_path / "hf_novideo" / "config.json").write_text(json.dumps(config))
+    model = json.loads((copy / "model.json").read_text())
+    for k in want:
+        model["vision"].pop(k)
+    (copy / "model.json").write_text(json.dumps(model, indent=1))
+    said = []
+    assert C.refresh_vision_spec(copy, str(tmp_path / "hf_novideo"), progress=said.append) is False
+    assert said and "no video_token_id" in said[0] and "already" not in said[0]

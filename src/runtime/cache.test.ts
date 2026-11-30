@@ -35,13 +35,14 @@ describe('CachedSource', () => {
     expect(calls.length).toBe(1);
   });
 
-  it('reports a hit as loaded at once and flagged as cached (a miss reports what the source reports)', async () => {
+  it('reports a hit as loaded at once and flagged as cached (a miss is flagged as not cached, once it is read)', async () => {
     setup();
     const calls: string[] = [], content = { value: bytesOf(1, 2, 3, 4) }, events: [number, number, boolean | undefined][] = [];
     const source = new CachedSource(inner(content, calls));
     source.setFiles([{ path: 'weights/a.bin', bytes: 4, sha256: 'aaaa'.repeat(16) }]);
     await source.bytes('weights/a.bin', (l, t, cached) => events.push([l, t, cached]));
-    expect(events).toEqual([]);   // the fake inner source reports nothing
+    expect(events).toEqual([[4, 4, false]]);   // the fake inner source reports nothing itself: the end of the read is reported as not from the cache
+    events.length = 0;
     await source.bytes('weights/a.bin', (l, t, cached) => events.push([l, t, cached]));
     expect(events).toEqual([[4, 4, true]]);
   });

@@ -22,6 +22,7 @@ from .reference.gemma4_ref import Gemma4Reference
 from .reference.gemma4_runner import Gemma4Runner
 from .reference.graph_runner import PackageRunner
 from .reference.package_reader import PackageReader
+from .reference import protocol
 from .reference.qwen35_runner import Qwen35PackageReader, Qwen35Runner
 from .reference.transformer_ref import ReferenceModel
 
@@ -49,7 +50,7 @@ def verify_package(package: Path, source: str, *, prompt: str, steps: int, max_l
     spec = arch.ModelSpec.from_dict(json.loads((package / index["model"]).read_text()))
     plan = json.loads((package / index["plan"]).read_text())
     max_length = max_length or min(plan["max_lengths"])
-    chunks = list(chunks) if chunks else [min(c for c in plan["prefill_chunks"] if c <= max_length - 1)]
+    chunks = list(chunks) if chunks else protocol.default_chunk_sizes(plan, [c for c in plan["prefill_chunks"] if c <= max_length - 1])   # the browser's default chunk plan (plan.recommended.prefill_chunks), else the smallest
     ids = [v["id"] for v in plan["variants"]]
     wanted = ids if variants and "all" in variants else list(variants or [plan["default_variant"]])
     for v in wanted:

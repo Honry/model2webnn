@@ -106,7 +106,7 @@ class PackageRunner:
         info = next(v for v in plan["variants"] if v["id"] == (variant or plan["default_variant"]))
         table = plan["graphs"][info["id"]]
         L = max_length or min(plan["max_lengths"])
-        sizes = sorted(chunk_sizes or [min(int(c) for c in table["prefill"][str(L)])])
+        sizes = sorted(chunk_sizes or protocol.default_chunk_sizes(plan, table["prefill"][str(L)]))   # not given: plan.recommended.prefill_chunks (what the browser runs), else the smallest
         load = lambda path: serialize.load(package / path)   # noqa: E731
         decode_files = table["decode"][str(L)]
         windowed = plan["profile"].get("sliding_cache") == "window"

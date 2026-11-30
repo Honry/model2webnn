@@ -249,6 +249,27 @@ describe('Qwen3.5: the linear-attention states', () => {
     expect(outputsOf(context, tensors)).toBe(4);   // still not written after the restore
   });
 
+  it('a dispatch that throws during a prefill hands the frozen state tensors back: none is lost (live + pool + the snapshots = every tensor made)', async () => {
+    const { llm, context } = await load('qwen35', 'tiny-qwen35-package');
+    const x = llm as any;
+    let made = 0;
+    const makeState = x.makeState.bind(x);
+    x.makeState = async () => { made++; return makeState(); };
+    const accounted = () => new Set<any>([...x.liveStates(), ...x.pool, ...[...x.snapshots.values()].flatMap((snap: Map<number, any>) => [...snap.values()])]).size;
+    await run(llm, prompt1, { maxNewTokens: 3 });
+    const before = context.dispatch;
+    let armed = true, after = 0;
+    context.dispatch = ((graph: any, inputs: any, outputs: any) => { if (armed && x.held.size > 0 && after++ === 5) throw new Error('device lost'); return before.call(context, graph, inputs, outputs); }) as any;
+    // a new prompt: it freezes the states before its last chunk, the linear layers of that chunk swap them out of the rotation, then a dispatch fails
+    await expect(run(llm, [...prompt1].reverse(), { maxNewTokens: 3 })).rejects.toThrow(/device lost/);
+    armed = false;
+    expect(x.held.size).toBe(0);
+    expect(accounted()).toBe(2 * x.state.size + made);   // every tensor made after the load is live, in the pool or in a snapshot
+    await run(llm, prompt1, { maxNewTokens: 3 });   // the next prompt is a full prefill and works
+    expect(llm.stats.reusedTokens).toBe(0);
+    expect(accounted()).toBe(2 * x.state.size + made);
+  });
+
   it('a continuation needs no snapshot: the states are the live ones', async () => {
     const { llm } = await load('qwen35', 'tiny-qwen35-package');
     const x = llm as any;

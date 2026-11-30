@@ -594,6 +594,7 @@ export class Qwen35LLM {
     if (lcp) { if (restore) this.restoreStates(restore); this.rollBack(lcp); this.releaseSnapshots(); }
     else { this.releaseSnapshots(); this.cache.reset(); this.resetStates(); }
     const reusable = reuse && this.style !== 'tensorScatter', snapshots = new Map<number, Snapshot>();
+    this.snapshots = snapshots;   // owned by the instance from the start: a prefill that throws (resetCache in generate) hands the frozen tensors back to the pool
     if (reusable) await this.ensurePool();
     const padTotal = promptPadding(this.style, plan, n);
     let start = lcp;

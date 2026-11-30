@@ -16,7 +16,9 @@ def common_prefix(a: list, b: list) -> int:
 
 
 def vision_key(patches) -> str:
-    """the identity of an image / temporal group: a hash of its (float16) patches"""
+    """the identity of an image / temporal group: a hash of its (float16) patches (a picture without pixel data has no identity of its own: pass its key)"""
+    if patches is None:
+        raise ValueError("a picture / group without pixel data needs its key (entry[2])")
     return hashlib.sha1(np.ascontiguousarray(patches, np.float16).tobytes()).hexdigest()
 
 
