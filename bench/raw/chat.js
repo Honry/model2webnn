@@ -38,8 +38,8 @@ import { plainStatus, plainError, withTechnical, approxWords } from "./plain-tex
 import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=15";
 import { chipGroup, formats } from "./chips.js?v=5";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
-import { createCameraUi } from "./camera-ui.js?v=1";
-import { createLiveUi } from "./live-ui.js?v=4";
+import { createCameraUi } from "./camera-ui.js?v=2";
+import { createLiveUi } from "./live-ui.js?v=5";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=6";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
@@ -996,7 +996,7 @@ async function run() {
     computeTypeSelect.value = computeType;
     kvStyleSelect.value = kvStyle; stagingRowsSelect.value = urlSessionOptions.stagingRows; blocksSelect.value = urlSessionOptions.blocksPerGraph;
     prefillBlocksSelect.value = urlSessionOptions.prefillBlocksPerGraph || 0; chunkSizesInput.value = urlSessionOptions.chunkSizes.join(",");
-    let chunkGroup = null, cameraUi = null, liveUi = null, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
+    let chunkGroup = null, cameraUi = null, liveUi = null, closeCamOptions = () => {}, offerSmaller = () => {}, packageControls = null, attachments = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
     // the image tower (a package that has one): loaded with the model, a picture attached to a message gets the grid preset the runtime chooses from its size and the Detail level; graphs of a preset are built on first use.
     // URL: visionGrids=24x24,16x24 (advanced: only these presets may be chosen)   vision=0 | visionGrids=none (load no image tower)   detail=auto|low|high   image=<url> (attached to the first message)   question=<text> (the message; with autoRun it is sent)   tab=vision (kept: autoRun then needs image=)
     const visionSetting = () => {   // true: every preset of the package | [[h, w], ...] the override | null: no image tower
@@ -1042,7 +1042,7 @@ async function run() {
             const override = visionSetting(), detail = ["low", "auto", "high"].includes(query.get("detail")) ? query.get("detail") : "auto";
             attachments = createAttachments({ byId, overlays, log, spec: peek.model.vision, presets: override === true ? peek.plan.vision.presets.map((p) => p.grid) : override, detail,
                 onChange: () => attachmentsChanged(), onDetail: () => syncUrl(), setText: (text) => { byId("prompt").value = text; byId("promptPreset").value = "custom"; attachmentsChanged(); } });
-            cameraUi = createCameraUi({ byId, attachments, log, onChange: () => attachmentsChanged(), onClose: () => liveUi?.show(false) });   // the camera: a snapshot is a picture like any other
+            cameraUi = createCameraUi({ byId, attachments, log, onChange: () => attachmentsChanged(), onClose: () => { liveUi?.show(false); closeCamOptions(); } });   // the camera: a snapshot is a picture like any other
             const visionSpec = peek.model.vision;
             liveUi = createLiveUi({ byId, camera: cameraUi, attachments, params: parseLiveParams(query), log, host: {   // the live mode: captions of the latest camera frame, no history (live-ui.js, live-loop.js)
                 ensureLoaded: async () => { if (!model) await loadModel(); return !!model; },
@@ -1171,7 +1171,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     chipGroup(modelSelect, { variant: "rows", format: formats.model, label: "Model" });
     chipGroup(deviceSelect, { variant: "segmented", format: (option) => ({ main: option.textContent }), label: "Device" });
     chipGroup(maxLengthSelect, { format: formats.maxLength, label: "Max length" });
-    chipGroup(byId("keepFramesSelect"), { label: "Camera frames kept" });
+    chipGroup(byId("keepFramesSelect"), { variant: "segmented", label: "Camera frames kept" });
     chunkGroup = chipGroup(chunkSizeSelect, { label: "Prefill chunks", multi: { input: chunkSizesInput } });
     for (const [select, label] of [[blocksSelect, "Decode blocks per graph"], [prefillBlocksSelect, "Prefill blocks per graph"], [computeTypeSelect, "Compute type"], [kvStyleSelect, "KV update"], [stagingRowsSelect, "Staging rows"]]) chipGroup(select, { label });
     chipGroup(presetSelect, { label: "Prompt preset", format: (option) => ({ main: option.textContent, title: option.title || presets[+option.value]?.text?.slice(0, 120) || "" }) });
@@ -1234,6 +1234,16 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     };
     presetSelect.addEventListener("change", () => { if (!presetPanel.hidden) closePresets(); });   // a chip was chosen: the text is in the box
     window.addEventListener("resize", () => { if (!presetPanel.hidden) placePresets(); });
+    // the camera options: one popover above the composer (Camera, Messages, Live)
+    const camOptions = byId("camOptions"), camOptionsButton = byId("camOptionsButton");
+    const placeCamOptions = () => placePopover(camOptions, { anchor: camOptionsButton, avoid: byId("composer"), bounds: document.querySelector(".main"), top: document.querySelector(".topbar").getBoundingClientRect().bottom + 8, width: 460 });
+    closeCamOptions = () => { camOptions.hidden = true; camOptionsButton.setAttribute("aria-expanded", "false"); overlays.release("camoptions"); };
+    camOptionsButton.onclick = () => {
+        if (!camOptions.hidden) { closeCamOptions(); return; }
+        overlays.open("camoptions", { close: closeCamOptions, contains: (target) => !!target.closest?.("#camOptions, #camOptionsButton") });
+        camOptions.hidden = false; camOptionsButton.setAttribute("aria-expanded", "true"); placeCamOptions();
+    };
+    window.addEventListener("resize", () => { if (!camOptions.hidden) placeCamOptions(); });
     const autosize = () => { promptBox.style.height = "auto"; promptBox.style.height = Math.min(promptBox.scrollHeight, 220) + "px"; };
     promptBox.addEventListener("input", autosize);
 

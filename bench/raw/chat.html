@@ -343,14 +343,30 @@
   .live-caption[data-kind=error] { color: var(--red); font-size: var(--fs-m); }
   .live-pills { display: flex; flex-wrap: wrap; gap: 4px 6px; }
   #lv-latency { --c: var(--m-ttft); } #lv-fpm { --c: var(--m-speed); } #lv-dropped { --c: var(--warn); } #lv-skipped { --c: var(--m-tokens); }
-  .live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
-  .live-set { display: inline-flex; align-items: center; gap: 8px; }
-  .live-set .k { font-size: var(--fs-xs); color: var(--text2); }
-  .live-set .cg-item { min-height: 26px; padding: 0 9px; font-size: var(--fs-s); }
   .iconbtn.go { color: var(--on-grad); background: var(--grad); }
   .iconbtn.go:hover:not(:disabled) { background: var(--grad-hover); box-shadow: var(--glow); }
+  .shutter { display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%; background: var(--surface2); color: var(--text); transition: background .15s, box-shadow .15s; }
+  .shutter .ic { width: 22px; height: 22px; }
+  .shutter:hover { background: var(--main-1); color: var(--accent2); }
+  .live-switch { gap: 7px; font-weight: 600; color: var(--text); }
+  .live-switch .ic { color: var(--accent2); }
+  .live-controls { display: flex; align-items: center; gap: 6px; }
+  .live-controls #liveHistoryCount { margin-left: 3px; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+  .live-controls #liveHistoryButton { display: inline-flex; align-items: center; gap: 3px; width: auto; padding: 0 8px; }
+  .live-historybox { max-height: 130px; overflow-y: auto; }
+  .cam-options { width: min(460px, calc(100vw - 24px)); padding: 6px 18px 14px; }
+  .opt-group { padding-top: 12px; }
+  .opt-group[hidden] + .opt-group { margin-top: 0; border-top: 0; }
+  .opt-group + .opt-group { margin-top: 12px; border-top: 1px solid var(--line); }
+  .opt-group h3 { margin: 0; font-size: var(--fs-m); font-weight: 600; color: var(--text); }
+  .opt-group .fine { margin: 2px 0 8px; }
+  .opt-group .opt { margin-left: -8px; }
+  .opt-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .opt-row .k { flex: none; min-width: 78px; font-size: var(--fs-s); font-weight: 600; color: var(--text); }
+  .opt-row .cg { flex: 1; min-width: 0; }
+  .opt-row .cg-segmented .cg-item { flex: 1 1 auto; padding: 2px 8px; font-size: var(--fs-s); white-space: nowrap; }
+  .opt-row .input { flex: 1; min-width: 0; }
   .live-more > summary { cursor: pointer; font-size: var(--fs-s); color: var(--text2); }
-  .live-instruction { display: flex; gap: 6px; margin-top: 6px; }
   .live-history { margin: 6px 0 0; padding: 0; list-style: none; max-height: 110px; overflow-y: auto; font-size: var(--fs-s); }
   .live-history li { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; border-top: 1px solid var(--line); }
   .live-history time { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -605,6 +621,7 @@
   <symbol id="i-stack" viewBox="0 0 24 24"><path d="M12 3L3 8l9 5 9-5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5" transform="translate(0 -1)"/></symbol>
   <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/></symbol>
   <symbol id="i-skip" viewBox="0 0 24 24"><path d="M5 5l9 7-9 7V5zM18 5v14"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></symbol>
   <!-- status states -->
   <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></symbol>
@@ -671,10 +688,6 @@
         <select id="kvStyleSelect" hidden aria-label="KV update"></select>
         <div class="fl">Staging rows<i class="tip" data-tip="Tokens between flushes of the staging buffer (staged only).">i</i></div>
         <select id="stagingRowsSelect" hidden aria-label="Staging rows"></select>
-        <div class="vision-only" hidden>
-          <div class="fl">Camera frames kept<i class="tip" data-tip="How many of the newest camera views stay in the conversation. Older views are replaced by one line, so the prompt does not grow with every message.&#10;Technical: every kept view costs its image tokens (see the Detail tooltip) in each later prompt.">i</i></div>
-          <select id="keepFramesSelect" hidden aria-label="Camera frames kept"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
-        </div>
         <div class="fl" id="fixedLabel">Fixed at page load</div>
         <div id="fixedOptions"></div>
       </div>
@@ -705,13 +718,12 @@
         <div class="cam-view"><video id="camVideo" playsinline muted></video><div id="camError" class="cam-error" hidden></div></div>
         <div class="cam-side">
           <div class="cam-bar">
-            <button id="camCapture" class="iconbtn solid" type="button" aria-label="Take a picture" data-tip="Take a picture&#10;The frame is added to your message like an attached picture; the camera stays on."><svg class="ic"><use href="#i-capture"/></svg></button>
-            <label class="opt" id="camAutoLabel" data-tip="Send the current camera view with every message. Only the newest views stay in the conversation (see Advanced)."><input type="checkbox" id="camAuto"><svg class="ic"><use href="#i-camera"/></svg> Send camera view</label>
-            <button id="camLive" class="iconbtn" type="button" aria-pressed="false" aria-label="Live view" data-tip="Live view&#10;The model describes what the camera sees, again and again. The captions are not added to the chat."><svg class="ic"><use href="#i-live"/></svg></button>
+            <button id="camCapture" class="shutter" type="button" aria-label="Take a picture" data-tip="Take a picture&#10;The frame is added to your message like an attached picture; the camera stays on."><svg class="ic"><use href="#i-capture"/></svg></button>
+            <label class="opt live-switch" data-tip="Live view&#10;The model describes what the camera sees, again and again. The captions are not added to the chat."><input type="checkbox" id="camLive"><svg class="ic"><use href="#i-live"/></svg> Live</label>
             <span class="grow"></span>
+            <button id="camOptionsButton" class="iconbtn" type="button" aria-expanded="false" aria-label="Camera options" data-tip="Camera options"><svg class="ic"><use href="#i-sliders"/></svg></button>
             <button id="camClose" class="iconbtn" type="button" aria-label="Close the camera" data-tip="Close the camera"><svg class="ic"><use href="#i-close"/></svg></button>
           </div>
-          <div id="camDevices" class="cg" hidden></div>
           <p class="fine cam-note">Frames are processed in your browser and are not uploaded.</p>
           <div id="livePanel" class="livepanel" hidden>
             <div id="liveCaption" class="live-caption" aria-live="polite"></div>
@@ -724,16 +736,10 @@
             <div id="livePrep" class="lp" hidden><div class="lp-bar"><i class="pulse" style="width:100%"></i></div><div class="lp-caption">Preparing live view…</div></div>
             <div class="live-controls">
               <button id="liveStart" class="iconbtn solid go" type="button" data-state="idle" aria-label="Start" data-tip="Start the live view"><svg class="ic"><use href="#i-play"/></svg></button>
-              <button id="liveStop" class="iconbtn solid" type="button" aria-label="Stop" data-tip="Stop the live view"><svg class="ic"><use href="#i-stop"/></svg></button>
-              <div class="live-set"><span class="k">Speed</span><select id="liveSpeedSelect" hidden aria-label="Live speed"></select></div>
+              <button id="liveStop" class="iconbtn" type="button" aria-label="Stop" data-tip="Stop the live view"><svg class="ic"><use href="#i-stop"/></svg></button>
+              <button id="liveHistoryButton" class="iconbtn" type="button" aria-expanded="false" aria-label="Caption history" data-tip="Caption history"><svg class="ic"><use href="#i-history"/></svg><span id="liveHistoryCount"></span></button>
             </div>
-            <div class="live-controls">
-              <div class="live-set"><span class="k">Interval</span><select id="liveIntervalSelect" hidden aria-label="Live interval"></select></div>
-              <div class="live-set"><span class="k">Length</span><select id="liveLengthSelect" hidden aria-label="Caption length"></select></div>
-              <label class="opt" data-tip="Skip a frame when the scene has not changed since the last caption."><input type="checkbox" id="liveSkip"> Skip unchanged</label>
-            </div>
-            <details class="live-more"><summary>Instruction</summary><div class="live-instruction"><input id="liveQuestion" class="input" aria-label="Live instruction"><button id="liveReset" class="iconbtn" type="button" aria-label="Reset the instruction" data-tip="Reset to the default instruction"><svg class="ic"><use href="#i-close"/></svg></button></div></details>
-            <details class="live-more"><summary>Captions <span id="liveHistoryCount"></span></summary><ol id="liveHistory" class="live-history"></ol></details>
+            <div id="liveHistoryBox" class="live-historybox" hidden><ol id="liveHistory" class="live-history"></ol></div>
           </div>
         </div>
       </section>
@@ -851,6 +857,29 @@
   </figure>
 </div>
 <div class="drawer-backdrop" id="drawerBackdrop"></div>
+<!-- camera options: one popover with three groups (Camera, Messages, Live); the defaults are good, most users never open it -->
+<div class="perf-panel cam-options" id="camOptions" hidden role="dialog" aria-label="Camera options">
+  <div class="opt-group" hidden>
+    <h3>Camera</h3>
+    <p class="fine">Which camera to use.</p>
+    <div id="camDevices" class="cg cg-rows"></div>
+  </div>
+  <div class="opt-group">
+    <h3>Messages</h3>
+    <p class="fine">Attach the camera view to what you send. Only the newest views stay in the conversation.</p>
+    <label class="opt" data-tip="Send the current camera view with every message."><input type="checkbox" id="camAuto"> Send camera view with each message</label>
+    <div class="opt-row"><span class="k">Keep the last</span><select id="keepFramesSelect" hidden aria-label="Camera frames kept"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></div>
+  </div>
+  <div class="opt-group">
+    <h3>Live</h3>
+    <p class="fine">The model describes what the camera sees, again and again. Captions are not added to the chat.</p>
+    <div class="opt-row"><span class="k">Speed</span><select id="liveSpeedSelect" hidden aria-label="Live speed"></select></div>
+    <div class="opt-row"><span class="k">Interval</span><select id="liveIntervalSelect" hidden aria-label="Live interval"></select></div>
+    <label class="opt" data-tip="Skip a frame when the scene has not changed since the last caption."><input type="checkbox" id="liveSkip"> Skip unchanged</label>
+    <div class="opt-row"><span class="k">Instruction</span><input id="liveQuestion" class="input" aria-label="Live instruction"><button id="liveReset" class="iconbtn" type="button" aria-label="Reset the instruction" data-tip="Reset to the default instruction"><svg class="ic"><use href="#i-close"/></svg></button></div>
+    <details class="live-more"><summary>More</summary><div class="opt-row"><span class="k">Caption length</span><select id="liveLengthSelect" hidden aria-label="Caption length"></select></div></details>
+  </div>
+</div>
 <!-- sample prompts: a popover above the composer; #promptPreset stays the hidden source of truth (chips.js draws the chips) -->
 <div class="perf-panel preset-panel" id="presetPanel" hidden>
   <div class="perf-head"><b>Sample prompts</b><span class="grow"></span></div>
@@ -889,6 +918,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261130q"></script>
+<script type="module" src="chat.js?v=20261130s"></script>
 </body>
 </html>

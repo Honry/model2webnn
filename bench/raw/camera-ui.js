@@ -39,7 +39,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
         devicesBox.replaceChildren();
         let list = [];
         try { list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput"); } catch { /* labels need a permission: not available */ }
-        devicesBox.hidden = list.length < 2;
+        devicesBox.hidden = list.length < 2; const group = devicesBox.closest(".opt-group"); if (group) group.hidden = list.length < 2;   // the Camera group of the options only with several cameras
         list.forEach((device, index) => {
             const chip = el("button", "cg-item", device.label || `Camera ${index + 1}`); chip.type = "button";
             const on = device.deviceId === deviceId || (!deviceId && stream?.getVideoTracks()[0]?.getSettings().deviceId === device.deviceId);

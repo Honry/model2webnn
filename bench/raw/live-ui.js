@@ -42,9 +42,9 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         for (const option of lengthSelect.options) option.dataset.tip = `A caption is at most ${LIVE_LENGTHS[option.value]} tokens.`;
         for (const option of intervalSelect.options) option.dataset.tip = +option.value === 0 ? "A new caption starts as soon as the last one is done." : `At most one caption every ${INTERVAL_LABELS[option.value]}.`;
     };
-    chipGroup(speedSelect, { label: "Speed", format: (o) => ({ main: o.textContent, tip: o.dataset.tip }) });
-    chipGroup(intervalSelect, { label: "Interval", format: (o) => ({ main: o.textContent, tip: o.dataset.tip }) });
-    chipGroup(lengthSelect, { label: "Caption length", format: (o) => ({ main: o.textContent, tip: o.dataset.tip }) });
+    chipGroup(speedSelect, { variant: "segmented", label: "Speed", format: (o) => ({ main: o.textContent, tip: o.dataset.tip }) });
+    chipGroup(intervalSelect, { variant: "segmented", label: "Interval", format: (o) => ({ main: o.textContent, tip: o.dataset.tip }) });
+    chipGroup(lengthSelect, { variant: "segmented", label: "Caption length", format: (o) => ({ main: o.textContent, tip: o.dataset.tip }) });
 
     // ---- the captions
     const setCaption = (text, kind = "") => { caption.textContent = text; caption.dataset.kind = kind; };
@@ -130,7 +130,7 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         get open() { return shown; },
         get loop() { return loop; },
         show(on) {
-            shown = !!on; panel.hidden = !shown; liveToggle.setAttribute("aria-pressed", String(shown));
+            shown = !!on; panel.hidden = !shown; liveToggle.checked = shown;
             if (shown) { speedTips(); } else api.stop();
         },
         async start() {
@@ -164,9 +164,11 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
     intervalSelect.addEventListener("change", () => loop?.setInterval(+intervalSelect.value));
     skipBox.addEventListener("change", () => { loop?.setSkipUnchanged(skipBox.checked); loop?.invalidate(); });
     byId("liveReset").onclick = () => { questionBox.value = ""; questionBox.focus(); loop?.invalidate(); };
-    liveToggle.onclick = () => api.show(!shown);
+    liveToggle.onchange = () => { if (liveToggle.checked) { api.show(true); api.start(); } else api.show(false); };   // the Live switch: on = show the panel and start, off = stop and hide
+    const historyButton = byId("liveHistoryButton"), historyBox = byId("liveHistoryBox");
+    historyButton.onclick = () => { historyBox.hidden = !historyBox.hidden; historyButton.setAttribute("aria-expanded", String(!historyBox.hidden)); };
     startButton.onclick = () => { if (loop?.state === "running") api.pause("paused"); else if (loop?.state === "paused") api.resume(); else api.start(); };
-    stopButton.onclick = () => api.stop();
+    stopButton.onclick = () => api.show(false);   // Stop closes the live view (the Live switch turns off); Start again with the switch
     stopButton.disabled = true;
     document.addEventListener("visibilitychange", () => { if (document.hidden) api.pause("hidden"); });
     return api;
