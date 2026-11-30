@@ -3,9 +3,10 @@
 // (generate takes the whole conversation: options.turns, the pictures of all its turns in options.images, a signal to stop).
 // What a package offers is fixed when it is compiled (max lengths, prefill chunks, graph variants = KV protocol x compute type x staging rows, blocks per graph): the page offers exactly that,
 // and a change of any session option rebuilds the graphs of the loaded model (LLM.reconfigure) while the weights stay on the device.
-import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversation, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
+import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversation, withoutPixels, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
 
 import { withTechnical, approxWords } from "./plain-text.js?v=5";
+import { alignGroups, usesConversation } from "./turn-script.js?v=6";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);
@@ -103,9 +104,11 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
     const format = pkg.chatFormat, stop = new Set(pkg.model.eos_token_ids);
     let llm = null, current = null;
     // KV cache reuse across turns (docs/models/kv-reuse.md): the conversation is kept as the ids that were really fed (Conversation), so that every turn's prompt starts with what the KV cache holds and the runtime prefills only the new part.
-    // `convIds` = the page's turn ids of the answered turns the Conversation holds; when the page's history is not exactly those turns plus a new one (older turns were dropped, a new chat) the prompt is rendered from text once.
-    let conversation = null, convSystem = "", convIds = [];
-    const resetConversation = () => { llm?.resetCache?.(); conversation?.clear(); convIds = []; };
+    // `groups` is aligned 1:1 with the Conversation's turns: the page-turn ids each of them holds (a turn that was rendered from text together with its history holds all of them). The page's history continues the Conversation only
+    // when it is exactly the first groups; a regenerate / edit of the last message pops the groups after it; anything else (dropped turns, a new chat, camera frames left out) renders the history from text once.
+    let conversation = null, convSystem = "", groups = [];
+    const liteImages = new WeakMap(), liteVideos = new WeakMap();   // picture bitmap / frame list -> its prepared form without pixels (the key stays): the tower skips it while its tokens are in the KV cache
+    const resetConversation = () => { llm?.resetCache?.(); conversation?.clear(); groups = []; };
     const model = pkg.model, cacheLayers = (model.kv_producer?.length ? model.kv_producer.filter((p) => p < 0).length : model.num_layers) - model.layer_types.filter((t) => t === "linear_attention").length;
     document.querySelectorAll(".layerCount").forEach((e) => (e.textContent = model.num_layers));
     document.querySelectorAll(".layerCountMinusOne").forEach((e) => (e.textContent = model.num_layers - 1));
@@ -146,7 +149,8 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         } };
         const reused = !!llm;
         report({ stage: "begin", fresh: !llm });   // a load (download + upload) or a reconfigure (graphs only)
-        if (llm) { await llm.reconfigure(session); conversation?.clear(); convIds = []; }   // other graphs: the cache starts empty
+        current = null;   // a failed load / reconfigure (out of memory) leaves no usable session: the next call builds again
+        if (llm) { await llm.reconfigure(session); conversation?.clear(); groups = []; }   // other graphs: the cache starts empty
         else {
             const query = new URLSearchParams(location.search);   // ?parallelDownloads=4&downloadSegments=4: see download.html for good values
             llm = await loadModel(url, { device: deviceType, parallelDownloads: +query.get("parallelDownloads") || undefined, downloadSegments: +query.get("downloadSegments") || undefined,
@@ -186,42 +190,60 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         // options.quiet (the live camera mode asks for a caption every frame): no page side effects, no log lines; the numbers are in the returned summary only
         const quiet = !!options.quiet, off = () => {}, log = quiet ? off : ui.log, setStatus = quiet ? off : ui.setStatus, setCell = quiet ? off : ui.setCell, setMetric = quiet ? off : ui.setMetric, fillTimingTable = quiet ? off : ui.fillTimingTable, byId = quiet ? () => ({}) : ui.byId;
         const sources = options.images ?? [], turns = options.turns ?? [{ user: userText, images: sources.length }], showText = options.onText ?? (() => {});
-        const images = [], imageInfos = [];
-        for (const { source, name = "", detail = "auto", grid } of sources) {   // grid: an explicit preset (the live mode locks one, so that it never changes between frames)   // a picture: the grid preset is chosen from its size and the detail level, resized on a canvas, patchified; the pad token is expanded by the runtime
-            if (!llm.vision) throw new Error("the image tower is not loaded (this package has none, or the page was opened with vision=0)");
-            const started = performance.now(), prepared = llm.prepareImage(source, grid, detail);
-            const preprocessMs = performance.now() - started, buildMs = await llm.vision.ensure(prepared.grid);   // the first use of a preset builds its three graphs (about two seconds): not part of the vision encode
-            const patch = pkg.model.vision.patch_size;
-            images.push(prepared);
-            imageInfos.push({ name, detail, grid: prepared.grid, pixels: `${prepared.grid[1] * patch}x${prepared.grid[0] * patch}`, width: prepared.width, height: prepared.height, tokens: prepared.tokens, preprocessMs, buildMs });
-            log("image_prepared", `Image ${prepared.width}x${prepared.height} (detail ${detail}) -> grid ${prepared.grid.join("x")} (${imageInfos.at(-1).pixels} px, ${prepared.tokens} image tokens), preprocessed in ${Math.round(preprocessMs)} ms${buildMs ? `, graphs of the grid built in ${seconds(buildMs)}` : ""}`,
-                { width: prepared.width, height: prepared.height, detail, grid: prepared.grid, image_tokens: prepared.tokens, preprocess_ms: Math.round(preprocessMs), build_ms: Math.round(buildMs) });
-        }
-        // videos: [{ frames (canvases), runtime: { fps, frameIndices }, grid, detail, name }] in the order of the turns' videos (turn.videos: their prompt texts or a count); the prompt text of each comes from the runtime
-        const videos = [], videoInfos = [], videoTexts = [];
-        for (const { frames, runtime, grid, detail = "auto", name = "" } of options.videos ?? []) {
-            if (!llm.vision || !llm.prepareVideo) throw new Error("this model cannot read videos (no image tower, or not a Qwen3.5 package)");
-            const started = performance.now(), prepared = llm.prepareVideo(frames, { fps: runtime.fps, frameIndices: runtime.frameIndices, grid, detail });
-            const preprocessMs = performance.now() - started, buildMs = await llm.vision.ensure(prepared.grid);
-            videos.push(prepared); videoTexts.push(llm.videoPrompt(prepared));
-            videoInfos.push({ name, detail, grid: prepared.grid, frames: frames.length, groups: prepared.groups.length, tokens: prepared.tokens, preprocessMs, buildMs });
-            log("video_prepared", `Video ${frames.length} frames (detail ${detail}) -> ${prepared.groups.length} temporal groups on grid ${prepared.grid.join("x")} (${prepared.tokens} video tokens), preprocessed in ${Math.round(preprocessMs)} ms${buildMs ? `, graphs of the grid built in ${seconds(buildMs)}` : ""}`,
-                { frames: frames.length, detail, grid: prepared.grid, groups: prepared.groups.length, video_tokens: prepared.tokens, preprocess_ms: Math.round(preprocessMs), build_ms: Math.round(buildMs) });
-        }
-        let nextVideo = 0;
-        const promptTurns = videos.length ? turns.map((turn) => (turn.videos ? { ...turn, videos: Array.from({ length: Array.isArray(turn.videos) ? turn.videos.length : turn.videos }, () => videoTexts[nextVideo++]) } : turn)) : turns;
-        // the prompt: from the Conversation (the ids that were fed) when the page's history continues it, else rendered from the turns' text (the first turn, after dropped turns, a new chat, the live view)
-        const useConversation = !!format && !quiet && turns.every((turn) => turn.id !== undefined);
-        let ids, continued = false;
+        // KV reuse (Conversation): is the page's history exactly the answered turns the Conversation holds (whole groups)? Not with reuse off (then the official template is rendered: the same prompt as the A/B partner), not when the page left
+        // camera frames out of the history (the ids would still hold their pads), not for the live view.
+        const useConversation = usesConversation({ hasFormat: !!format, quiet, reuse: options.reuse, textRender: options.textRender, turns });
+        let continued = false;
         if (useConversation) {
             const system = options.system ?? "";
-            if (!conversation || convSystem !== system) { conversation = new Conversation(format, tokenizer, { system: options.system, imagePrompt }); convSystem = system; convIds = []; }
+            if (!conversation || convSystem !== system) { conversation = new Conversation(format, tokenizer, { system: options.system, imagePrompt }); convSystem = system; groups = []; }
             const history = turns.slice(0, -1).map((turn) => turn.id);
-            if (history.length <= convIds.length && history.every((id, i) => id === convIds[i])) { while (convIds.length > history.length) { conversation.pop(); convIds.pop(); } }   // regenerate / edit the last message: the answered turn(s) after the history are forgotten (Conversation.pop), the prompt is built from the ids that were fed
-            continued = convIds.length === history.length && history.every((id, i) => id === convIds[i]);
-            if (continued) { const last = promptTurns[promptTurns.length - 1]; ids = conversation.prompt(last.user, { images: last.images ?? 0, videos: Array.isArray(last.videos) ? last.videos : undefined }); }
-            else { conversation.clear(); ids = tokenizer.encode(promptOf(promptTurns, options.system)); }
-        } else ids = tokenizer.encode(promptOf(promptTurns, options.system));
+            const aligned = alignGroups(groups, history);
+            if (aligned.continued) { while (groups.length > aligned.keep) { conversation.pop(); groups.pop(); } continued = true; }   // regenerate / edit the last message: the answered turns after the history are forgotten
+            else { conversation.clear(); groups = []; }   // not at a boundary of the Conversation: the history is rendered from text once (and the bookkeeping starts over)
+        }
+        // pictures and videos of the whole conversation, in the order of the turns' pictures / videos; `history: true` marks those of earlier turns: when the Conversation continues, their pixels are not needed (the tower skips them while their tokens are in the cache)
+        const prepareMedia = async (lite) => {
+            const media = { images: [], imageInfos: [], videos: [], videoInfos: [], videoTexts: [], lite: false }, patch = pkg.model.vision?.patch_size;
+            for (const { source, name = "", detail = "auto", grid, history = false } of sources) {   // grid: an explicit preset (the live mode locks one, so that it never changes between frames)
+                if (!llm.vision) throw new Error("the image tower is not loaded (this package has none, or the page was opened with vision=0)");
+                let prepared = lite && history ? liteImages.get(source) : undefined, preprocessMs = 0, buildMs = 0;
+                if (prepared) media.lite = true;
+                else {
+                    const started = performance.now(); prepared = llm.prepareImage(source, grid, detail);
+                    preprocessMs = performance.now() - started; buildMs = await llm.vision.ensure(prepared.grid);   // the first use of a preset builds its three graphs (about two seconds): not part of the vision encode
+                    if (source && typeof source === "object") liteImages.set(source, withoutPixels(prepared));
+                    log("image_prepared", `Image ${prepared.width}x${prepared.height} (detail ${detail}) -> grid ${prepared.grid.join("x")} (${prepared.grid[1] * patch}x${prepared.grid[0] * patch} px, ${prepared.tokens} image tokens), preprocessed in ${Math.round(preprocessMs)} ms${buildMs ? `, graphs of the grid built in ${seconds(buildMs)}` : ""}`,
+                        { width: prepared.width, height: prepared.height, detail, grid: prepared.grid, image_tokens: prepared.tokens, preprocess_ms: Math.round(preprocessMs), build_ms: Math.round(buildMs) });
+                }
+                media.images.push(prepared);
+                media.imageInfos.push({ name, detail, grid: prepared.grid, pixels: `${prepared.grid[1] * patch}x${prepared.grid[0] * patch}`, width: prepared.width, height: prepared.height, tokens: prepared.tokens, preprocessMs, buildMs });
+            }
+            // videos: [{ frames (canvases), runtime: { fps, frameIndices }, grid, detail, name, history }]; the prompt text of each comes from the runtime (llm.videoPrompt)
+            for (const { frames, runtime, grid, detail = "auto", name = "", history = false } of options.videos ?? []) {
+                if (!llm.vision || !llm.prepareVideo) throw new Error("this model cannot read videos (no image tower, or not a Qwen3.5 package)");
+                let prepared = lite && history ? liteVideos.get(frames) : undefined, preprocessMs = 0, buildMs = 0;
+                if (prepared) media.lite = true;
+                else {
+                    const started = performance.now(); prepared = llm.prepareVideo(frames, { fps: runtime.fps, frameIndices: runtime.frameIndices, grid, detail });
+                    preprocessMs = performance.now() - started; buildMs = await llm.vision.ensure(prepared.grid);
+                    if (frames && typeof frames === "object") liteVideos.set(frames, withoutPixels(prepared));
+                    log("video_prepared", `Video ${frames.length} frames (detail ${detail}) -> ${prepared.groups.length} temporal groups on grid ${prepared.grid.join("x")} (${prepared.tokens} video tokens), preprocessed in ${Math.round(preprocessMs)} ms${buildMs ? `, graphs of the grid built in ${seconds(buildMs)}` : ""}`,
+                        { frames: frames.length, detail, grid: prepared.grid, groups: prepared.groups.length, video_tokens: prepared.tokens, preprocess_ms: Math.round(preprocessMs), build_ms: Math.round(buildMs) });
+                }
+                media.videos.push(prepared); media.videoTexts.push(llm.videoPrompt(prepared));
+                media.videoInfos.push({ name, detail, grid: prepared.grid, frames: frames.length, groups: prepared.groups.length, tokens: prepared.tokens, preprocessMs, buildMs });
+            }
+            return media;
+        };
+        let media = await prepareMedia(continued), images, imageInfos, videos, videoInfos;
+        ({ images, imageInfos, videos, videoInfos } = media);
+        let nextVideo = 0;
+        const promptTurns = videos.length ? turns.map((turn) => (turn.videos ? { ...turn, videos: Array.from({ length: Array.isArray(turn.videos) ? turn.videos.length : turn.videos }, () => media.videoTexts[nextVideo++]) } : turn)) : turns;
+        // the prompt: from the Conversation (the ids that were fed) when the page's history continues it, else rendered from the turns' text (the first turn, after dropped turns, a new chat, reuse off, the live view)
+        let ids;
+        if (continued) { const last = promptTurns[promptTurns.length - 1]; ids = conversation.prompt(last.user, { images: last.images ?? 0, videos: Array.isArray(last.videos) ? last.videos : undefined }); }
+        else ids = tokenizer.encode(promptOf(promptTurns, options.system));
         const total = ids.length + images.reduce((n, image) => n + image.tokens - 1, 0);   // the pad token of every image becomes `tokens` tokens
         if (total >= session.maxLength - 1) throw new Error(`prompt has ${total} tokens but max length is ${session.maxLength}`);
         showText("");
@@ -230,17 +252,28 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         setStatus("prefill");
         const start = performance.now(), generated = [];
         let endedBy = null;
-        for await (const token of llm.generate(ids, { maxNewTokens, images, videos, ...(quiet || options.reuse === false ? { reuse: false } : {}), signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
-            if (stop.has(token)) { endedBy = token; break; }
-            generated.push(token);
-            if (generated.length === 1) options.onFirstToken?.({ prefillMs: llm.stats.prefillMs, visionMs: llm.stats.visionMs ?? 0 });   // the runtime has set the prefill time (vision encode included) before it yields the first token
-            showText(tokenizer.decode(generated), generated.length);   // the count feeds the live numbers of the page
-            setStatus(`decode step ${generated.length}${options.autoMax ? "" : `/${maxNewTokens}`}`);
+        for (let attempt = 0; ; attempt++) {
+            try {
+                for await (const token of llm.generate(ids, { maxNewTokens, images, videos, ...(quiet || options.reuse === false ? { reuse: false } : {}), signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
+                    if (stop.has(token)) { endedBy = token; break; }
+                    generated.push(token);
+                    if (generated.length === 1) options.onFirstToken?.({ prefillMs: llm.stats.prefillMs, visionMs: llm.stats.visionMs ?? 0 });   // the runtime has set the prefill time (vision encode included) before it yields the first token
+                    showText(tokenizer.decode(generated), generated.length);   // the count feeds the live numbers of the page
+                    setStatus(`decode step ${generated.length}${options.autoMax ? "" : `/${maxNewTokens}`}`);
+                }
+                break;
+            } catch (error) {   // a picture of the history went in without pixels but its tokens are not in the cache any more: once more with every pixel
+                if (attempt === 0 && media.lite && !generated.length && /has no pixel data/.test(String(error?.message))) {
+                    log("warning", "A picture or video of the history was no longer in the model's memory: it is encoded again.");
+                    media = await prepareMedia(false); ({ images, imageInfos, videos, videoInfos } = media); continue;
+                }
+                throw error;
+            }
         }
         const stopped = !!options.signal?.aborted, answer = tokenizer.decode(generated);
         if (useConversation && (!stopped || generated.length)) {   // a stopped answer counts with the tokens that were generated; one stopped before its first token is undone by the page
             conversation.commit(ids, endedBy === null ? generated : [...generated, endedBy]);
-            convIds = turns.map((turn) => turn.id);
+            groups.push(continued ? [turns[turns.length - 1].id] : turns.map((turn) => turn.id));   // one Conversation turn: this page turn, or (rendered from text) the whole history with it
         }
         const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, reusedTokens: llm.stats.reusedTokens ?? 0, cachedTokens: llm.stats.cachedTokens ?? 0, prefillTokens: llm.stats.prefillTokens ?? total, reuse: !(quiet || options.reuse === false), continued, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
         if (stopped && !generated.length) {   // stopped during the prefill: no tokens, nothing to report but the prompt
@@ -249,15 +282,15 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
             return { ...summary, imageTokens: 0, prefillMs: 0, visionMs: 0, buildMs: 0, preprocessMs: 0, tpotMs: 0, tps: 0, inferenceMs: performance.now() - start, grid: null, pixels: "", detail: "" };
         }
         const inferenceMs = performance.now() - start, s = llm.stats, steps = s.steps;
-        const reusedNow = s.reusedTokens ?? 0, prefilledNow = s.prefillTokens ?? total, reuseText = reusedNow > 0 ? `, reused ${reusedNow} of ${total} prompt tokens (prefilled ${prefilledNow})` : options.reuse === false ? ", cache reuse off" : "";
+        const prefillPlan = s.prefillPlan?.length ? s.prefillPlan : plan, reusedNow = s.reusedTokens ?? 0, prefilledNow = s.prefillTokens ?? total, reuseText = reusedNow > 0 ? `, reused ${reusedNow} of ${total} prompt tokens (prefilled ${prefilledNow})` : options.reuse === false ? ", cache reuse off" : "";
         const avg = (key) => (steps.length ? steps.reduce((sum, step) => sum + step[key], 0) / steps.length : 0);
         const tpot = avg("totalMs"), tps = tpot ? 1000 / tpot : 0, prefillMs = s.prefillMs;
         const dispatches = 1 + Math.ceil((pkg.model.num_layers - 1) / session.blocksPerGraph) + 2, kv = session.variant.kv_style === "staged" ? `KV staged ${session.variant.staging_rows}` : `KV ${session.variant.kv_style}`;
         setCell("sum-build", seconds(session.buildMs), "graph build of this session (all graphs of the package variant)");
-        setCell("sum-prefill", seconds(prefillMs), `${total} prompt tokens${reusedNow > 0 ? `, ${reusedNow} reused, ${prefilledNow} prefilled in` : " in"} ${llm.planFor(prefilledNow).length} chunk(s): ${llm.planFor(prefilledNow).join("+")}${images.length || videos.length ? `; image tower ${seconds(llm.stats.visionMs ?? 0)}${llm.stats.visionBuildMs ? ` + graph build ${seconds(llm.stats.visionBuildMs)}` : ""} (inside)` : ""}`);
+        setCell("sum-prefill", seconds(prefillMs), `${total} prompt tokens${reusedNow > 0 ? `, ${reusedNow} reused, ${prefilledNow} prefilled in` : " in"} ${prefillPlan.length} chunk(s): ${prefillPlan.join("+")}${images.length || videos.length ? `; image tower ${seconds(llm.stats.visionMs ?? 0)}${llm.stats.visionBuildMs ? ` + graph build ${seconds(llm.stats.visionBuildMs)}` : ""} (inside)` : ""}`);
         setCell("sum-decode", `${rounded(tpot)} ms/token`, `${rounded(tps)} tokens/s over ${steps.length} decode steps`);
         setCell("sum-inference", seconds(inferenceMs));
-        setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", `${total} prompt tokens · ${chunks} chunk${chunks > 1 ? "s" : ""}`);
+        setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", `${total} prompt tokens · ${prefillPlan.length} chunk${prefillPlan.length > 1 ? "s" : ""}`);
         setMetric("metric-tpot", rounded(tpot), "ms/token", `${steps.length} decode steps · ${dispatches} dispatches per step`);
         setMetric("metric-tps", rounded(tps), "tokens/s", `${kv} · blocks/graph ${session.blocksPerGraph} · ${s.flushes} flushes`);
         byId("summaryLine").textContent = `max length ${session.maxLength} · prompt ${total} tokens · ${generated.length} generated · total inference ${seconds(inferenceMs)}${stopped ? " · stopped" : ""}`;
@@ -270,7 +303,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         ]);
         const first = s.stepMs.slice(0, 4).map(rounded).join(", ");
         log("generation_finished", `Generated ${generated.length} tokens: TTFT ${seconds(prefillMs)}, TPOT ${rounded(tpot)} ms/token (${rounded(tps)} tokens/s)${reuseText}; first decode steps ms: ${first}${stopped ? " (stopped)" : ""}`,
-            { ...(images.length ? { image_tokens: llm.stats.imageTokens, vision_ms: Math.round(llm.stats.visionMs ?? 0), vision_build_ms: Math.round(llm.stats.visionBuildMs ?? 0), grid: imageInfos[0].grid, detail: imageInfos[0].detail, preprocess_ms: Math.round(imageInfos[0].preprocessMs) } : {}), max_length: session.maxLength, prefill_chunk_size: session.chunkSize, prefill_plan: plan, variant: session.variant.id, prompt_tokens: total, reused_tokens: reusedNow, prefilled_tokens: prefilledNow, cache_reuse: options.reuse !== false, prefill_chunks: chunks, ttft_ms: Math.round(prefillMs), tpot_ms: rounded(tpot),
+            { ...(images.length ? { image_tokens: llm.stats.imageTokens, vision_ms: Math.round(llm.stats.visionMs ?? 0), vision_build_ms: Math.round(llm.stats.visionBuildMs ?? 0), grid: imageInfos[0].grid, detail: imageInfos[0].detail, preprocess_ms: Math.round(imageInfos[0].preprocessMs) } : {}), max_length: session.maxLength, prefill_chunk_size: session.chunkSize, prefill_plan: prefillPlan, variant: session.variant.id, prompt_tokens: total, reused_tokens: reusedNow, prefilled_tokens: prefilledNow, cache_reuse: options.reuse !== false, prefill_chunks: prefillPlan.length, ttft_ms: Math.round(prefillMs), tpot_ms: rounded(tpot),
               tokens_per_second: rounded(tps), decode_steps: steps.length, inference_ms: Math.round(inferenceMs), generated_token_ids: generated, text: answer, kv_flushes: s.flushes, package: url, ...(stopped ? { stopped: true } : {}) });
         setStatus("ready");
         return { ...summary, prefillMs, visionMs: llm.stats.visionMs ?? 0, buildMs: imageInfos.reduce((n, i) => n + i.buildMs, 0), preprocessMs: imageInfos.reduce((n, i) => n + i.preprocessMs, 0),

@@ -1,5 +1,6 @@
 // The pure parts of the multi-turn test automation and of the cache-reuse wording of chat.html (no DOM, so they are unit-tested).
 //
+//   alignGroups(groups, history)       which turns of the Conversation the page's history continues (see chat-package.js)
 //   parseFollowups(followups, turns)   the scripted user messages that follow the first answer: `followups` is the URL text (messages separated by "|"), `turns` the total number of answers wanted (first one included);
 //                                      -> string[] : the given messages, cut to turns - 1, padded with DEFAULT_FOLLOWUPS up to turns - 1 (turns alone gives defaults; followups alone gives turns = 1 + their count)
 //   reuseSplit({ promptTokens, reusedTokens, userTokens, imageTokens, videoTokens })   { reused, fresh, yours, images, videos, format }: what is new this turn = your message + picture / video tokens + the chat format markers
@@ -9,6 +10,18 @@
 //   reuseTip()                          the tooltip that says it in plain words
 //   followupAction(message)             "@regen" -> { kind: "regen" }, "@edit:<text>" -> { kind: "edit", text }, anything else { kind: "send", text }: regenerate the last answer / replace the last message and answer it
 //   turnLine(index, total, result, kind)   one plain line per scripted turn for the result block of the page (to paste into a log); kind regen / edit is named in it
+/** which page turns the Conversation of the engine can continue: `groups` = the page-turn ids each of its turns holds (a turn rendered from text together with its history holds all of them), `history` = the ids of the turns before the new one.
+ *  -> { continued, keep }: continued when the history is exactly the first `keep` groups (the others are popped: regenerate / edit of the last message), else false (the history is rendered from text again) */
+export function alignGroups(groups, history) {
+    let keep = 0, length = 0;
+    while (keep < groups.length && length < history.length && groups[keep].every((id, i) => id === history[length + i])) { length += groups[keep].length; keep++; }
+    return length === history.length ? { continued: true, keep } : { continued: false, keep: 0 };
+}
+
+/** may the prompt come from the Conversation (the ids that were fed)? Not without a chat format, not for the live view (quiet), not with reuse off (the official template is rendered, the same prompt as the A/B partner), not when the page left camera
+ *  frames out of the history (`textRender`: the ids would still hold their pads), not when a turn has no id */
+export const usesConversation = ({ hasFormat = true, quiet = false, reuse = true, textRender = false, turns = [] } = {}) => hasFormat && !quiet && reuse !== false && !textRender && turns.every((turn) => turn.id !== undefined);
+
 export const DEFAULT_FOLLOWUPS = ["Make it shorter.", "Now say it in French.", "Explain it to a ten-year-old.", "Give it a title.", "Summarize our conversation in one sentence."];
 
 export function parseFollowups(followups, turns) {
@@ -44,7 +57,7 @@ export function followupAction(message) {
     const text = String(message ?? "").trim();
     if (/^@regen(erate)?$/i.test(text)) return { kind: "regen", text: "" };
     const edit = /^@edit:(.*)$/is.exec(text);
-    if (edit && edit[1].trim()) return { kind: "edit", text: edit[1].trim() };
+    if (edit) return edit[1].trim() ? { kind: "edit", text: edit[1].trim() } : { kind: "skip", text: "" };   // "@edit:" without a text is ignored, never sent as it is
     return { kind: "send", text };
 }
 const KIND_LABEL = { regen: " (regenerate)", edit: " (edit last message)" };

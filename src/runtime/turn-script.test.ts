@@ -41,7 +41,8 @@ describe('scripted actions', () => {
     expect(followupAction('@regen')).toEqual({ kind: 'regen', text: '' });
     expect(followupAction(' @Regenerate ')).toEqual({ kind: 'regen', text: '' });
     expect(followupAction('@edit:Now say it in French.')).toEqual({ kind: 'edit', text: 'Now say it in French.' });
-    expect(followupAction('@edit:')).toEqual({ kind: 'send', text: '@edit:' });
+    expect(followupAction('@edit:')).toEqual({ kind: 'skip', text: '' });   // ignored, never sent literally
+    expect(followupAction('@edit:   ')).toEqual({ kind: 'skip', text: '' });
     expect(followupAction('Make it shorter.')).toEqual({ kind: 'send', text: 'Make it shorter.' });
   });
   it('the actions survive the | split of the URL text', () => {
@@ -114,5 +115,62 @@ describe('reuseReason', () => {
     expect(reuseReason({ ...base, turn: 1, trimmed: true })).toBe('');
     expect(reuseReason({ ...base, reuseOn: false, trimmed: true })).toBe('');
     expect(reuseReason({ ...base, supported: false, trimmed: true })).toBe('');
+  });
+});
+
+// Review regressions: the engine's Conversation bookkeeping (chat-package.js) with the real Conversation class
+import { alignGroups, usesConversation } from '../../bench/raw/turn-script.js';
+import { Conversation } from './chat.js';
+
+const format = { format: 'm2w-chat', version: 0, first_prefix: '<s>', first_prefix_with_system: '<s>S', user_suffix_generation_prompt: '[A]', assistant_suffix: '</a>\n', next_user_prefix: '\n<u>', user_suffix_assistant_prefix: '</a>' } as any;
+const tokenizer = { encode: (text: string) => [...text].map((c) => c.charCodeAt(0)), decode: (ids: number[]) => String.fromCharCode(...ids) };
+
+describe('alignGroups (Conversation bookkeeping)', () => {
+  it('the history must be exactly whole groups from the start', () => {
+    expect(alignGroups([[1], [2], [3]], [1, 2])).toEqual({ continued: true, keep: 2 });   // regenerate / edit of turn 3: pop one group
+    expect(alignGroups([[1], [2], [3]], [1, 2, 3])).toEqual({ continued: true, keep: 3 });   // a normal follow-up
+    expect(alignGroups([[1], [2]], [])).toEqual({ continued: true, keep: 0 });
+  });
+  it('a turn that was rendered together with its history is ONE group: regenerate cannot cut inside it', () => {
+    expect(alignGroups([[1, 2, 3]], [1, 2])).toEqual({ continued: false, keep: 0 });   // the review's defect: it used to pop once and continue with an EMPTY Conversation
+    expect(alignGroups([[1, 2, 3]], [1, 2, 3])).toEqual({ continued: true, keep: 1 });
+    expect(alignGroups([[1, 2, 3], [4]], [1, 2, 3])).toEqual({ continued: true, keep: 1 });
+  });
+  it('dropped older turns or unknown turns do not continue', () => {
+    expect(alignGroups([[1], [2], [3]], [2, 3])).toEqual({ continued: false, keep: 0 });
+    expect(alignGroups([[1]], [1, 2])).toEqual({ continued: false, keep: 0 });
+  });
+  it('driving the real Conversation: render, commit as one group, follow-up continues, regenerate renders again', () => {
+    const conversation = new Conversation(format, tokenizer, { now: new Date(0) });
+    let groups: number[][] = [];
+    const turn = (history: number[], user: string, id: number, answer: number[]) => {
+      const a = alignGroups(groups, history);
+      let ids: number[];
+      if (a.continued) { while (groups.length > a.keep) { conversation.pop(); groups.pop(); } ids = conversation.prompt(user); } else { conversation.clear(); groups = []; ids = tokenizer.encode(`<s>${user}[A]`); }
+      conversation.commit(ids, answer);
+      groups.push(a.continued ? [id] : [...history, id]);
+      return { ids, continued: a.continued };
+    };
+    expect(turn([], 'hi', 1, tokenizer.encode('yo')).continued).toBe(true);
+    expect(turn([1], 'again', 2, tokenizer.encode('ok')).continued).toBe(true);
+    const rendered = turn([2], 'trimmed', 3, tokenizer.encode('k'));   // the page dropped turn 1: the history [2] is not the start of the groups
+    expect(rendered.continued).toBe(false);
+    expect(groups).toEqual([[2, 3]]);
+    const regen = turn([2], 'trimmed', 4, tokenizer.encode('k'));   // regenerate: ids [2] is not a whole group boundary any more -> render, never an empty Conversation
+    expect(regen.continued).toBe(false);
+    expect(regen.ids.length).toBeGreaterThan(5);
+    expect(turn([2, 4], 'next', 5, tokenizer.encode('z')).continued).toBe(true);
+  });
+});
+
+describe('usesConversation', () => {
+  const turns = [{ id: 1 }, { id: 2 }];
+  it('only with a chat format, a page turn id, reuse on, and camera frames not left out', () => {
+    expect(usesConversation({ turns })).toBe(true);
+    expect(usesConversation({ turns, reuse: false })).toBe(false);   // reuse off renders the official template (same prompt as the A/B partner)
+    expect(usesConversation({ turns, textRender: true })).toBe(false);   // camera frames left out of the history: their pads are in the Conversation ids
+    expect(usesConversation({ turns, quiet: true })).toBe(false);
+    expect(usesConversation({ turns, hasFormat: false })).toBe(false);
+    expect(usesConversation({ turns: [{ id: 1 }, {}] })).toBe(false);
   });
 });
