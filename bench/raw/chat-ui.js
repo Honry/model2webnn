@@ -6,7 +6,7 @@
 //   renderImageRows(body, images, spec)       the image rows of the Summary table: one group per picture of the last prompt
 //        host = { byId, overlays (overlay.js), spec: model.json `vision`, presets: [[h, w], ...], detail, onChange(), setText(text), log }
 import { chooseGrid, describeGrid, imageTokenCount } from "../../lib/runtime/index.js";
-import { answerView } from "./answer-view.js?v=3";
+import { answerView } from "./answer-view.js?v=5";
 import { createAutoScroll } from "./autoscroll.js?v=2";
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
@@ -14,6 +14,13 @@ const el = (tag, className, text) => { const node = document.createElement(tag);
 export function icon(name, className = "") {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use");
     svg.setAttribute("class", `ic ${className}`.trim()); use.setAttribute("href", `#i-${name}`); svg.append(use);
+    return svg;
+}
+
+/** the Web Machine Learning mark as the avatar of an answer (the symbol keeps its own colours and proportions: no .ic styling) */
+function markAvatar() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    svg.setAttribute("class", "avatar"); svg.setAttribute("aria-hidden", "true"); use.setAttribute("href", "#i-mark"); svg.append(use);
     return svg;
 }
 
@@ -41,7 +48,7 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
             for (const image of turn.images ?? []) {
                 const item = el("div", "attached");
                 item.append(thumbnail(image.bitmap, 56), el("span", "attached-text", `${image.name || "picture"} · ${imageSummary(image)}`));
-                if (onView) { item.tabIndex = 0; item.setAttribute("role", "button"); item.title = "view the picture as the model sees it"; item.onclick = () => onView(image, item); item.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onView(image, item); } }; }
+                if (onView) { item.tabIndex = 0; item.setAttribute("role", "button"); item.title = "Click to see the picture as the model sees it"; item.onclick = () => onView(image, item); item.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onView(image, item); } }; }
                 bubble.append(item);
             }
             bubble.append(el("div", "text", turn.text));
@@ -51,12 +58,12 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
         },
         /** an assistant message: { element, box, view, setMeta(text, state) } (an avatar, the answer, a toolbar with the stats of the turn and the Markdown | Raw / Copy bar) */
         addAssistant() {
-            const message = el("div", "msg assistant"), avatar = el("div", "avatar"), body = el("div", "body"), box = el("div", "answer-box"), toolbar = el("div", "toolbar"), meta = el("span", "meta");
+            const message = el("div", "msg assistant"), avatar = markAvatar(), body = el("div", "body"), box = el("div", "answer-box"), toolbar = el("div", "toolbar"), meta = el("span", "meta");
             box.dataset.placeholder = "…";
             const gp = el("div", "gp"), gpBar = el("div", "gp-bar"), gpFill = el("i"), gpText = el("span", "gp-text");   // progress while the prompt is read (before the first token)
             gp.hidden = true; gpBar.append(gpFill); gp.append(gpBar, gpText);
             const note = el("div", "gnote"); note.hidden = true;   // a line under the answer: dimmed while the cache is almost full, red when the answer was cut
-            avatar.append(icon("zap")); toolbar.append(meta, el("span", "spacer")); body.append(gp, box, note, toolbar); message.append(avatar, body);
+            toolbar.append(meta, el("span", "spacer")); body.append(gp, box, note, toolbar); message.append(avatar, body);
             append(message);
             const view = answerView(box, { barParent: toolbar });
             views.push(view);
@@ -70,16 +77,17 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                     gpText.textContent = info.label; gpFill.classList.toggle("pulse", info.fraction == null);
                     gpFill.style.width = info.fraction == null ? "100%" : `${Math.round(info.fraction * 100)}%`; scrollToEnd();
                 },
-                /** text: "stopped · TTFT 1.6 s · TPOT 58 ms/token · 27 + 64 tokens": one small chip per part */
-                setMeta(text, state = "") {
+                /** parts: [{ text, tip?, warn? }]: "First word after 1.6 s", "16 tokens/s", "27 + 64 tokens", one small figure each (the tooltip has the exact term) */
+                setMeta(parts, state = "") {
                     meta.replaceChildren();
-                    for (const part of text.split(" · ").filter(Boolean)) meta.append(el("span", "mchip" + (/^TTFT/.test(part) ? " ttft" : /^TPOT/.test(part) ? " tpot" : /tokens$/.test(part) ? " tok" : /stopped|full|cut/i.test(part) ? " warn" : ""), part));
+                    for (const part of parts) { const chip = el("span", "mchip" + (part.warn ? " warn" : ""), part.text); if (part.tip) chip.dataset.tip = part.tip; meta.append(chip); }
                     message.dataset.state = state; scrollToEnd();
                 } };
         },
-        /** a dimmed line between messages; `after`: put it behind this message (where turns were dropped), default at the end; warn: amber */
-        addNotice(text, { after = null, warn = false } = {}) {
+        /** a dimmed line between messages; `after`: put it behind this message (where turns were dropped), default at the end; warn: orange; detail: the technical text behind a "Details" disclosure */
+        addNotice(text, { after = null, warn = false, detail = "" } = {}) {
             const notice = el("div", "notice" + (warn ? " warn" : ""), text);
+            if (detail) { const more = el("details"), summary = el("summary", "", "Details"), pre = el("pre", "", detail); more.append(summary, pre); notice.append(more); }
             if (!after) return append(notice);
             empty.remove(); after.after(notice); return notice;
         },
@@ -144,9 +152,9 @@ export function createAttachments(host) {
     function render() {
         chips.replaceChildren();
         state.items.forEach((image, index) => {
-            const chip = el("div", "chip"), text = el("span", "chip-text"), remove = el("button", "chip-x", "×");
-            chip.title = "what the model sees (click)"; chip.tabIndex = 0; chip.setAttribute("role", "button"); remove.type = "button"; remove.title = "remove this picture";
-            text.append(el("b", "", image.name || "picture"), el("small", "", `${image.grid.join("x")} · ${image.tokens} tokens`));
+            const chip = el("div", "chip"), text = el("span", "chip-text"), remove = el("button", "chip-x");
+            chip.title = `Click to see the picture as the model sees it\nTechnical: grid ${image.grid.join("x")}, ${image.tokens} image tokens`; chip.tabIndex = 0; chip.setAttribute("role", "button"); remove.type = "button"; remove.title = "Remove this picture"; remove.setAttribute("aria-label", "Remove this picture"); remove.append(icon("close"));
+            text.append(el("b", "", image.name || "picture"), el("small", "", `${image.tokens} tokens`));
             chip.append(thumbnail(image.bitmap, 40), text, remove);
             chip.onclick = () => openViewer(image, chip);
             chip.onkeydown = (event) => { if (event.target === chip && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openViewer(image, chip); } };

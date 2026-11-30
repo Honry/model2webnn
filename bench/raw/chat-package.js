@@ -5,6 +5,8 @@
 // and a change of any session option rebuilds the graphs of the loaded model (LLM.reconfigure) while the weights stay on the device.
 import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
 
+import { withTechnical, approxWords } from "./plain-text.js?v=3";
+
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);
 
@@ -26,9 +28,8 @@ export function annotateMaxLengths(select, pkg, vision) {
     for (const option of select.options) {
         const need = expectedMemory({ model: pkg.model, plan: pkg.plan, manifest: pkg.manifest, maxLength: +option.value, vision: !!vision && !!pkg.plan.vision });
         option.dataset.memory = `~${formatBytes(need.totalBytes)}`;
-        option.title = `max length ${need.maxLength}: about ${formatBytes(need.totalBytes)} of memory in total\n`
-            + `device weights ${formatBytes(need.weightBytes)} + KV cache ${formatBytes(need.kvBytes)} + fixed overhead ${formatBytes(need.overheadBytes)} (browser, graph compiler, activations)\n`
-            + "An estimate calibrated on measurements of one model, not a measurement of your machine: the browser hides the real RAM, so pick what your machine can hold.";
+        option.title = withTechnical(`A max length of ${need.maxLength} tokens (about ${approxWords(need.maxLength)} words) needs about ${formatBytes(need.totalBytes)} of memory in total. This is an estimate, not a measurement of your machine: pick what it can hold.`,
+            `device weights ${formatBytes(need.weightBytes)} + KV cache ${formatBytes(need.kvBytes)} + fixed overhead ${formatBytes(need.overheadBytes)} (browser, graph compiler, activations); calibrated on measurements of one model, the browser hides the real RAM`);
     }
 }
 

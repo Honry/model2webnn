@@ -60,7 +60,7 @@ export const formats = {
     /** "qwen: Qwen3.5-4B · text + image" -> a name and its tags */
     model: (option) => {
         const [name, ...tags] = option.textContent.trim().split(/\s+·\s+/);
-        if (option.value === "js") return { main: "Qwen3-4B", tags: ["hand-written", "text"] };
+        if (option.value === "js") return { main: "Qwen3-4B", tags: ["built-in", "text"], title: "Qwen3-4B with the built-in graphs: every option is available" };
         return { main: name, tags, title: option.textContent.trim() };
     },
 };

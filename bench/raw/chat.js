@@ -30,13 +30,14 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=12";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=15";
 import { looksLikeMemoryError, nextSmallerLength } from "../../lib/runtime/index.js";
-import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=4";
-import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=4";
-import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=7";
-import { chipGroup, formats } from "./chips.js?v=2";
-import { createLoadProgress } from "./progress-ui.js?v=4";
+import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=6";
+import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=6";
+import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=3";
+import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=9";
+import { chipGroup, formats } from "./chips.js?v=3";
+import { createLoadProgress } from "./progress-ui.js?v=5";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
 import { renderPipeline, updatePipelineSession } from "./pipeline.js?v=1";
 import {
@@ -141,7 +142,6 @@ function log(eventName, message, fields = {}) {
     const elapsed = ((performance.now() - pageStartTime) / 1000).toFixed(1).padStart(7);
     byId("log").textContent += `[${elapsed} s] ${message}\n`;
     byId("log").scrollTop = byId("log").scrollHeight;
-    if (eventName === "fatal") { byId("hood")?.setAttribute("open", ""); byId("log").closest("details")?.setAttribute("open", ""); }
     const record = JSON.stringify({ experiment: "chat", tag: resultTag, device: deviceType, layers: layerCount, weight_format: weightFormat, kv_in_place: keyValueInPlace, kv_style: kvStyle, value_layout: naturalValueLayout ? 'natural' : 'transposed', blocks_per_graph: blocksPerGraph, ...graphOptions, event: eventName, message, ...fields });
     console.log(record);
     fetch("/log", { method: "POST", body: record }).catch(() => {});
@@ -149,17 +149,19 @@ function log(eventName, message, fields = {}) {
 // the status pill: idle (nothing loaded yet) | busy (a spinner while something runs) | ready | error
 let progressUi = null;   // the load progress bars of the page (set in run())
 const IDLE_STATUS = "Not loaded";
+const STATUS_ICONS = { idle: "circle", busy: "loader", ready: "check-circle", error: "alert" };
 const setStatus = (text) => {
-    const pill = byId("status");
-    pill.firstElementChild.textContent = text; pill.title = text;
-    if (/^FAILED/.test(text)) progressUi?.fail(text.replace(/^FAILED:\s*/, ""));   // the progress bars turn red with the message
+    const pill = byId("status"), plain = plainStatus(text);
+    pill.firstElementChild.textContent = plain; pill.title = plain === text ? text : withTechnical(plain, text.replace(/^FAILED:\s*/, ""));   // the exact status is the second line of the tooltip
+    if (/^FAILED/.test(text)) progressUi?.fail(plainError(text.replace(/^FAILED:\s*/, ""), { phase: "load" }).summary);   // the progress bars turn red with the message
     pill.dataset.state = /^FAILED/.test(text) ? "error" : text === "ready" ? "ready" : text === IDLE_STATUS ? "idle" : "busy";
+    pill.querySelector("use")?.setAttribute("href", `#i-${STATUS_ICONS[pill.dataset.state]}`);
 };
 // summary cell: a short value, the long explanation as a hover tip; headline tile: big value + one line below it
 const setCell = (id, value, tip = "") => { const cell = byId(id); cell.textContent = value; if (tip) cell.dataset.tip = tip; else delete cell.dataset.tip; };
 const setMetric = (id, value, unit = "", sub = "") => {
     byId(id).innerHTML = unit ? `${value}<small>${unit}</small>` : value; byId(id + "-sub").textContent = sub;
-    const chip = byId(id).closest(".stat"); if (chip) { if (sub) chip.dataset.tip = sub; else delete chip.dataset.tip; }   // the line under the value is the tooltip of the stat chip
+    const chip = byId(id).closest(".stat"); if (chip) { const tip = chip.dataset.plain ? withTechnical(chip.dataset.plain, sub) : sub; if (tip) chip.dataset.tip = tip; else delete chip.dataset.tip; }   // the tooltip of a stat: what it means, then the exact numbers
 };
 // rows: [label, ms, tip (hover), kind (colour)]; the last row is the total, every other row gets a bar for its share of it
 function fillTimingTable(rows) {
@@ -959,7 +961,7 @@ async function run() {
     // model: the built-in hand-written Qwen3-4B graphs (all options) or a package written by `m2w compile` (see chat-package.js); a different model reloads the page
     const modelSelect = byId("modelSelect");
     const packages = (await listPackages()).filter((entry) => !entry.dev || query.get("dev") === "1" || entry.id === modelId);
-    modelSelect.add(new Option("Qwen3-4B · hand-written graphs (all options)", "js"));
+    modelSelect.add(new Option("Qwen3-4B · built-in (all options)", "js"));
     const devEntries = packages.filter((entry) => entry.dev);   // experiments and test models (?dev=1, or the one the URL names): their own group at the end
     for (const entry of packages) if (!entry.dev) modelSelect.add(new Option(entry.label, entry.id));
     if (devEntries.length) {
@@ -1010,7 +1012,7 @@ async function run() {
         want(maxLengthSelect, query.get("maxLength") ?? peek.plan.recommended?.max_length); maxLengthSelect.dispatchEvent(new Event("change"));
         if (query.get("maxLength") && maxLengthSelect.value !== query.get("maxLength")) {   // the package only has the lengths it was compiled with: say so instead of silently using another one
             const have = [...maxLengthSelect.options].map((option) => option.value).join(", ");
-            byId("optionWarning").textContent = `maxLength=${query.get("maxLength")} is not in this package (it has ${have}): using ${maxLengthSelect.value}`;
+            byId("optionWarning").textContent = `Max length ${query.get("maxLength")} is not available for this model (it has ${have}): using ${maxLengthSelect.value}.`;
             log("option_not_available", byId("optionWarning").textContent, { requested_max_length: +query.get("maxLength"), available_max_lengths: [...maxLengthSelect.options].map((option) => +option.value) });
         }
         want(chunkSizeSelect, query.get("prefillChunkSize") ?? query.get("chunk"));
@@ -1028,7 +1030,7 @@ async function run() {
             attachments = createAttachments({ byId, overlays, log, spec: peek.model.vision, presets: override === true ? peek.plan.vision.presets.map((p) => p.grid) : override, detail,
                 onChange: () => attachmentsChanged(), onDetail: () => syncUrl(), setText: (text) => { byId("prompt").value = text; byId("promptPreset").value = "custom"; attachmentsChanged(); } });
         }
-        byId("pageTitle").textContent = packageEntry.label; byId("pageSubtitle").textContent = "WebNN";
+        byId("pageTitle").textContent = packageEntry.label;
         document.title = `${packageEntry.label} · WebNN chat`;
         packageInfo = `compiled by m2w (${peek.index.compiler}), target ${peek.index.target}`;
     }
@@ -1107,9 +1109,9 @@ The options come from the package plan; the hand-written Qwen3-4B graphs offer t
             if (!preset.tokens) { presetSelect.options[index].title = preset.text; return; }
             const fits = presetFits(index), option = presetSelect.options[index];
             option.disabled = !fits;
-            option.title = fits ? `a prompt of ${preset.tokens} tokens: numbered sections of text and a short question (3 bullets)` : `needs max length >= ${presetNeeds(index)} (the prompt plus room for the answer must fit the cache)`;
+            option.title = fits ? `A prompt of ${preset.tokens} tokens: numbered sections of text and a short question (3 bullets).` : `Needs max length >= ${presetNeeds(index)}: the prompt plus room for the answer must fit.`;
         });
-        for (const { button, index } of suggestionButtons) { const fits = presetFits(index); button.classList.toggle("dim", !fits); button.title = fits ? "" : `needs max length >= ${presetNeeds(index)}`; }
+        for (const { button, index } of suggestionButtons) { const fits = presetFits(index); button.classList.toggle("dim", !fits); button.title = fits ? "" : `Needs max length >= ${presetNeeds(index)}`; }
     };
     maxLengthSelect.addEventListener("change", refreshPresets);
     if (query.get("promptFile")) {   // a long prompt: the first promptChars characters of a text file (long-prompt.txt: ~3.5 characters per token) + an instruction
@@ -1129,8 +1131,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const onProgress = (p) => {   // the runtime's events: while a message is answered the prefill and the first use of a picture grid go to its bubble, everything else to the load bars
         if (p.stage === "begin") { progressUi.begin(p.fresh); return; }
         const visionBuild = p.stage === "build" && /^build vision/.test(p.message ?? "");
-        if (activeBubble && p.stage === "prefill") { activeBubble.setProgress(p.total > 1 ? { label: `Reading the prompt · chunk ${p.loaded} / ${p.total}`, fraction: p.loaded / p.total } : { label: "Reading the prompt…", fraction: null }); return; }
-        if (activeBubble && visionBuild) { activeBubble.setProgress({ label: `Preparing the picture · building graph ${Math.min(p.loaded + 1, p.total)} / ${p.total}`, fraction: p.loaded / p.total }); return; }
+        if (activeBubble && p.stage === "prefill") { activeBubble.setProgress(p.total > 1 ? { label: `Reading the prompt · ${p.loaded} / ${p.total}`, fraction: p.loaded / p.total } : { label: "Reading the prompt…", fraction: null }); return; }
+        if (activeBubble && visionBuild) { activeBubble.setProgress({ label: `Preparing the picture · step ${Math.min(p.loaded + 1, p.total)} of ${p.total}`, fraction: p.loaded / p.total }); return; }
         if (!activeBubble) progressUi.event(p);
     };
     // ---- the controls of the page are chip groups over the (hidden) selects: the selects stay the source of truth for every script
@@ -1140,6 +1142,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     chipGroup(chunkSizeSelect, { label: "Prefill chunk" });
     for (const [select, label] of [[blocksSelect, "Decode blocks per graph"], [prefillBlocksSelect, "Prefill blocks per graph"], [computeTypeSelect, "Compute type"], [kvStyleSelect, "KV update"], [stagingRowsSelect, "Staging rows"]]) chipGroup(select, { label });
     chipGroup(presetSelect, { label: "Prompt preset", format: (option) => ({ main: option.textContent, title: option.title || presets[+option.value]?.text?.slice(0, 120) || "" }) });
+    presetSelect.parentElement.querySelector(".cg")?.classList.add("cg-presets");
     if (attachments) { chipGroup(byId("sampleSelect"), { label: "Sample picture", format: (option) => (option.value ? { main: option.value } : null) }); chipGroup(byId("detailSelect"), { variant: "segmented", label: "Picture detail", format: (option) => ({ main: option.textContent }) }); }
     // the empty state: a few things to try
     const suggestions = byId("suggestions");
@@ -1165,6 +1168,15 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         overlays.open("drawer", { close: closeDrawer, contains: (target) => !!target.closest?.(".sidebar, #sidebarToggle") });
         document.body.classList.add("sidebar-open");
     };
+    // Under the hood: a slide-over from the top bar, over the page (it never pushes the layout); one overlay at a time, Esc and a click outside close it
+    const slideButtons = { hood: byId("hoodButton") };
+    const closeSlide = (id) => { byId(id).classList.remove("open"); slideButtons[id].setAttribute("aria-expanded", "false"); overlays.release(`slide-${id}`); if (!document.querySelector(".slideover.open")) document.body.classList.remove("slide-open"); };
+    const openSlide = (id) => {
+        overlays.open(`slide-${id}`, { close: () => closeSlide(id), contains: (target) => !!target.closest?.(`#${id}, #${slideButtons[id].id}`) });   // closes the popover / the other slide-over first
+        byId(id).classList.add("open"); slideButtons[id].setAttribute("aria-expanded", "true"); document.body.classList.add("slide-open");
+    };
+    for (const id of Object.keys(slideButtons)) slideButtons[id].onclick = () => (byId(id).classList.contains("open") ? closeSlide(id) : openSlide(id));
+    for (const button of document.querySelectorAll("[data-close]")) button.onclick = () => closeSlide(button.dataset.close);
     // the Details popover: next to its button, above the composer (Send / Stop stay free), inside the main column and the window
     const perfPanel = byId("perfPanel"), perfToggle = byId("perfToggle");
     const placePerf = () => placePopover(perfPanel, { anchor: perfToggle, avoid: byId("composer"), bounds: document.querySelector(".main"), top: document.querySelector(".topbar").getBoundingClientRect().bottom + 8, width: 880 });
@@ -1176,6 +1188,17 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     perfToggle.onclick = () => (perfPanel.hidden ? openPerf() : closePerf());
     window.addEventListener("resize", () => { if (!perfPanel.hidden) placePerf(); });
     document.addEventListener("scroll", () => { if (!perfPanel.hidden) placePerf(); }, true);
+    // the sample prompts: a popover above the composer (the chips are drawn over the hidden #promptPreset)
+    const presetPanel = byId("presetPanel"), presetButton = byId("presetButton");
+    const placePresets = () => placePopover(presetPanel, { anchor: presetButton, avoid: byId("composer"), bounds: document.querySelector(".main"), top: document.querySelector(".topbar").getBoundingClientRect().bottom + 8, width: 520 });
+    const closePresets = () => { presetPanel.hidden = true; presetButton.setAttribute("aria-expanded", "false"); overlays.release("presets"); };
+    presetButton.onclick = () => {
+        if (!presetPanel.hidden) { closePresets(); return; }
+        overlays.open("presets", { close: closePresets, contains: (target) => !!target.closest?.("#presetPanel, #presetButton") });
+        presetPanel.hidden = false; presetButton.setAttribute("aria-expanded", "true"); placePresets();
+    };
+    presetSelect.addEventListener("change", () => { if (!presetPanel.hidden) closePresets(); });   // a chip was chosen: the text is in the box
+    window.addEventListener("resize", () => { if (!presetPanel.hidden) placePresets(); });
     const autosize = () => { promptBox.style.height = "auto"; promptBox.style.height = Math.min(promptBox.scrollHeight, 220) + "px"; };
     promptBox.addEventListener("input", autosize);
 
@@ -1185,14 +1208,16 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const turns = [];   // { text, images: [{ bitmap, name, detail, grid, tokens, ... }], assistant (the answer, also a stopped one), dropped, elements: [message elements] }
     const system = query.get("system") || undefined;   // system=<text>: a system prompt for the whole conversation (packages with a chat format)
     const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-    const setHint = (text, warn = false) => {   // a warning shows above the composer; the standing hint is the tooltip of the (i) next to the send button
+    const setHint = (text, warn = false, detail = "") => {   // a warning shows above the composer (with the technical text behind "Details"); the standing hint is the tooltip of the (i) next to the send button
         const hint = byId("runHint");
         hint.hidden = !warn; hint.textContent = warn ? text : "";
+        if (warn && detail) { const more = document.createElement("details"), pre = document.createElement("pre"); pre.textContent = detail; more.append(Object.assign(document.createElement("summary"), { textContent: "Details" }), pre); hint.append(more); }
         if (!warn) byId("composerInfo").dataset.tip = text;
     };
-    const baseHint = () => (packageMode && packageChatFormat ? "Every message re-reads the whole conversation: the time to first token grows with the history."
-        : packageMode ? "This package has no chat format: every message is answered on its own." : "The hand-written Qwen3-4B graphs answer every message on its own (no history); load a package for a conversation.") + (model ? "" : " The first Generate loads the model.");
-    byId("emptyModel").textContent = packageMode ? packageEntry.label : "Qwen3-4B · hand-written graphs";
+    const showError = (error, phase) => { const { summary, detail } = plainError(error, { phase, memory: looksLikeMemoryError(error) }); setHint(summary, true, detail); return { summary, detail }; };
+    const baseHint = () => (packageMode && packageChatFormat ? "Every message re-reads the whole conversation: TTFT grows with the history."
+        : packageMode ? "This package has no chat format: every message is answered on its own." : "The built-in Qwen3-4B answers every message on its own (no history); pick another model for a conversation.") + (model ? "" : " The first Send loads the model.");
+    byId("emptyModel").textContent = packageMode ? packageEntry.label : "Qwen3-4B (built-in)";
     setHint(baseHint());
     const liveTurns = () => (model?.multiTurn ? turns.filter((turn) => !turn.dropped) : []);   // what the next prompt contains (the dropped turns stay on the screen only)
     const runtimeTurn = (turn, answered) => ({ user: turn.text, images: turn.images.length, ...(answered ? { assistant: turn.assistant ?? "" } : {}) });
@@ -1219,7 +1244,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         byId("chip-cache").dataset.level = match ? (lastTurn.full ? "full" : contextLevel(lastTurn.used, capacity)) : "ok";   // neutral / amber from 80% / red from 95%
     };
     const positionTip = (capacity, limit) => { const hint = lastPositionHint(capacity, limit); return hint ? ` ${hint}` : ""; };
-    const levelHint = (level) => (level === "ok" ? "" : ` ${level === "full" ? "The cache is (almost) full." : "The cache is getting full."} ${CONTEXT_FULL_HINT}`);
+    const levelHint = (level) => (level === "ok" ? "" : ` ${level === "full" ? "The context is (almost) full." : "The context is getting full."} ${CONTEXT_FULL_HINT}`);
+    const fullMark = (text, full) => (full ? `${text} · full` : text);
     const renderLive = () => {
         live.frame = 0;
         if (!live.active) return;
@@ -1234,19 +1260,19 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     const noteTokens = (count) => { if (!live.active || !count) return; live.generated = count; if (!live.firstAt) live.firstAt = performance.now(); if (!live.frame) live.frame = requestAnimationFrame(renderLive); };
     const startLive = (prompt, capacity, limit) => { Object.assign(live, { active: true, prompt, capacity, limit, generated: 0, firstAt: 0 }); };
     const stopLive = () => { live.active = false; cancelAnimationFrame(live.frame); live.frame = 0; };
-    // the context meter: tokens used / max length (the real rows are one fewer: lastPositionHint). Before the first load only the capacity is known; while an answer streams it shows the running turn; otherwise the history + the draft in the box (+ attached pictures)
+    // the context meter: "Used 53 of 1024" tokens of the chat memory (the real rows are one fewer: lastPositionHint). Before the first load only the capacity is known; while an answer streams it shows the running turn; otherwise the history + the draft in the box (+ attached pictures)
     const updateContext = () => {
         const out = byId("promptTokenCount");
         const note = byId("ctxHint"), setNote = (value) => { note.hidden = !value; note.textContent = value?.text ?? ""; note.dataset.level = value?.level ?? ""; };
-        if (live.active) { setNote(null); const level = contextLevel(live.prompt + live.generated, live.capacity); out.dataset.level = level; out.textContent = contextText(live.prompt + live.generated, live.capacity, live.limit); out.title = `The running answer: ${live.prompt} prompt tokens + ${live.generated} generated, of the max length ${live.limit}.${positionTip(live.capacity, live.limit)}${levelHint(level)}`; return; }
+        if (live.active) { setNote(null); const level = contextLevel(live.prompt + live.generated, live.capacity); out.dataset.level = level; out.textContent = contextText(live.prompt + live.generated, live.capacity, live.limit); out.title = withTechnical(`The running answer: ${live.prompt} prompt tokens + ${live.generated} generated, of the max length ${live.limit}.${levelHint(level)}`, `${live.prompt + live.generated} of ${live.capacity} KV cache rows.${positionTip(live.capacity, live.limit)}`); return; }
         const capacity = selectedCapacity(), limit = selectedLimit();
-        if (!model) { setNote(null); out.dataset.level = "ok"; out.textContent = contextText(null, capacity, limit); out.title = `A session with this max length holds ${limit} tokens (prompt + answer). Token counts appear after the model is loaded.`; return; }
+        if (!model) { setNote(null); out.dataset.level = "ok"; out.textContent = contextText(null, capacity, limit); out.title = withTechnical(`The context holds ${limit} tokens (about ${approxWords(limit)} words): prompt + answer. Token counts appear after the model is loaded.`, `max length ${limit} = ${capacity} KV cache rows`); return; }
         const explicit = +byId("maxNewTokensInput").value || 0, reserve = reserveOf(capacity, explicit), message = { text: promptBox.value, images: attachments?.items ?? [] };
         const idle = !message.text.trim() && !message.images.length && lastTurn && lastTurn.capacity === capacity;   // nothing being composed: the rows the last turn used
         if (idle) {
             const level = contextLevel(lastTurn.used, capacity);
-            setNote(null); out.dataset.level = level; out.textContent = contextText(lastTurn.used, capacity, limit);
-            out.title = `The last turn used ${lastTurn.used} of the max length ${limit} (prompt + answer).${positionTip(capacity, limit)}${levelHint(level)}`;
+            setNote(null); out.dataset.level = level; out.textContent = fullMark(contextText(lastTurn.used, capacity, limit), lastTurn.full);
+            out.title = withTechnical(`The last turn used ${lastTurn.used} of the max length ${limit} (prompt + answer).${levelHint(level)}`, `${lastTurn.used} of ${capacity} KV cache rows.${positionTip(capacity, limit)}`);
             return;
         }
         // composing: what the next prompt will hold = the history that is kept after the oldest turns that do not fit are dropped + the draft (+ picture tokens), clamped to the capacity
@@ -1254,7 +1280,9 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         const preview = contextPreview({ total, kept: fit.own, own: alone, capacity, reserve });
         const level = preview.level, shown = contextNote(preview);
         setNote(shown); out.dataset.level = level; out.textContent = contextText(preview.used, capacity, limit);
-        out.title = preview.tooLong ? `This message alone needs ${alone} tokens: it leaves no room for an answer within the max length ${limit}.${positionTip(capacity, limit)}${levelHint(level)}` : `The next prompt holds ${preview.used} tokens (history ${preview.used - alone} + this message ${alone}) of the max length ${limit}; the answer may use the rest. ${shown ? (shown.level === "full" ? "This message alone does not leave room for an answer: choose a larger Max length (applied at Load) or shorten it." : `Older turns are dropped when less than ${reserve} rows would be left: ${preview.overflow} tokens of history go.`) : `Older turns are dropped when less than ${reserve} rows would be left.`}${levelHint(level)}`;
+        const technical = `${preview.used} of ${capacity} KV cache rows (history ${Math.max(0, preview.used - alone)} + this message ${alone}); ${reserve} rows are kept free for the answer.${positionTip(capacity, limit)}`;
+        out.title = preview.tooLong ? withTechnical(`This message alone needs ${alone} tokens: it leaves no room for an answer within the max length ${limit}. Shorten it or load with a longer max length.`, technical)
+            : withTechnical(`The next prompt holds ${preview.used} tokens (history ${Math.max(0, preview.used - alone)} + this message ${alone}) of the max length ${limit}; the answer may use the rest.${shown ? ` Older messages will be dropped to fit (${preview.overflow} tokens).` : ""}${levelHint(level)}`, technical);
     };
     // another max length chip: the capacity everywhere follows at once (meter, Cache chip, the long presets)
     maxLengthSelect.addEventListener("change", () => { updateContext(); showCache(); });
@@ -1268,8 +1296,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     let generating = false, stopping = false, controller = null;
     const renderRunButton = () => {   // one button: Generate, then Stop while a generation runs
         runButton.classList.toggle("stop", generating);
-        const label = stopping ? "Stopping…" : generating ? "Stop" : "Generate";
-        runButton.querySelector(".sr").textContent = label; runButton.title = generating ? "Stop" : "Generate (Enter)"; runButton.setAttribute("aria-label", label);
+        const label = stopping ? "Stopping…" : generating ? "Stop" : "Send";
+        runButton.querySelector(".sr").textContent = label; runButton.title = generating ? "Stop" : "Send (Enter)"; runButton.setAttribute("aria-label", label);
         runButton.disabled = stopping || (busy && !generating);
         byId("newChatButton").disabled = busy;
     };
@@ -1307,11 +1335,11 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             setMetric("metric-startup", (startupMs / 1000).toFixed(1), "s", firstLoad ? `incl. weights; graphs built in ${seconds(model.sharedBuildMs + session.buildMs)}` : reused ? "already loaded" : `reload, weights kept; graphs ${seconds(session.buildMs)}`);
             byId("loadedLabel").textContent = "Loaded";   // the full session is the tooltip and the session line of the details
             byId("loadedLabel").title = packageMode ? session.label : `max length ${maxLength}, chunk ${session.chunkSizes.join("+")}, kv ${kvStyle}${stagedKv ? ` (${stagingRows} rows)` : ""}, ${computeType}, blocks/graph ${blocksPerGraph}${prefillBlocksPerGraph !== blocksPerGraph ? ` (prefill ${prefillBlocksPerGraph})` : ""}`;
-            byId("loadButton").querySelector(".lbl").textContent = "Apply"; byId("loadButton").title = "rebuild the graphs with the options above (the weights stay loaded)";
+            byId("loadButton").querySelector(".lbl").textContent = "Apply"; byId("loadButton").title = "Reload the model with the settings above. The downloaded files stay.";
             setStatus("ready"); progressUi.done();
             if (pendingPreset !== null && presetCache.get(pendingPreset)?.text === promptBox.value) { promptBox.value = presetText(pendingPreset); pendingPreset = null; scheduleContext(); }   // a long preset chosen before the load: counted again with the real tokenizer
             refreshPresets();
-        } catch (error) { log("fatal", "Load failed: " + String(error && error.stack ? error.stack : error).slice(0, 1500)); setStatus("FAILED: " + error); offerSmaller(error, +maxLengthSelect.value); }
+        } catch (error) { log("fatal", "Load failed: " + String(error && error.stack ? error.stack : error).slice(0, 1500)); setStatus("FAILED: " + error); showError(error, "load"); offerSmaller(error, +maxLengthSelect.value); }
         finally { setBusy(false); showSession(sessionSummary()); updateContext(); }
     };
 
@@ -1333,10 +1361,14 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         stopLive();
         const table = byId("timingTable");
         while (table.rows.length > 1) table.deleteRow(1);
-        const row = table.insertRow(); row.className = "empty"; row.insertCell().textContent = "Generate an answer to see the split."; row.cells[0].colSpan = 3;
+        const row = table.insertRow(); row.className = "empty"; row.insertCell().textContent = "Send a message to see the split."; row.cells[0].colSpan = 3;
     };
-    const turnMeta = (result, full) => [result.stopped && "stopped", result.prefillMs > 0 && `TTFT ${seconds(result.prefillMs)}`, result.tpotMs > 0 && `TPOT ${rounded(result.tpotMs)} ms/token`,
-        `${result.promptTokens}${result.imageTokens ? ` (${result.imageTokens} image)` : ""} + ${result.generated} tokens`, full && "KV cache full: the answer was cut"].filter(Boolean).join(" · ");
+    // the small line under an answer: parts { text, tip, warn } (the plain words first; the exact terms are in the tooltip)
+    const turnMeta = (result, full) => [result.stopped && { text: "stopped", warn: true, tip: "You stopped this answer." },
+        result.prefillMs > 0 && { text: `TTFT ${seconds(result.prefillMs)}`, tip: "Time to first token: how long the prompt took to process before the first token appeared." },
+        result.tps > 0 && { text: `${rounded(result.tps)} tokens/s`, tip: withTechnical("Decode speed.", `TPOT ${rounded(result.tpotMs)} ms/token`) },
+        { text: `${result.promptTokens}${result.imageTokens ? ` (${result.imageTokens} image)` : ""} + ${result.generated} tokens`, tip: "Prompt tokens + generated tokens." },
+        full && { text: "context full: answer cut", warn: true, tip: "The answer stopped because the context (max length) was full." }].filter(Boolean);
 
     /** which turns the next prompt contains: the live history + the new message must fit the cache with the answer reserved; the OLDEST whole turns go first (the system prompt and the newest message never).
      *  The newest message alone: it is sent when at least a short answer fits (`room`: the tokens left, the answer may be cut), else it is not sent. */
@@ -1349,7 +1381,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         const capacity = capacityOf(session), { reserve, kept, dropped, own } = fitHistory(capacity, message, explicit);
         if (own + reserve <= capacity) return { ok: true, kept, dropped, used: own };
         if (own + Math.min(reserve, 16) <= capacity) return { ok: true, kept, dropped, room: capacity - own, used: own };
-        return { ok: false, message: `Not sent: this message needs ${own} prompt tokens, but max length ${session.maxLength} leaves no room for an answer. Choose a larger Max length (it is chosen at Load) or a lower picture Detail.` };
+        return { ok: false, message: `Not sent: this message needs ${own} tokens, more than the context length (${session.maxLength}) leaves for an answer. Shorten it, load with a longer max length${message.images.length ? " or use a lower image detail" : ""}.`, detail: `${own} prompt tokens do not fit max length ${session.maxLength} (${capacity} KV cache rows) with room for an answer.` };
     };
     const send = async () => {
         if (busy) return;
@@ -1376,20 +1408,20 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             showSession(`session: ${session.label}`);
             const message = { text, images: attachments ? attachments.items.slice() : [] };
             plan = planHistory(session, message, explicit);
-            if (!plan.ok) { conversation.addNotice(plan.message, { warn: true }); setHint(plan.message, true); plan = null; return; }
+            if (!plan.ok) { conversation.addNotice(plan.message, { warn: true, detail: plan.detail }); setHint(plan.message, true, plan.detail); plan = null; return; }
             setHint(baseHint());
             if (plan.dropped.length) {   // the oldest turns leave the prompt for good (they stay on the screen, dimmed)
                 for (const old of plan.dropped) old.dropped = true;
                 conversation.markDropped(plan.dropped.flatMap((old) => old.elements));
-                notice = conversation.addNotice(`Dropped ${plural(plan.dropped.length, "oldest turn", "oldest turns")} to fit max length ${session.maxLength}`, { after: plan.dropped[plan.dropped.length - 1].elements.at(-1) });
+                notice = conversation.addNotice(`Older messages were dropped to fit the context length (${session.maxLength} tokens).`, { after: plan.dropped[plan.dropped.length - 1].elements.at(-1), detail: `Dropped ${plural(plan.dropped.length, "oldest turn", "oldest turns")} to fit max length ${session.maxLength}.` });
                 log("history_trimmed", `Dropped ${plan.dropped.length} oldest turn(s) to fit max length ${session.maxLength}`, { dropped_turns: plan.dropped.length, kept_turns: plan.kept.length, max_length: session.maxLength });
             }
             turn = { text, images: attachments ? attachments.take() : [], assistant: undefined, dropped: false, elements: [] };
             turn.elements.push(conversation.addUser({ text, images: turn.images }));
-            if (plan.room) turn.elements.push(conversation.addNotice(`Only ${plan.room} tokens are left for the answer at max length ${session.maxLength}: it may be cut. A larger Max length is chosen at Load.`, { after: turn.elements[0] }));
+            if (plan.room) turn.elements.push(conversation.addNotice(`Only ${plan.room} tokens are left for the answer: it may be cut. A longer max length is applied at Load.`, { after: turn.elements[0], detail: `Max length ${session.maxLength}; ${plan.room} KV cache rows are left after the prompt.` }));
             promptBox.value = ""; scheduleContext();
             bubble = conversation.addAssistant(); turn.elements.push(bubble.element);
-            bubble.setProgress({ label: "Preparing the prompt…", fraction: null }); activeBubble = bubble;
+            bubble.setProgress({ label: "Getting ready…", fraction: null }); activeBubble = bubble;
             turns.push(turn);
             const maxNewTokens = explicit > 0 ? explicit : autoMaxNewTokens(capacityOf(session), plan.used);   // automatic: every row that is left (the end-of-turn token still ends the answer)
             startLive(plan.used, capacityOf(session), session.maxLength);
@@ -1406,7 +1438,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         } catch (error) {
             log("fatal", "Generation failed: " + error); setStatus("FAILED: " + error); offerSmaller(error, +maxLengthSelect.value);
             const failed = turn !== null; undo();
-            conversation.addNotice(`Generation failed: ${error}${failed ? " (the message is back in the box)" : ""}`, { warn: true });
+            const { summary, detail } = plainError(error, { phase: "answer", memory: looksLikeMemoryError(error) });
+            conversation.addNotice(`${summary}${failed ? " Your message is back in the box." : ""}`, { warn: true, detail });
         } finally { stopLive(); activeBubble = null; bubble?.setProgress(null); setBusy(false); controller = null; updateContext(); showCache(); conversation.scrollToEnd(); }
     };
     runButton.onclick = () => { if (generating) { stopping = true; controller?.abort(); renderRunButton(); setStatus("stopping…"); } else send(); };
@@ -1417,7 +1450,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         conversation.clear(); resetResults(); setHint(baseHint()); updateContext();
     };
     byId("loadButton").onclick = loadModel;
-    byId("clearCacheButton").onclick = async () => { await (packageMode ? clearPackageCache(packageEntry.url) : clearWeightCache()); log("cache_cleared", "Weight cache (OPFS) cleared"); };
+    byId("clearCacheButton").onclick = async () => { await (packageMode ? clearPackageCache(packageEntry.url) : clearWeightCache()); log("cache_cleared", "Weight cache (OPFS) cleared"); setHint("Weight cache cleared: the files are downloaded again at the next Load.", true); setTimeout(() => setHint(baseHint()), 4000); };
     renderRunButton();
     // image=<url>: the picture goes into the composer (a package with an image tower)
     const imageLoaded = query.get("image") && attachments ? attachments.addUrl(new URL(query.get("image"), location.href), query.get("image").split("/").pop()).catch((error) => log("fatal", "Image failed: " + error)) : null;
@@ -1431,4 +1464,4 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         log("done", "Done");
     }
 }
-run().catch((error) => { log("fatal", "Failed: " + String(error && error.stack ? error.stack : error).slice(0, 1500)); setStatus("FAILED: " + error); });
+run().catch((error) => { log("fatal", "Failed: " + String(error && error.stack ? error.stack : error).slice(0, 1500)); setStatus("FAILED: " + error); try { const { summary } = plainError(error, { phase: "load" }); const hint = document.getElementById("runHint"); hint.hidden = false; hint.textContent = summary; } catch { /* the page itself failed early */ } });

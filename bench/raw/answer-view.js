@@ -8,12 +8,19 @@ const MODE_KEY = "m2w.answerMode";
 const views = new Set();
 const readMode = () => { try { return localStorage.getItem(MODE_KEY) === "raw" ? "raw" : "markdown"; } catch { return "markdown"; } };
 
+/** a button label with a small icon from the sprite of chat.html (the text is the accessible name) */
+function labelled(button, text, iconName = "copy") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    svg.setAttribute("class", "ic"); use.setAttribute("href", `#i-${iconName}`); svg.append(use);
+    button.replaceChildren(svg, text);
+}
+
 /** a Copy button on every code block of the rendered answer (DOM only: the renderer's HTML stays button-free) */
 function addCodeCopy(box) {
     for (const pre of box.querySelectorAll("pre.md-code")) {
         const button = document.createElement("button"), code = pre.textContent;
-        button.type = "button"; button.className = "code-copy"; button.textContent = "Copy"; button.title = "copy this code";
-        button.onclick = async () => { try { await navigator.clipboard.writeText(code); button.textContent = "Copied"; } catch { button.textContent = "Failed"; } setTimeout(() => { button.textContent = "Copy"; }, 1200); };
+        button.type = "button"; button.className = "code-copy"; labelled(button, "Copy"); button.title = "Copy this code";
+        button.onclick = async () => { try { await navigator.clipboard.writeText(code); labelled(button, "Copied", "check"); } catch { labelled(button, "Could not copy", "close"); } setTimeout(() => labelled(button, "Copy"), 1200); };
         pre.append(button);
     }
 }
@@ -24,7 +31,8 @@ export function answerView(box, { interval = 100, barParent = null } = {}) {   /
     const compact = box.dataset.compactBar !== undefined;   // a conversation bubble: the bar is small and sits above the text
     const bar = document.createElement("div");
     bar.className = "answer-bar";
-    bar.innerHTML = '<span class="seg"><button type="button" data-mode="markdown">Markdown</button><button type="button" data-mode="raw">Raw</button></span><button type="button" class="copy" title="copy the raw text (Markdown source) of the answer">Copy</button>';
+    bar.innerHTML = '<span class="seg"><button type="button" data-mode="markdown" title="Render the answer as Markdown">Markdown</button><button type="button" data-mode="raw" title="Show the answer exactly as generated">Raw</button></span><button type="button" class="copy" title="Copy the raw text (Markdown source) of the answer"></button>';
+    labelled(bar.querySelector(".copy"), "Copy");
     if (barParent) barParent.append(bar); else box.parentNode.insertBefore(bar, box);
     box.classList.add("answer-box");
 
@@ -59,8 +67,8 @@ export function answerView(box, { interval = 100, barParent = null } = {}) {   /
     for (const button of bar.querySelectorAll("[data-mode]")) button.onclick = () => view.setMode(button.dataset.mode);
     bar.querySelector(".copy").onclick = async (event) => {
         const button = event.currentTarget;
-        try { await navigator.clipboard.writeText(raw); button.textContent = "Copied"; } catch { button.textContent = "Copy failed"; }
-        setTimeout(() => { button.textContent = "Copy"; }, 1200);
+        try { await navigator.clipboard.writeText(raw); labelled(button, "Copied", "check"); } catch { labelled(button, "Could not copy", "close"); }
+        setTimeout(() => labelled(button, "Copy"), 1200);
     };
     box.answerView = view; views.add(view);
     if (compact) bar.classList.add("compact");

@@ -10,8 +10,8 @@ const mb = (bytes) => (bytes / 2 ** 20 >= 100 ? (bytes / 2 ** 20).toFixed(0) : (
 
 const STEPS = [
     { key: "download", label: "Download", weight: 0.4 },
-    { key: "build", label: "Build graphs", weight: 0.3 },
-    { key: "upload", label: "Upload", weight: 0.3 },
+    { key: "build", label: "Prepare", weight: 0.3 },
+    { key: "upload", label: "Load", weight: 0.3 },
 ];
 
 export function createLoadProgress({ roots, topBar }) {
@@ -58,40 +58,40 @@ export function createLoadProgress({ roots, topBar }) {
             else if (mode !== "running") api.begin(true);
             const downloadStep = step("download"), build = step("build"), upload = step("upload");
             switch (p.stage) {
-                case "package": actText = "Opening the package…"; break;
+                case "package": actText = "Getting ready…"; break;
                 case "download": {
                     const now = performance.now();
                     if (!downloadStart && p.loaded > (p.fromCache ?? 0)) { downloadStart = now; downloadBase = p.loaded; }
                     downloadStep.frac = p.total ? p.loaded / p.total : 0; downloadStep.indeterminate = false;
                     const cached = p.fromCache && p.fromCache >= p.loaded * 0.98;
                     const speed = downloadStart && now - downloadStart > 500 ? (p.loaded - downloadBase) / 2 ** 20 / ((now - downloadStart) / 1000) : 0;
-                    dlText = downloadStep.frac >= 1 && !cached ? `Weights downloaded · ${mb(p.total)} MB` : cached ? `Weights from the local cache · ${mb(p.loaded)} / ${mb(p.total)} MB`
-                        : `Downloading weights · ${mb(p.loaded)} / ${mb(p.total)} MB (${Math.round(downloadStep.frac * 100)}%)${speed >= 0.5 ? ` · ${speed.toFixed(speed >= 10 ? 0 : 1)} MB/s` : ""}${p.fromCache ? " · part from cache" : ""}`;
+                    dlText = downloadStep.frac >= 1 && !cached ? `Model downloaded · ${mb(p.total)} MB` : cached ? `Model files found on this device · ${mb(p.loaded)} of ${mb(p.total)} MB, no download needed`
+                        : `Downloading the model · ${mb(p.loaded)} of ${mb(p.total)} MB (${Math.round(downloadStep.frac * 100)}%)${speed >= 0.5 ? ` · ${speed.toFixed(speed >= 10 ? 0 : 1)} MB/s` : ""}${p.fromCache ? " · part already on this device" : ""}`;
                     break;
                 }
-                case "embedding": actText = "Reading the embedding table…"; break;
+                case "embedding": actText = "Loading the model…"; break;
                 case "build":
                     if (/^build vision/.test(p.message ?? "")) break;   // the first use of a picture grid is shown with the message, not here
                     // p.loaded = graphs finished: the one in progress counts half; the step is full only at "state" / "ready"
-                    if (p.total) { build.frac = Math.min((p.loaded + 0.5) / p.total, 0.98); build.indeterminate = false; actText = `Building graph ${Math.min(p.loaded + 1, p.total)} / ${p.total} · ${p.message ?? ""}`; }
-                    else { build.indeterminate = true; actText = `Building graph · ${p.message ?? ""}`; }
+                    if (p.total) { build.frac = Math.min((p.loaded + 0.5) / p.total, 0.98); build.indeterminate = false; actText = `Preparing the model · step ${Math.min(p.loaded + 1, p.total)} of ${p.total}`; }
+                    else { build.indeterminate = true; actText = "Preparing the model…"; }
                     break;
                 case "weights":
-                    upload.frac = p.total ? (p.loaded + 1) / p.total : 0; actText = `Uploading weights to the device · layer ${p.loaded + 1} / ${p.total}`;
+                    upload.frac = p.total ? (p.loaded + 1) / p.total : 0; actText = `Loading the model into memory · ${p.loaded + 1} of ${p.total}`;
                     break;
                 case "vision": {
-                    const tower = ensure("vision", "Image tower", 0.1);
-                    tower.frac = p.total ? (p.loaded + 1) / p.total : 0; actText = `Image tower · ${p.message ?? ""}`;
+                    const tower = ensure("vision", "Pictures", 0.1);
+                    tower.frac = p.total ? (p.loaded + 1) / p.total : 0; actText = "Preparing picture support…";
                     break;
                 }
-                case "state": build.frac = 1; upload.frac = 1; actText = "Allocating the KV cache…"; break;
+                case "state": build.frac = 1; upload.frac = 1; actText = "Reserving memory for the chat…"; break;
                 case "ready": api.done(); return;
                 default: break;
             }
             render();
         },
         /** files of the hand-written path (counts, no bytes) */
-        files(done, total) { if (mode !== "running") api.begin(true); step("download").frac = total ? done / total : 0; dlText = `Weight files ${done} / ${total}`; render(); },
+        files(done, total) { if (mode !== "running") api.begin(true); step("download").frac = total ? done / total : 0; dlText = `Model files ${done} of ${total}`; render(); },
         fail(message) { if (mode === "idle") api.begin(true); clearTimeout(hideTimer); mode = "error"; dlText = ""; actText = message; render(); },
         done() {
             for (const s of steps) { s.frac = 1; s.indeterminate = false; }
