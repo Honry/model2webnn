@@ -16,7 +16,7 @@ export const mb = (bytes) => (bytes / 2 ** 20 >= 100 ? (bytes / 2 ** 20).toFixed
 export function describeDownload({ loaded = 0, total = 0, fromCache = 0 } = {}, speed = 0) {
     if (!total) return { frac: 0, state: "waiting", numbers: { text: "–" }, caption: "Checking the model files…" };
     const frac = Math.min(1, loaded / total);
-    if (fromCache >= total * 0.98) return { frac: 1, state: "cached", numbers: { text: "on this device" }, caption: "Already on this device — nothing to download", detail: `${mb(total)} MB` };
+    if (fromCache >= total) return { frac: 1, state: "cached", numbers: { text: "on this device" }, caption: "Already on this device — nothing to download", detail: `${mb(total)} MB` };
     if (frac >= 1) return { frac, state: "done", numbers: { main: mb(total), unit: "MB" }, caption: `Model downloaded · ${mb(total)} MB` };
     const rate = speed >= 0.5 ? ` · ${speed.toFixed(speed >= 10 ? 0 : 1)} MB/s` : "", part = fromCache > 0 ? " · part already on this device" : "";
     return { frac, state: "running", numbers: { main: mb(loaded), of: mb(total), unit: "MB" }, caption: `Downloading the model · ${Math.round(frac * 100)}%${rate}${part}` };
@@ -100,6 +100,7 @@ export function createLoadProgress({ roots, topBar, device = "" }) {
             render();
         },
         event(p) {
+            if (p.stage === "cache") { cacheNote = "Could not keep the model files on this device (storage full?): they are downloaded again next time."; render(); return; }   // only the amber note: never a restart of the rows
             if (p.stage === "build" && /^build vision/.test(p.message ?? "")) return;   // the graphs of a picture grid are built on first use (or ahead, by the live view): not a load step
             if (mode === "done" && p.stage === "vision") { mode = "running"; clearTimeout(hideTimer); }   // the image tower loads after the language model said "ready": its step comes back
             else if (mode !== "running") api.begin(true);
@@ -116,7 +117,6 @@ export function createLoadProgress({ roots, topBar, device = "" }) {
                     if (!laterStarted || d.state === "running") caption = d.caption;   // the download's own line until the model is being compiled; then the newest step speaks (the row keeps the download's numbers)
                     break;
                 }
-                case "cache": cacheNote = "Could not keep the model files on this device (storage full?): they are downloaded again next time."; break;
                 case "embedding": caption = "Loading the model…"; break;
                 case "build":
                     // p.loaded = graphs finished: the one in progress counts half; the step is full only at "state" / "ready"
@@ -141,7 +141,7 @@ export function createLoadProgress({ roots, topBar, device = "" }) {
         /** files of the hand-written path (counts, no bytes) */
         files(done, total) { if (mode !== "running") api.begin(true); const s = step("download"); s.frac = total ? done / total : 0; s.numbers = { main: String(done), of: String(total), unit: "files" }; caption = `Model files · ${done} of ${total}`; render(); },
         fail(message) {
-            if (mode === "idle") return;   // only a load that is showing fails here; an answer that fails is reported in the chat
+            if (mode !== "running") return;   // only a load in progress fails here (a status "FAILED" of an answer a few seconds after the load must not mark its finished bars); an answer that fails is reported in the chat
             clearTimeout(hideTimer); mode = "error"; caption = message; render();
         },
         done() {

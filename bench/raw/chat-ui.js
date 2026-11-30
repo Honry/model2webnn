@@ -79,8 +79,9 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
             const note = el("div", "gnote"); note.hidden = true;   // a line under the answer: dimmed while the cache is almost full, red when the answer was cut
             toolbar.append(meta, el("span", "spacer")); body.append(gp, box, note, toolbar); message.append(avatar, body);
             append(message);
-            const view = answerView(box, { barParent: toolbar });
+            const view = answerView(box, { barParent: toolbar }), dispose = view.dispose.bind(view);
             views.push(view);
+            view.dispose = () => { const i = views.indexOf(view); if (i >= 0) views.splice(i, 1); dispose(); };   // a regenerated / edited / undone answer does not stay in the list
             return { element: message, box, view,
                 /** a line under the answer: kind "warn" (dimmed) or "cut" (red); null removes it */
                 setNote(text, kind = "warn") { note.hidden = !text; note.textContent = text ?? ""; note.dataset.kind = kind; if (text) scrollToEnd(); },
@@ -173,6 +174,7 @@ export function createAttachments(host) {
     }
     function closeViewer() { viewer.hidden = true; viewing = null; host.overlays.release("lightbox"); opener?.focus?.(); opener = null; }
     function openViewer(image, from = null) {
+        if (image.released) return;   // the bitmap of a turn that left the conversation was released
         viewing = image; opener = from ?? document.activeElement;
         blocksBox.checked = byId("showBlocks").checked;
         host.overlays.open("lightbox", { close: closeViewer, contains: (target) => !!target.closest?.(".lb-card") });   // closes a popover / the drawer; Esc and a click on the backdrop close this

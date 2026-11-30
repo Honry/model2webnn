@@ -39,6 +39,9 @@ describe('describeDownload', () => {
     expect(d.numbers).toEqual({ main: '2595', unit: 'MB' });
     expect(d.caption).toBe('Model downloaded · 2595 MB');
   });
+  it('98 % in the cache is not "nothing to download": the rest is still downloading', () => {
+    expect(describeDownload({ loaded: 2550 * MB, total: 2595 * MB, fromCache: 2550 * MB }).state).toBe('running');
+  });
   it('a part of the files in the cache is not "nothing to download"', () => {
     expect(describeDownload({ loaded: 900 * MB, total: 2595 * MB, fromCache: 900 * MB }).state).toBe('running');
   });
