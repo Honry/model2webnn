@@ -37,6 +37,7 @@
     --accent: #265cff; --accent2: #184fee; --accent-bg: rgba(39, 94, 254, .08); --main-1: rgba(39, 94, 254, .1); --on-accent: #fff; --highlight: #275efe;
     --cyan: #184fee; --warn: #7a5000; --green: #2f6d00; --red: #bb0c45; --green-03: rgba(124, 207, 0, .08); --green-2: rgba(124, 207, 0, .4);
     --orange: var(--warn);
+    --prog-a: #7c3aed; --prog-b: #db2f8e; --progress: #7c3aed; --prog-grad: linear-gradient(90deg, var(--prog-a), var(--prog-b));   /* progress bars: violet to magenta, not the blue of the buttons */
     --m-ttft: #184fee; --m-speed: #2f6d00; --m-tokens: #6b3fc7; --m-tpot: #4a5a85;   /* the colour of each performance number: the theme's own blue, green and purple */
     --pill-fill: 17%; --pill-line: 40%;   /* a pill: this share of its hue over the surface as the fill, a 1 px border of the same hue (WCAG AA for the value, both gradient ends, and the muted label) */
     --lv-good-a: #17692b; --lv-good-b: #266a00; --lv-ok-a: #7f4b00; --lv-ok-b: #8a5200; --lv-slow-a: #ae0a3d; --lv-slow-b: #b30046;   /* green / amber / red values of the speed numbers */
@@ -66,6 +67,7 @@
     --accent: #a8c7fa; --accent2: #a8c7fa; --accent-bg: rgba(168, 199, 250, .16); --main-1: rgba(168, 199, 250, .14); --on-accent: #062e6f; --highlight: #a8c7fa;
     --cyan: #a8c7fa; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
     --orange: var(--warn);
+    --prog-a: #9b72cb; --prog-b: #d96570; --progress: #b794e6; --prog-grad: linear-gradient(90deg, var(--prog-a), var(--prog-b));
     --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
     --pill-fill: 24%; --pill-line: 42%;
     --lv-good-a: #6dd58c; --lv-good-b: #b9f6ca; --lv-ok-a: #ffd8a1; --lv-ok-b: #ffbc1f; --lv-slow-a: #f2b8b5; --lv-slow-b: #ffa3c4;
@@ -83,6 +85,7 @@
     --accent: #a8c7fa; --accent2: #a8c7fa; --accent-bg: rgba(168, 199, 250, .16); --main-1: rgba(168, 199, 250, .14); --on-accent: #062e6f; --highlight: #a8c7fa;
     --cyan: #a8c7fa; --warn: #ffd8a1; --green: #6dd58c; --red: #f2b8b5; --green-03: rgba(109, 213, 140, .08); --green-2: rgba(109, 213, 140, .35);
     --orange: var(--warn);
+    --prog-a: #9b72cb; --prog-b: #d96570; --progress: #b794e6; --prog-grad: linear-gradient(90deg, var(--prog-a), var(--prog-b));
     --m-ttft: #a8c7fa; --m-speed: #6dd58c; --m-tokens: #cfbcff; --m-tpot: #f2b8b5;   /* the colour of each performance number */
     --pill-fill: 24%; --pill-line: 42%;
     --lv-good-a: #6dd58c; --lv-good-b: #b9f6ca; --lv-ok-a: #ffd8a1; --lv-ok-b: #ffbc1f; --lv-slow-a: #f2b8b5; --lv-slow-b: #ffa3c4;
@@ -501,33 +504,33 @@
 
   /* ---------------------------------------------------------------- progress: the load stepper, the line along the top bar, the bar in a message */
   .top-progress { position: absolute; z-index: var(--z-progress); left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none; background: transparent; overflow: hidden; }
-  .top-progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--cyan)); transition: width .25s ease; }
+  .top-progress i { display: block; height: 100%; width: 0; background: var(--prog-grad); transition: width .25s ease; }
   .top-progress[data-state=error] i { width: 100% !important; background: var(--red); }
   .top-progress[data-state=done] i { background: var(--green); }
   .lp { margin-top: 12px; container-type: inline-size; }
   /* one compact row per step: status icon, label, bar, numbers (the numbers are tabular so nothing jumps); a caption line and an amber note under them. Nothing wraps. */
   .lp-steps { display: grid; gap: 2px; }
   .lp-row { display: grid; grid-template-columns: 18px 76px minmax(24px, 1fr) auto; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 6px; border-radius: var(--r-s); font-size: var(--fs-s); }
-  .lp-row[data-state=running] { background: var(--accent-bg); }
+  .lp-row[data-state=running] { background: color-mix(in srgb, var(--progress) 10%, transparent); }
   .lp-row[data-state=error] { background: color-mix(in srgb, var(--red) 10%, transparent); }
   .lp-ic { display: grid; place-items: center; width: 18px; height: 18px; color: var(--dim); }
   .lp-ic .ic { width: 16px; height: 16px; stroke-width: 2.25; }
   .lp-ic .dot { width: 7px; height: 7px; border-radius: 50%; background: color-mix(in srgb, var(--dim) 50%, transparent); }   /* waiting: only the icon is muted, the label stays readable */
   .lp-row[data-state=done] .lp-ic { color: var(--green); }
-  .lp-row[data-state=cached] .lp-ic, .lp-row[data-state=running] .lp-ic { color: var(--accent2); }
+  .lp-row[data-state=running] .lp-ic { color: var(--progress); }
+  .lp-row[data-state=cached] .lp-ic { color: var(--green); }
   .lp-row[data-state=running] .lp-ic .ic { animation: spin .9s linear infinite; }
   .lp-row[data-state=error] .lp-ic { color: var(--red); }
   .lp-label { min-width: 0; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .lp-row[data-state=running] .lp-label { font-weight: 600; }
   .lp-bar { display: block; height: 4px; border-radius: 2px; background: var(--surface3); overflow: hidden; }
-  .lp-bar i { display: block; height: 100%; width: 0; border-radius: 2px; transition: width .2s ease; background: var(--accent); }
-  .lp-row[data-step=download] .lp-bar i { background: var(--cyan); }
+  .lp-bar i { display: block; height: 100%; width: 0; border-radius: 2px; transition: width .2s ease; background: var(--prog-grad); }
   .lp-row[data-state=done] .lp-bar i { background: var(--green); }
-  .lp-row[data-state=cached] .lp-bar i { background: var(--accent2); }
+  .lp-row[data-state=cached] .lp-bar i { background: var(--green); }
   .lp-row[data-state=running] .lp-bar i { background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, .3), transparent); background-size: 60px 100%; background-repeat: no-repeat; animation: sheen 1.2s linear infinite; }
   .lp-num { justify-self: end; min-width: 5ch; text-align: right; font-size: var(--fs-xs); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .lp-num b { font-weight: 600; color: var(--text); }
-  .lp-row[data-state=cached] .lp-num { color: var(--accent2); font-weight: 600; }
+  .lp-row[data-state=cached] .lp-num { color: var(--green); font-weight: 600; }
   @container (max-width: 300px) { .lp-row { grid-template-columns: 18px 70px minmax(20px, 1fr) auto; gap: 6px; } .lp-row[data-step=download] .lp-num .of { display: none; } .lp-caption .cap-detail.dup { display: none; } }   /* the sidebar: "1280 MB" instead of "1280 / 2595 MB", and no "step 6 of 17" twice */
   .lp-done { display: flex; align-items: center; gap: 8px; font-size: var(--fs-m); font-weight: 600; color: var(--green); }
   .lp-done .ic { width: 18px; height: 18px; stroke-width: 2.25; }
@@ -548,7 +551,7 @@
   .gp:not([hidden]) + .answer-box:empty::before { content: ""; }
   .msg.assistant .answer-box:empty ~ .toolbar .answer-bar { visibility: hidden; }
   .gp-bar { flex: 0 0 120px; height: 4px; border-radius: 2px; background: var(--surface3); overflow: hidden; }
-  .gp-bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width .2s ease; }
+  .gp-bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--prog-grad); transition: width .2s ease; }
 
   /* ---------------------------------------------------------------- slide-overs: Settings and Under the hood open from the top bar over the page, they never push the layout */
   .slide-backdrop { display: none; }
@@ -631,7 +634,6 @@
   :root[data-theme="dark"] .tooltip { border-color: transparent; border-radius: 12px; background: var(--surface3); box-shadow: var(--shadow); }
   :root[data-theme="dark"] .jump { background: var(--surface3); box-shadow: var(--shadow); }
   :root[data-theme="dark"] .devtag { box-shadow: 0 0 0 1px rgba(255, 255, 255, .22); }   /* the navy NPU badge stays visible on graphite */
-  :root[data-theme="dark"] .top-progress i { background: linear-gradient(90deg, #4285f4, #9b72cb, #d96570); }
   :root[data-theme="dark"] .adv { border-top-color: var(--line); }
 
   /* ---------------------------------------------------------------- narrow screens (< 900 px): the left column becomes a drawer, the page may scroll */
