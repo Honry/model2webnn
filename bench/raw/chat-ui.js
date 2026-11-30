@@ -79,26 +79,20 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
                     gpText.textContent = info.label; gpFill.classList.toggle("pulse", info.fraction == null);
                     gpFill.style.width = info.fraction == null ? "100%" : `${Math.round(info.fraction * 100)}%`; scrollToEnd();
                 },
-                /** parts: [{ value?, unit?, label?, kind?: ttft | speed | tokens, warn?, tip? }]: a tinted pill each, the value first and big: "1.2 s TTFT", "16.4 tokens/s", "83 + 3 tokens" (the tooltip has the exact term) */
+                /** parts: [{ value?, unit?, label?, kind?, level?, pending?, warn?, tip? }]: ONE quiet line of text under the answer, no pills: "0.62 s TTFT · 22.4 tokens/s · 59 + 18 tokens". Only the NUMBER carries a colour
+                 *  (green / amber / rose by its level); a pending number is a pulsing "…"; the tooltip has the exact term. (The bottom row of the page keeps the badges.) */
                 setMeta(parts, state = "") {
                     meta.replaceChildren();
                     for (const part of parts) {
-                        const chip = el("span", ["mchip", part.kind, part.warn && "warn"].filter(Boolean).join(" "));
-                        const iconName = { ttft: "stopwatch", speed: "bolt", tokens: "stack" }[part.kind] ?? (part.warn ? "alert" : "");
-                        const label = part.label ?? { ttft: "TTFT", speed: "Speed", tokens: "Tokens" }[part.kind];
-                        if (part.level) chip.dataset.level = part.level;   // green / amber / rose left segment (perf-levels.js)
-                        if (part.pending) chip.dataset.pending = "1";   // not known yet (the prompt is still being read): neutral left segment, a quiet pulse as the value
-                        const seg = el("span", "seg");   // left segment: icon + label on the solid hue
-                        if (iconName) seg.append(icon(iconName));
-                        if (label) seg.append(el("span", "k", label));
-                        chip.append(seg);
-                        if (part.pending || part.value !== undefined) {   // right segment: the value and its unit
-                            const v = el("b", "v", part.pending ? "…" : part.value);
-                            if (part.unit) v.append(el("small", "", part.unit));
-                            chip.append(v);
-                        }
-                        if (part.tip) chip.dataset.tip = part.tip;
-                        meta.append(chip);
+                        const item = el("span", ["mi", part.kind, part.warn && "warn"].filter(Boolean).join(" "));
+                        if (part.level) item.dataset.level = part.level;
+                        if (part.pending) item.dataset.pending = "1";
+                        if (part.warn) item.append(icon("alert"));
+                        if (part.pending || part.value !== undefined) item.append(el("b", "mv", part.pending ? "…" : part.value));
+                        if (part.unit) item.append(el("span", "mu", part.unit));
+                        if (part.label) item.append(el("span", "ml", part.label));
+                        if (part.tip) item.dataset.tip = part.tip;
+                        meta.append(item);
                     }
                     message.dataset.state = state; scrollToEnd();
                 } };

@@ -257,37 +257,43 @@
   .msg.assistant .answer-box { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.65em; font-size: var(--fs-l); line-height: 1.7; }
   .msg.assistant .answer-box.md { white-space: normal; }
   .msg.assistant .answer-box:empty::before { content: attr(data-placeholder); color: var(--dim); }
-  .msg .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: var(--fs-xs); color: var(--dim); }
-  .msg .toolbar .meta { display: contents; }
+  .msg .toolbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: var(--fs-xs); color: var(--dim); min-width: 0; }
+  /* the numbers of a turn under its answer: ONE quiet line of text (the bottom row keeps the badges); only the number is coloured, by its level */
+  .msg .toolbar .meta { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); line-height: 22px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .mi { display: inline; }
+  .mi + .mi::before { content: "·"; margin: 0 7px; color: var(--dim); }
+  .mi .mv { font-weight: 600; color: var(--text2); }
+  .mi[data-level=good] .mv { color: var(--lv-good-a); } .mi[data-level=ok] .mv { color: var(--lv-ok-a); } .mi[data-level=slow] .mv { color: var(--lv-slow-a); }
+  .mi .mu, .mi .ml { margin-left: 3px; color: var(--dim); }
+  .mi.warn { color: var(--warn); } .mi.warn .ic { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }
+  .mi[data-pending] .mv { animation: pulse 1.2s ease-in-out infinite; }
   /* ---- the metric badges (shields.io style): ONE rounded shape (overflow hidden), no border. Left segment: icon + label on a solid gradient of the hue, white text (WCAG AA with white at both ends);
      right segment: the value (+ unit) in an ink of the same hue on a light tint of it. The colour of the left segment IS the level: green / amber / rose; neutral grey-blue while the value is pending. */
   :root { --hue-green: #15803d; --hue-amber: #b45309; --hue-rose: #be123c; --hue-teal: #0f766e; --hue-steel: #3f6389; --hue-slate: #475569; --hue-cyan: #0e7490; --hue-neutral: #64748b; }
-  .stat, .mchip, .ctx { --h: var(--hue-neutral); --ink: color-mix(in srgb, var(--h), var(--ink-to) var(--ink-p)); display: inline-flex; align-items: stretch; height: var(--pill-h); border-radius: var(--r-pill); overflow: hidden; border: 0; background: color-mix(in srgb, var(--h) var(--pill-tint), var(--surface)); color: var(--ink); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; transition: background .25s; }
-  .mchip { height: var(--pill-h-s); }
-  .stat .seg, .mchip .seg, .ctx .seg { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px 0 9px; color: #fff; font-size: var(--fs-xs); font-weight: 600; background: linear-gradient(135deg, var(--h), color-mix(in srgb, var(--h) 84%, black)); transition: background .25s; }
-  .stat .seg .ic, .mchip .seg .ic, .ctx .seg .ic { width: 14px; height: 14px; stroke-width: 2; color: #fff; }
-  .stat .k, .mchip .k, .ctx .k { color: #fff; font-size: var(--fs-xs); font-weight: 600; }
-  .stat .v, .mchip .v, .ctx .v { display: inline-flex; align-items: center; gap: 3px; padding: 0 10px; font-size: var(--fs-m); font-weight: 600; color: var(--ink); }
-  .mchip .v { font-size: var(--fs-s); }
-  .stat .v small, .mchip .v small, .ctx .v .mu { font-size: var(--fs-xs); font-weight: 500; color: inherit; }
+  .stat, .ctx { --h: var(--hue-neutral); --ink: color-mix(in srgb, var(--h), var(--ink-to) var(--ink-p)); display: inline-flex; align-items: stretch; height: var(--pill-h); border-radius: var(--r-pill); overflow: hidden; border: 0; background: color-mix(in srgb, var(--h) var(--pill-tint), var(--surface)); color: var(--ink); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; transition: background .25s; }
+  .stat .seg, .ctx .seg { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px 0 9px; color: #fff; font-size: var(--fs-xs); font-weight: 600; background: linear-gradient(135deg, var(--h), color-mix(in srgb, var(--h) 84%, black)); transition: background .25s; }
+  .stat .seg .ic, .ctx .seg .ic { width: 14px; height: 14px; stroke-width: 2; color: #fff; }
+  .stat .k, .ctx .k { color: #fff; font-size: var(--fs-xs); font-weight: 600; }
+  .stat .v, .ctx .v { display: inline-flex; align-items: center; gap: 3px; padding: 0 10px; font-size: var(--fs-m); font-weight: 600; color: var(--ink); }
+  .stat .v small, .ctx .v .mu { font-size: var(--fs-xs); font-weight: 500; color: inherit; }
   .stat .trend { margin-left: 2px; font-size: var(--fs-xs); font-weight: 600; line-height: 1; }
   .stat .s { display: none; }
   /* the hue of each badge: the level (green / amber / rose) where there is one, else the metric's own hue */
-  .stat[data-level=good], .mchip[data-level=good] { --h: var(--hue-green); }
-  .stat[data-level=ok], .mchip[data-level=ok] { --h: var(--hue-amber); }
-  .stat[data-level=slow], .mchip[data-level=slow] { --h: var(--hue-rose); }
-  .stat[data-pending], .mchip[data-pending] { --h: var(--hue-neutral); }
-  .mchip.tokens, #chip-tokens { --h: var(--hue-tokens); }
-  .mchip.warn, #lv-dropped { --h: var(--hue-amber); }
+  .stat[data-level=good] { --h: var(--hue-green); }
+  .stat[data-level=ok] { --h: var(--hue-amber); }
+  .stat[data-level=slow] { --h: var(--hue-rose); }
+  .stat[data-pending] { --h: var(--hue-neutral); }
+  #chip-tokens { --h: var(--hue-tokens); }
+  #lv-dropped { --h: var(--hue-amber); }
   #chip-images, #lv-fpm { --h: var(--hue-cyan); }
   #chip-tpot, #chip-startup, #chip-cache, #lv-skipped { --h: var(--hue-slate); }
   #chip-cache[data-level=warn] { --h: var(--hue-amber); } #chip-cache[data-level=full], #chip-cache.full { --h: var(--hue-rose); }
   .ctx { --h: var(--hue-steel); } .ctx[data-level=warn] { --h: var(--hue-amber); } .ctx[data-level=full] { --h: var(--hue-rose); }
   /* nothing under the pill values: no underline, no dotted tooltip hint */
-  .stat, .stat *, .mchip, .mchip *, .ctx, .ctx * { text-decoration: none; border-bottom: 0; }
+  .stat, .stat *, .ctx, .ctx *, .mi, .mi * { text-decoration: none; border-bottom: 0; }
   /* not known yet (the prompt is still being read): the value is a quiet pulse */
-  .stat[data-pending] .v .n, .mchip[data-pending] .v { animation: pulse 1.2s ease-in-out infinite; }
-  @media (prefers-reduced-motion: reduce) { .stat[data-pending] .v .n, .mchip[data-pending] .v { animation: none; } }
+  .stat[data-pending] .v .n { animation: pulse 1.2s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .stat[data-pending] .v .n, .mi[data-pending] .mv { animation: none; } }
   .msg .toolbar .spacer { flex: 1; }
   .msg.dropped { opacity: .4; }
   .msg.assistant[data-state=error] .answer-box { color: var(--red); }
@@ -990,6 +996,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201i"></script>
+<script type="module" src="chat.js?v=20261201j"></script>
 </body>
 </html>
