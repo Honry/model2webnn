@@ -15,11 +15,12 @@ describe('plainStatus', () => {
   });
   it('shows a percentage while the model downloads or loads', () => {
     expect(plainStatus('downloading weights 120 / 480 MB')).toBe('Downloading the model… 25%');
-    expect(plainStatus('loading weights: layer 19/36')).toBe('Loading the model… 50%');
+    expect(plainStatus('loading weights: layer 19/36')).toBe('Uploading weights… 50%');
   });
   it('groups the preparation steps', () => {
     for (const raw of ['opening the package', 'loading the tokenizer', 'loading tokenizer']) expect(plainStatus(raw)).toBe('Getting ready…');
-    for (const raw of ['building graph: decode block', 'build: prefill head', 'state', 'loading embedding table (389 MB)']) expect(plainStatus(raw)).toBe('Preparing the model…');
+    for (const raw of ['building graph: decode block', 'build: prefill head', 'state']) expect(plainStatus(raw)).toBe('Compiling the model…');
+    expect(plainStatus('loading embedding table (389 MB)')).toBe('Loading the model…');
     expect(plainStatus('build vision 24x16 head')).toBe('Preparing the picture…');
   });
   it('keeps an unknown status as it is', () => {

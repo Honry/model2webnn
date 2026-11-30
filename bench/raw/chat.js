@@ -34,14 +34,14 @@ import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clea
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
-import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=4";
+import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
 import { createConversation, createAttachments, renderImageRows, icon } from "./chat-ui.js?v=15";
 import { chipGroup, formats } from "./chips.js?v=6";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { createCameraUi } from "./camera-ui.js?v=2";
-import { createLiveUi } from "./live-ui.js?v=6";
+import { createLiveUi } from "./live-ui.js?v=7";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
-import { createLoadProgress } from "./progress-ui.js?v=6";
+import { createLoadProgress } from "./progress-ui.js?v=7";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
 import { renderPipeline, updatePipelineSession } from "./pipeline.js?v=1";
 import { setRawOutput, rawOutputOn } from "./answer-view.js?v=6";
@@ -159,7 +159,7 @@ const STATUS_ICONS = { idle: "circle", busy: "loader", ready: "check-circle", er
 const setStatus = (text) => {
     const pill = byId("status"), plain = plainStatus(text);
     pill.firstElementChild.textContent = plain; pill.title = plain === text ? text : withTechnical(plain, text.replace(/^FAILED:\s*/, ""));   // the exact status is the second line of the tooltip
-    if (/^FAILED/.test(text)) progressUi?.fail(plainError(text.replace(/^FAILED:\s*/, ""), { phase: "load" }).summary);   // the progress bars turn red with the message
+    if (/^FAILED/.test(text)) progressUi?.fail("Loading failed");   // the progress bars turn red; the plain sentence and the technical text are in the hint above the composer, the status pill says "Something went wrong"
     pill.dataset.state = /^FAILED/.test(text) ? "error" : text === "ready" ? "ready" : text === "live" ? "live" : text === IDLE_STATUS ? "idle" : "busy";
     pill.querySelector("use")?.setAttribute("href", `#i-${STATUS_ICONS[pill.dataset.state]}`);
 };
@@ -1398,7 +1398,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             setCell("sum-build", seconds(model.sharedBuildMs + session.buildMs), `shared ${seconds(model.sharedBuildMs)} + max-length / chunk / option specific ${seconds(session.buildMs)}`);
             setCell("sum-startup", seconds(startupMs), firstLoad ? "tokenizer + load weights + build graphs" : reused ? "same settings: the session was already loaded" : "reload: weights were already loaded, only the session graphs were rebuilt");
             setMetric("metric-startup", (startupMs / 1000).toFixed(1), "s", firstLoad ? `incl. weights; graphs built in ${seconds(model.sharedBuildMs + session.buildMs)}` : reused ? "already loaded" : `reload, weights kept; graphs ${seconds(session.buildMs)}`);
-            byId("loadedLabel").textContent = "Loaded";   // the full session is the tooltip and the session line of the details
+            byId("loadedLabel").textContent = `Loaded · max length ${maxLength}`;   // not "Ready": that word is the status pill's   // the full session is the tooltip and the session line of the details
             byId("loadedLabel").title = packageMode ? session.label : `max length ${maxLength}, chunk ${session.chunkSizes.join("+")}, kv ${kvStyle}${stagedKv ? ` (${stagingRows} rows)` : ""}, ${computeType}, blocks/graph ${blocksPerGraph}${prefillBlocksPerGraph !== blocksPerGraph ? ` (prefill ${prefillBlocksPerGraph})` : ""}`;
             loadedKey = selectionKey();   // the Load button turns into a quiet "Apply options" (renderLoadButton, from setBusy)
             setStatus("ready"); progressUi.done();

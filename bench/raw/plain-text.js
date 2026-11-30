@@ -30,10 +30,11 @@ export function plainStatus(raw) {
     let match = /^downloading weights (\d+) \/ (\d+) MB/.exec(text);
     if (match) return +match[2] > 0 ? `Downloading the model… ${Math.min(100, Math.round((100 * +match[1]) / +match[2]))}%` : "Downloading the model…";
     match = /^loading weights: layer (\d+)\/(\d+)/.exec(text);
-    if (match) return `Loading the model… ${Math.round((100 * (+match[1] - 1)) / +match[2])}%`;
+    if (match) return `Uploading weights… ${Math.round((100 * (+match[1] - 1)) / +match[2])}%`;
     if (/vision|picture|image/i.test(text)) return "Preparing the picture…";
     if (/^(opening|loading the tokenizer|loading tokenizer)/.test(text)) return "Getting ready…";
-    if (/^(loading|building|weights|build|state|embedding|package|download|upload)/.test(text)) return "Preparing the model…";
+    if (/^(building|build|state)/.test(text)) return "Compiling the model…";
+    if (/^(loading|weights|embedding|package|download|upload)/.test(text)) return "Loading the model…";
     return text;   // an unknown status is shown as it is rather than hidden
 }
 

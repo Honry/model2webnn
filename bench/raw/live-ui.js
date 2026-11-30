@@ -10,7 +10,7 @@
 import { createLiveLoop } from "./live-loop.js?v=3";
 import { LIVE_SPEEDS, LIVE_LENGTHS, LIVE_INTERVALS, DEFAULT_LIVE_QUESTION, SCENE_SIZE, sceneChanged, toGray, framesPerMinute } from "./camera-logic.js?v=1";
 import { chipGroup } from "./chips.js?v=6";
-import { withTechnical, plainError } from "./plain-text.js?v=4";
+import { withTechnical, plainError } from "./plain-text.js?v=5";
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const ms = (value) => `${Math.round(value)} ms`;
@@ -20,7 +20,7 @@ const INTERVAL_LABELS = { 0: "As fast as possible", 1000: "1 s", 2000: "2 s", 50
 const HISTORY_MAX = 50;
 
 export function createLiveUi({ byId, camera, attachments, host, params, log = () => {} }) {
-    const panel = byId("livePanel"), caption = byId("liveCaption"), startButton = byId("liveStart"), stopButton = byId("liveStop"), liveToggle = byId("camLive"), prep = byId("livePrep"), questionBox = byId("liveQuestion"), historyList = byId("liveHistory");
+    const panel = byId("livePanel"), caption = byId("liveCaption"), pauseButton = byId("livePause"), liveToggle = byId("camLive"), prep = byId("livePrep"), questionBox = byId("liveQuestion"), historyList = byId("liveHistory");
     const speedSelect = byId("liveSpeedSelect"), intervalSelect = byId("liveIntervalSelect"), lengthSelect = byId("liveLengthSelect"), skipBox = byId("liveSkip");
     const pill = (id) => byId(id).querySelector(".v");
     let loop = null, locked = null, shown = false, preparing = false, history = [], times = [], gotFrames = 0, frameLoop = false, lastBitmap = null;
@@ -92,14 +92,16 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         const s = settings(), result = await host.ask({ frame, grid: locked.grid, detail: s.detail, maxNewTokens: s.maxNewTokens, instruction: s.instruction, signal, onText });
         return { ...result, captureMs: frame.captureMs };
     }
+    // the only button of the live panel besides the history: pause while it runs, resume while it is paused (the Live switch starts and stops)
+    function renderPause(running) {
+        pauseButton.dataset.state = running ? "running" : "paused"; pauseButton.classList.toggle("go", !running);
+        pauseButton.setAttribute("aria-label", running ? "Pause" : "Resume"); pauseButton.dataset.tip = running ? "Pause" : "Resume";
+        pauseButton.firstElementChild.firstElementChild.setAttribute("href", running ? "#i-pause" : "#i-play");
+    }
     function onEvent(event) {
         if (event.type === "state") {
             const running = event.state === "running";
-            startButton.dataset.state = running ? "running" : "idle";
-            startButton.setAttribute("aria-label", running ? "Pause" : event.state === "paused" ? "Resume" : "Start");
-            startButton.dataset.tip = running ? "Pause" : event.state === "paused" ? "Resume" : "Start the live view";
-            startButton.firstElementChild.firstElementChild.setAttribute("href", running ? "#i-pause" : "#i-play");
-            stopButton.disabled = event.state === "idle" || event.state === "stopped";
+            renderPause(running);
             host.setStatus(running ? "live" : "ready");
             if (event.state === "paused") {
                 const why = { typing: "Paused while you type. Press the play button to continue.", hidden: "Paused because the tab was hidden. Press the play button to continue.", limit: "Paused to save power. Press the play button to continue.", "sending a message": "Paused while you send a message. Press the play button to continue.", settings: "" }[event.reason];
@@ -151,7 +153,7 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         },
         pause(reason = "paused") { return loop?.state === "running" ? loop.pause(reason) : Promise.resolve(); },
         async resume() { if (loop?.state === "paused") { if (!camera.active) await camera.start(); if (!camera.active) return; try { await lock(); } catch { return; } loop.resume(); } },
-        async stop() { if (loop && loop.state !== "stopped" && loop.state !== "idle") await loop.stop(); setCaption("", ""); lastBitmap?.close?.(); lastBitmap = null; frameLoop = false; host.setStatus("ready"); startButton.dataset.state = "idle"; startButton.firstElementChild.firstElementChild.setAttribute("href", "#i-play"); stopButton.disabled = true; loop = null; },
+        async stop() { if (loop && loop.state !== "stopped" && loop.state !== "idle") await loop.stop(); setCaption("", ""); lastBitmap?.close?.(); lastBitmap = null; frameLoop = false; host.setStatus("ready"); renderPause(true); loop = null; },
         /** pause and wait until the running generation has really finished (the runtime must not be asked twice) */
         async stopAndWait(reason) { if (loop?.state === "running") await loop.pause(reason); await loop?.idle(); },
     };
@@ -167,9 +169,7 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
     liveToggle.onchange = () => { if (liveToggle.checked) { api.show(true); api.start(); } else api.show(false); };   // the Live switch: on = show the panel and start, off = stop and hide
     const historyButton = byId("liveHistoryButton"), historyBox = byId("liveHistoryBox");
     historyButton.onclick = () => { historyBox.hidden = !historyBox.hidden; historyButton.setAttribute("aria-expanded", String(!historyBox.hidden)); };
-    startButton.onclick = () => { if (loop?.state === "running") api.pause("paused"); else if (loop?.state === "paused") api.resume(); else api.start(); };
-    stopButton.onclick = () => api.show(false);   // Stop closes the live view (the Live switch turns off); Start again with the switch
-    stopButton.disabled = true;
+    pauseButton.onclick = () => { if (loop?.state === "running") api.pause("paused"); else if (loop?.state === "paused") api.resume(); else api.start(); };
     document.addEventListener("visibilitychange", () => { if (document.hidden) api.pause("hidden"); });
     return api;
 }
