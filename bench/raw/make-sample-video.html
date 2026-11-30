@@ -1,23 +1,34 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Make the sample video</title>
-<!-- Draws a small deterministic clip on a canvas and records it with MediaRecorder (WebM, no library, no ffmpeg): a coloured square that crosses the picture, a new colour every 3 seconds, and a counter of the seconds.
-     Open it in a browser and press Record (it downloads sample-squares.webm), or let bench/tools/make-sample-video.mjs do it headless and write bench/raw/samples/sample-squares.webm. -->
+<!-- Draws a small deterministic clip on a canvas and records it with MediaRecorder (WebM, no library, no ffmpeg): a coloured square that crosses the picture, a new colour every few seconds, and a counter of the seconds;
+     a larger clip also gets a few small text labels (so that the Detail level matters). Open it in a browser and press Record (it downloads sample-squares.webm), or let bench/tools/make-sample-video.mjs do it headless
+     (it can also write a larger clip into the git-ignored bench/raw/samples-local/). -->
 <body style="font:14px system-ui;margin:16px">
-<canvas id="c" width="320" height="240" style="border:1px solid #ccc"></canvas>
+<canvas id="c" width="320" height="240" style="border:1px solid #ccc;max-width:100%"></canvas>
 <p><button id="rec">Record 12 s</button> <span id="state">ready</span></p>
 <script>
 const canvas = document.getElementById("c"), ctx = canvas.getContext("2d"), COLORS = ["#d93025", "#188038", "#1a73e8", "#f9ab00"], NAMES = ["red", "green", "blue", "yellow"];
-function frame(t) {   // t in seconds: everything on the picture is a function of t
-    ctx.fillStyle = "#f1f3f4"; ctx.fillRect(0, 0, 320, 240);
-    ctx.fillStyle = "#dadce0"; ctx.fillRect(0, 200, 320, 40);
-    const k = Math.min(3, Math.floor(t / 3)), x = 20 + ((t % 3) / 3) * 220;
-    ctx.fillStyle = COLORS[k]; ctx.fillRect(x, 100, 60, 60);
-    ctx.fillStyle = "#202124"; ctx.font = "bold 28px sans-serif"; ctx.fillText(`${Math.floor(t)} s`, 16, 42);
-    ctx.font = "16px sans-serif"; ctx.fillText(`${NAMES[k]} square`, 16, 226);
+let period = 3;   // seconds per colour
+function frame(t) {   // t in seconds: everything on the picture is a function of t; sizes scale with the height (design: 240 px high)
+    const W = canvas.width, H = canvas.height, u = H / 240;
+    ctx.fillStyle = "#f1f3f4"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#dadce0"; ctx.fillRect(0, 200 * u, W, 40 * u);
+    const k = Math.min(3, Math.floor(t / period)), x = 20 * u + ((t % period) / period) * (W - 100 * u);
+    ctx.fillStyle = COLORS[k]; ctx.fillRect(x, 100 * u, 60 * u, 60 * u);
+    ctx.fillStyle = "#202124"; ctx.font = `bold ${28 * u}px sans-serif`; ctx.fillText(`${Math.floor(t)} s`, 16 * u, 42 * u);
+    ctx.font = `${16 * u}px sans-serif`; ctx.fillText(`${NAMES[k]} square`, 16 * u, 226 * u);
+    if (W > 640) {   // a larger clip: small labels that only a larger grid can read
+        ctx.font = `${9 * u}px sans-serif`; ctx.fillStyle = "#5f6368";
+        ctx.fillText("EXIT B2  platform 7  train 0412", W - 190 * u, 20 * u);
+        ctx.fillText("battery 87%  signal 4/5  12:" + String(30 + Math.floor(t)).padStart(2, "0"), W - 190 * u, 34 * u);
+        ctx.fillText("small print: the quick brown fox", 16 * u, 70 * u);
+        ctx.fillText("code 0xC0FFEE", W - 120 * u, 226 * u);
+    }
 }
-async function record(seconds = 12) {
-    const stream = canvas.captureStream(10), chunks = [], recorder = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp8", videoBitsPerSecond: 300000 });
+async function record(seconds = 12, width = 320, height = 240, per = 3) {
+    canvas.width = width; canvas.height = height; period = per;
+    const bits = Math.round(300000 * Math.sqrt((width * height) / (320 * 240))), stream = canvas.captureStream(10), chunks = [], recorder = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp8", videoBitsPerSecond: bits });
     recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
     const stopped = new Promise((resolve) => (recorder.onstop = resolve));
     const start = performance.now(); frame(0); recorder.start();
@@ -25,8 +36,8 @@ async function record(seconds = 12) {
     recorder.stop(); await stopped;
     return new Blob(chunks, { type: "video/webm" });
 }
-window.makeClip = async (seconds) => {   // base64 of the WebM (for the headless script)
-    const blob = await record(seconds), bytes = new Uint8Array(await blob.arrayBuffer());
+window.makeClip = async (seconds, width, height, per) => {   // base64 of the WebM (for the headless script)
+    const blob = await record(seconds, width, height, per), bytes = new Uint8Array(await blob.arrayBuffer());
     let text = ""; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     return btoa(text);
 };

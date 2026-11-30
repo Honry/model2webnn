@@ -57,3 +57,6 @@ _out/
 /bench/data/
 # measurement notes (hardware-specific numbers) stay local
 /docs/npu-local/
+
+# local test clips (large, not tracked)
+/bench/raw/samples-local/
