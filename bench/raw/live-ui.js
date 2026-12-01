@@ -24,7 +24,7 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
     const panel = byId("livePanel"), caption = byId("liveCaption"), pauseButton = byId("livePause"), liveToggle = byId("camLive"), prep = byId("livePrep"), questionBox = byId("liveQuestion"), historyList = byId("liveHistory");
     const speedSelect = byId("liveSpeedSelect"), intervalSelect = byId("liveIntervalSelect"), lengthSelect = byId("liveLengthSelect"), skipBox = byId("liveSkip");
     const pill = (id) => byId(id).querySelector(".v");
-    let loop = null, locked = null, shown = false, preparing = false, starting = false, startToken = 0, history = [], times = [], gotFrames = 0, frameLoop = false, lastBitmap = null;
+    let loop = null, locked = null, shown = false, preparing = false, startingToken = 0, startToken = 0, history = [], times = [], gotFrames = 0, frameLoop = false, lastBitmap = null;
     const grayCanvas = Object.assign(document.createElement("canvas"), { width: SCENE_SIZE, height: SCENE_SIZE }), grayContext = grayCanvas.getContext("2d", { willReadFrequently: true });
 
     // ---- the controls: speed levels, interval, length (chips over hidden selects), skip, instruction
@@ -154,10 +154,11 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
         },
         async start() {
             if (host.isBusy()) { host.notify("Wait for the current message to finish, then start the live view.", true); return; }
-            if (preparing || starting) return;   // one start at a time
-            starting = true;
-            const token = ++startToken, stale = () => token !== startToken || !shown;   // show(false) during a start makes it stale
-            try { await api.startNow(stale); } finally { starting = false; }
+            const underWay = startingToken !== 0 && startingToken === startToken && shown;   // a start that is still valid is waiting for the camera / the model: this click adds nothing
+            if (underWay || (preparing && startingToken === 0)) return;
+            const token = ++startToken, stale = () => token !== startToken || !shown;   // show(false) (or a newer start) during a start makes it stale: it ends at its next step
+            startingToken = token;
+            try { await api.startNow(stale); } finally { if (startingToken === token) startingToken = 0; }
         },
         async startNow(stale) {
             if (!shown) api.show(true);
