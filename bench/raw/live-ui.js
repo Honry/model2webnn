@@ -157,7 +157,7 @@ export function createLiveUi({ byId, camera, attachments, host, params, log = ()
             if (preparing || starting) return;   // one start at a time
             starting = true;
             const token = ++startToken, stale = () => token !== startToken || !shown;   // show(false) during a start makes it stale
-            try { await startNow(stale); } finally { starting = false; }
+            try { await api.startNow(stale); } finally { starting = false; }
         },
         async startNow(stale) {
             if (!shown) api.show(true);
