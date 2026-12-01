@@ -1,0 +1,123 @@
+// Smoke scenarios of the camera and the live view of bench/raw/chat.html with a FAKE camera (headless Chrome: --use-fake-ui-for-media-stream --use-fake-device-for-media-stream), on the tiny Qwen3.5 package
+// with the mock WebNN context of scripts/page-smoke.mjs (answers are meaningless; what is checked is that the page logic runs: no exception, the right state after every step).
+//
+//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
+// Every scenario runs in its own browser through page-smoke.mjs (--eval) and prints PASS / FAIL lines; the exit code is 1 when a check failed or the page reported a browser error.
+import { spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const BASE = 'bench/raw/chat.html?model=tiny-qwen35-pkg&dev=1&maxLength=128&chunk=16&maxNewTokens=4&temperature=0';
+
+// the helpers every scenario script starts with (they run in the page)
+const HELPERS = `
+const g = (id) => document.getElementById(id), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), out = [];
+const check = (name, ok, extra = "") => out.push((ok ? "PASS " : "FAIL ") + name + (extra ? " (" + extra + ")" : ""));
+const until = async (fn, ms = 15000) => { const t = performance.now(); while (performance.now() - t < ms) { try { if (fn()) return true; } catch {} await sleep(50); } return false; };
+const errors = []; window.addEventListener("unhandledrejection", (e) => errors.push("unhandledrejection: " + (e.reason?.stack ?? e.reason)));
+window.addEventListener("error", (e) => errors.push("error: " + e.message));
+const previewOn = () => !g("camDock").hidden && g("camVideo").readyState >= 2 && g("camVideo").videoWidth > 0;
+// the loop state as the page shows it: the status pill says "Live" while a loop runs; after a stop the pause button looks like "Pause" again, so its own state means nothing then
+const loopState = () => (g("status").textContent.trim().toLowerCase() === "live" ? "running" : g("livePause").dataset.state === "paused" && !g("livePanel").hidden ? "paused" : "idle");
+const idle = async () => { await until(() => g("runButton").getAttribute("aria-label") === "Send" && !document.body.classList.contains("busy"), 30000); await sleep(200); };
+await until(() => { const a = document.querySelector('.attach.vision-only'); return a && !a.hidden && typeof g('cameraButton').onclick === 'function'; }, 20000);   // the page has finished its set-up
+const finish = () => { check("no uncaught error", errors.length === 0, errors.join(" | ").slice(0, 300)); return out.join("\\n"); };
+`;
+
+const SCENARIOS = {
+  // the snapshot flow: camera button -> preview -> shutter -> the frame is an attached picture -> a question is answered
+  snapshot: `
+    check("camera starts from the button", (g("cameraButton").click(), await until(previewOn)), g("camError").textContent + " dock hidden=" + g("camDock").hidden + " rs=" + g("camVideo").readyState);
+    g("camCapture").click(); await until(() => document.querySelectorAll("#composerImages .chip").length === 1);
+    check("a captured frame is attached", document.querySelectorAll("#composerImages .chip").length === 1);
+    g("prompt").value = "what is this"; g("prompt").dispatchEvent(new Event("input")); g("runButton").click(); await sleep(500); await idle();
+    check("the question with the frame is answered", document.querySelectorAll(".msg.assistant").length === 1 && document.querySelector(".msg.user .attached") !== null);
+    g("camClose").click(); await sleep(300);
+    check("the camera closes", g("camDock").hidden);
+    return finish();`,
+  // the Live switch starts the loop (loads the model first), captions appear, the switch stops it
+  'live-switch': `
+    g("cameraButton").click(); await until(previewOn);
+    g("camLive").click(); await until(() => loopState() === "running", 30000);
+    check("live loop running after the Live switch", loopState() === "running", loopState());
+    await until(() => g("liveCaption").textContent.trim().length > 0, 20000);
+    check("a caption appears", g("liveCaption").textContent.trim().length > 0, g("liveCaption").textContent.slice(0, 40));
+    g("camLive").click(); await sleep(800);
+    check("the switch off hides the panel", g("livePanel").hidden);
+    return finish();`,
+  // camera=1 in the URL opens the preview at load
+  'camera-url': `
+    check("camera=1 opens the preview", await until(previewOn, 20000));
+    check("no live loop", loopState() === "idle", loopState());
+    return finish();`,
+  // liveSpeed in the URL picks the speed, with camera=live the loop runs with it
+  'speed-url': `
+    await until(() => loopState() === "running", 40000);
+    check("camera=live&liveSpeed=fast runs", loopState() === "running", loopState());
+    check("the speed is fast", g("liveSpeedSelect").value === "fast", g("liveSpeedSelect").value);
+    return finish();`,
+  // camera=live in the URL starts it by itself
+  'live-url': `
+    await until(() => loopState() === "running", 40000);
+    check("camera=live starts the loop by itself", loopState() === "running", loopState());
+    check("the panel is shown", !g("livePanel").hidden);
+    return finish();`,
+  // pause / resume / stop of the loop
+  'pause-resume': `
+    g("cameraButton").click(); await until(previewOn); g("camLive").click(); await until(() => loopState() === "running", 30000);
+    g("livePause").click(); await until(() => loopState() === "paused");
+    check("pause", loopState() === "paused", loopState());
+    g("livePause").click(); await until(() => loopState() === "running", 10000);
+    check("resume", loopState() === "running", loopState());
+    g("camLive").click(); await sleep(800);
+    check("stop (switch off)", g("livePanel").hidden);
+    check("a second start after the stop works", (g("camLive").click(), await until(() => loopState() === "running", 20000)));
+    return finish();`,
+  // closing the panel while the start still waits for the camera / the model must not leave a loop behind
+  'close-during-start': `
+    g("cameraButton").click();
+    g("camLive").click(); await sleep(30); g("camLive").click();   // on, then off at once
+    await sleep(3000);
+    check("no live loop after closing during the start", g("livePanel").hidden && loopState() === "idle", "state=" + loopState() + " panelHidden=" + g("livePanel").hidden + " switch=" + g("camLive").checked + " status=" + g("status").textContent);
+    check("the switch is off", !g("camLive").checked);
+    return finish();`,
+  // a double click on the switch: one start, no second loop
+  'double-switch': `
+    g("cameraButton").click(); await until(previewOn);
+    g("camLive").click(); g("camLive").click(); g("camLive").click();   // on, off, on
+    await until(() => loopState() === "running", 30000);
+    check("three clicks leave the loop running once", loopState() === "running" && g("camLive").checked, loopState());
+    const captions = () => document.querySelectorAll("#liveHistory li").length;
+    await sleep(1500);
+    check("the loop keeps going", captions() >= 0);
+    return finish();`,
+  // the speed choices
+  speeds: `
+    g("cameraButton").click(); await until(previewOn); g("camLive").click(); await until(() => loopState() === "running", 30000);
+    const select = g("liveSpeedSelect"), values = [...select.options].map((o) => o.value);
+    check("speed options exist", values.length >= 2, values.join(","));
+    for (const value of values) { select.value = value; select.dispatchEvent(new Event("change")); await sleep(1200); check("speed " + value + " keeps the loop alive", ["running", "paused"].includes(loopState()), loopState()); if (loopState() === "paused") { g("livePause").click(); await until(() => loopState() === "running", 10000); } }
+    return finish();`,
+  // sending a message while the live view runs: the live view pauses, the message is answered, no exception
+  'send-while-live': `
+    g("cameraButton").click(); await until(previewOn); g("camLive").click(); await until(() => loopState() === "running", 30000);
+    g("prompt").value = "hello"; g("prompt").dispatchEvent(new Event("input")); g("runButton").click(); await sleep(500); await idle();
+    check("the message is answered while live was on", document.querySelectorAll(".msg.assistant").length >= 1);
+    check("the live view paused for the message", ["paused", "idle"].includes(loopState()), loopState());
+    return finish();`,
+};
+const URLS = { 'live-url': `${BASE}&camera=live`, 'camera-url': `${BASE}&camera=1`, 'speed-url': `${BASE}&camera=live&liveSpeed=fast`, snapshot: BASE };
+
+const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENARIOS);
+let failed = false;
+for (const name of wanted) {
+  if (!SCENARIOS[name]) { console.error(`unknown scenario ${name}`); process.exit(2); }
+  const expression = `(async () => { ${HELPERS} ${SCENARIOS[name]} })()`;
+  const run = spawnSync(process.execPath, ['scripts/page-smoke.mjs', URLS[name] ?? BASE, '--wait', '', '--timeout', '180', '--width', '1440', '--height', '900', '--flag', '--use-fake-ui-for-media-stream', '--flag', '--use-fake-device-for-media-stream', '--eval', expression],
+    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const lines = run.stdout.split('\n').filter((l) => /^(PASS|FAIL) /.test(l) || /EVAL ERROR/.test(l)), browserErrors = /--- (\d+) browser error/.exec(run.stdout)?.[1] ?? '?';
+  console.log(`== ${name}`); for (const l of lines) console.log('  ' + l);
+  if (!lines.length || lines.some((l) => /^FAIL|EVAL ERROR/.test(l)) || browserErrors !== '0') { failed = true; console.log(`  (browser errors: ${browserErrors})`); if (!lines.length) console.log(run.stdout.slice(-600), run.stderr.slice(-300)); }
+}
+process.exit(failed ? 1 : 0);

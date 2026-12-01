@@ -3,6 +3,7 @@
 // on the tiny Qwen3.5 package (tests/golden/tiny-qwen35-package, linked as bench/packages/tiny-qwen35-pkg). It checks that the page does not crash; numbers and answers are meaningless.
 //
 //   node scripts/page-smoke.mjs "bench/raw/vision-suite.html?model=tiny-qwen35-pkg&maxNewTokens=3" --wait "Done" [--eval "js expression"]... [--screenshot out.png [--width 1280] [--height 1600] [--scheme light|dark]] [--flag <chrome flag>]... [--browser path] [--timeout 120]
+// A fake camera works with  --flag --use-fake-ui-for-media-stream --flag --use-fake-device-for-media-stream  (scripts/camera-smoke.mjs runs the camera / live view scenarios that way).
 // prints the text of the page's #log / #out, the console errors, and the result of every --eval (run in the page after --wait matched; a string result is printed as is).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';

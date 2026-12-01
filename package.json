@@ -30,6 +30,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "build:lib": "tsc -p tsconfig.build.json",
+    "smoke:camera": "node scripts/camera-smoke.mjs",
     "lint": "tsc --noEmit",
     "prepublishOnly": "npm run build:lib"
   },
