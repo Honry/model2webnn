@@ -39,7 +39,7 @@ import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clea
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
-import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
+import { plainStatus, plainError, withTechnical, approxWords, packageInfoText } from "./plain-text.js?v=6";
 import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=24";
 import { chipGroup, formats } from "./chips.js?v=8";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
@@ -1159,9 +1159,16 @@ async function run() {
         if (packageMode) { packageControls.lock(); return; }
         stagingRowsSelect.disabled = kvStyleSelect.value !== "staged";
     };
-    byId("fixedLabel").textContent = packageMode ? "Package" : "Fixed at page load";
-    byId("fixedOptions").textContent = packageMode ? `Package: ${packageEntry.url}  ${packageInfo}
-The options come from the package plan; the hand-written Qwen3-4B graphs offer the full option set.` : `Fixed at page load (URL): profile=${profileEnabled ? 1 : 0}  weightFormat=${weightFormat}  mergeProjections=${mergeProjections ? 1 : 0}  matmulStyle=${graphOptions.matmulStyle}  zeroPoint=${graphOptions.zeroPoint}  dequantStyle=${graphOptions.dequantStyle}  layers=${layerCount}`;
+    byId("fixedLabel").textContent = packageMode ? "Model files" : "Fixed at page load";
+    if (packageMode) {   // plain words: what it was built for, what the settings are, and the address of the files with a copy icon (the raw target and compiler are in the tooltip)
+        const info = packageInfoText({ compiler: packagePeek.index.compiler, target: packagePeek.index.target }), box = byId("fixedOptions"), line = (text) => { const p = document.createElement("p"); p.textContent = text; return p; };
+        const files = document.createElement("p"); files.className = "files";
+        const address = document.createElement("span"); address.textContent = `Files: ${packageEntry.url}`;
+        const copy = actionButton("copy", "Copy the address", () => { navigator.clipboard?.writeText(packageEntry.url).then(() => { copy.classList.add("done"); setTimeout(() => copy.classList.remove("done"), 1500); }, () => {}); });
+        files.append(address, copy);
+        const first = line(info.first); first.dataset.tip = info.tip;
+        box.className = "plain"; box.replaceChildren(first, line(info.second), files);
+    } else byId("fixedOptions").textContent = `Fixed at page load (URL): profile=${profileEnabled ? 1 : 0}  weightFormat=${weightFormat}  mergeProjections=${mergeProjections ? 1 : 0}  matmulStyle=${graphOptions.matmulStyle}  zeroPoint=${graphOptions.zeroPoint}  dequantStyle=${graphOptions.dequantStyle}  layers=${layerCount}`;
     const givenMaxNewTokens = query.get("maxNewTokens") ?? query.get("maxNew");
     byId("maxNewTokensInput").value = givenMaxNewTokens ?? "";   // empty: the answer may use all the rows of the cache that are left (maxNewTokens=<n> in the URL fixes it)
     byId("visionGreedy").checked = query.get("temperature") === "0";

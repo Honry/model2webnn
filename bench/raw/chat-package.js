@@ -5,7 +5,7 @@
 // and a change of any session option rebuilds the graphs of the loaded model (LLM.reconfigure) while the weights stay on the device.
 import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversation, withoutPixels, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
 
-import { withTechnical, approxWords } from "./plain-text.js?v=5";
+import { withTechnical, approxWords } from "./plain-text.js?v=6";
 import { alignGroups, usesConversation } from "./turn-script.js?v=7";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";

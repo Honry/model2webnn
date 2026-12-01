@@ -56,3 +56,19 @@ export function plainError(error, { phase = "answer", memory } = {}) {
     else summary = phase === "load" ? "The model could not be loaded. Try again." : "The answer could not be written. Try again.";
     return { summary, detail };
 }
+
+/** the device a package was built for, in plain words ("webnn-ov-npu" -> "the NPU") */
+export function deviceWords(target) {
+    const text = String(target ?? "");
+    return /npu/i.test(text) ? "the NPU" : /gpu/i.test(text) ? "the GPU" : /cpu/i.test(text) ? "the CPU" : text || "this device";
+}
+
+/** the "Model files" block of the Session panel for a package: what it was built for and with, what the settings are, and the technical terms for the tooltip ("m2w 0.0.1" -> "version 0.0.1") */
+export function packageInfoText({ compiler = "", target = "" } = {}) {
+    const version = String(compiler).replace(/^\s*m2w\s*/i, "").trim();
+    return {
+        first: `Built for ${deviceWords(target)} with the m2w compiler${version ? ` (version ${version})` : ""}.`,
+        second: "The settings you can change here (max length, prefill chunks, KV update, ...) are the ones this model was built with.",
+        tip: withTechnical("The model was compiled ahead of time for this device; the compiler wrote its graphs for the sizes the settings offer.", `target ${target || "unknown"}, compiler ${compiler || "unknown"}`),
+    };
+}

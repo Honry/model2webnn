@@ -173,6 +173,11 @@
   .rowbtns .btn.ghost { flex: none; }
   .input { width: 100%; height: var(--control-h); padding: 0 var(--gap-3); border-radius: var(--r-s); border: 1px solid var(--line2); background: var(--surface2); }
   .input:focus { border-color: var(--accent); outline: 0; box-shadow: 0 0 0 3px var(--accent-bg); }
+  #fixedOptions.plain { white-space: normal; font: inherit; font-size: var(--fs-xs); line-height: 1.5; color: var(--text2); }
+  #fixedOptions.plain p { margin: 0 0 4px; }
+  #fixedOptions.plain .files { display: flex; align-items: flex-start; gap: 2px; color: var(--dim); user-select: text; word-break: break-all; }
+  #fixedOptions.plain .files button.act { flex: none; width: 24px; height: 24px; margin-top: -2px; }
+  button.act.done { color: var(--green); }
   #fixedOptions { white-space: pre-line; margin-top: 4px; color: var(--dim); font: var(--fs-xs)/1.6 var(--mono); word-break: break-word; }
 
   .cg-multi .cg-item.on::before { content: ""; width: 9px; height: 5px; margin-right: 1px; border-left: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg) translate(1px, -1px); }
@@ -762,18 +767,18 @@
           <div class="fl">Video frames per second<i class="tip" data-tip="How many frames of a video the model gets per second of the clip. 1 is a good start; 2 follows fast action but uses twice the context. A long clip gets fewer frames, spread over the whole clip, when the context is not large enough. It applies to the next video you attach.&#10;Technical: frames are decoded in the page and paired into temporal groups of 2; every group costs the vision tokens of its grid (Detail) plus about 12 text tokens.">i</i></div>
           <select id="videoFpsSelect" hidden aria-label="Video frames per second"><option value="0.5">0.5</option><option value="1" selected>1</option><option value="2">2</option></select>
         </div>
-        <div class="fl">Prefill chunks<span class="sub">tokens</span><i class="tip" data-tip="Prefill chunks: how many prompt tokens are processed per step. Larger chunks read long prompts faster (fewer steps, but each step reads the whole context memory), smaller chunks are cheaper for short prompts. Select several and the cheapest mix is used per prompt. Only sizes compiled into the package are offered. Applied when the model is loaded.&#10;Technical: prefill graph sizes in plan.prefill_chunks; more sizes can be added with `m2w rebuild-graphs &lt;package&gt; --chunk 64 128 256 512`.">i</i></div>
+        <div class="fl">Prefill chunks<span class="sub">tokens</span><i class="tip" data-tip="How many prompt tokens are read per step. Bigger chunks read a long prompt faster, smaller ones are cheaper for short prompts. Select several and the cheapest mix is used for each prompt. Only sizes built into the model are offered. Applied when the model is loaded.&#10;Technical: prefill graph sizes in plan.prefill_chunks; more sizes can be added with `m2w rebuild-graphs &lt;package&gt; --chunk 64 128 256 512`.">i</i></div>
         <select id="chunkSizeSelect" hidden aria-label="Prefill chunk"></select>
         <input id="chunkSizesInput" type="hidden" aria-label="Prefill chunk sizes">
-        <div class="fl">Prefill blocks / graph<i class="tip" data-tip="Consecutive blocks compiled into one prefill graph. 'same as decode' follows the decode setting.">i</i></div>
+        <div class="fl">Prefill blocks / graph<i class="tip" data-tip="How many layers of the model are compiled together into one step of reading the prompt. Bigger groups mean fewer steps but a longer compile; 'same as decode' follows the decode setting.&#10;Technical: consecutive transformer blocks per prefill graph (block_groups in the plan).">i</i></div>
         <select id="prefillBlocksPerGraphSelect" hidden aria-label="Prefill blocks per graph"><option value="0">same as decode</option></select>
-        <div class="fl">Decode blocks / graph<i class="tip" data-tip="Consecutive blocks compiled into one decode graph: fewer dispatches, bigger graphs, longer compile.">i</i></div>
+        <div class="fl">Decode blocks / graph<i class="tip" data-tip="How many layers of the model run together in one step of writing the answer: fewer, bigger steps, but a longer compile when the model loads.&#10;Technical: consecutive blocks per decode graph (fewer dispatches per token).">i</i></div>
         <select id="blocksPerGraphSelect" hidden aria-label="Decode blocks per graph"></select>
-        <div class="fl">Compute type<i class="tip" data-tip="Type of the computation inside every graph (the boundaries stay f16).&#10;float32 (default): robust everywhere; the NPU compiler narrows it to f16 anyway.&#10;float16: no f32 anywhere; slightly faster to build and run on the NPU, but RMSNorm x² can overflow on backends that do not fuse it (e.g. GPU).">i</i></div>
+        <div class="fl">Compute type<i class="tip" data-tip="The number format of the calculations inside the model. float32 (default) is the safe choice; float16 can build and run a little faster on the NPU but can overflow on some devices (e.g. the GPU).&#10;Technical: compute type of every graph (the boundaries stay f16); the NPU compiler narrows float32 to f16 anyway; float16 can overflow RMSNorm x² where it is not fused.">i</i></div>
         <select id="computeTypeSelect" hidden aria-label="Compute type"></select>
-        <div class="fl">KV update<i class="tip" data-tip="staged (default): decode writes a small staging buffer; a flush graph updates the main cache every N tokens.&#10;one-hot: the whole cache is rewritten every step.&#10;scatterND / tensorScatter: in-graph scatter of the new rows.&#10;tensorScatter: not reused across turns (every turn prefills the whole conversation).">i</i></div>
+        <div class="fl">KV update<i class="tip" data-tip="How the model's memory of the conversation is written while it answers. staged (default) collects new entries in a small buffer and copies them in every N tokens; one-hot rewrites everything each step; scatterND and tensorScatter write the new entries in place. tensorScatter cannot reuse earlier turns (every turn processes the whole conversation).&#10;Technical: KV cache update protocol of the graphs (staged / onehot / scatterND / tensorScatter).">i</i></div>
         <select id="kvStyleSelect" hidden aria-label="KV update"></select>
-        <div class="fl">Staging rows<i class="tip" data-tip="Tokens between flushes of the staging buffer (staged only).">i</i></div>
+        <div class="fl">Staging rows<i class="tip" data-tip="How many tokens are collected in the small buffer before they are copied into the main memory (staged only). Larger values copy less often.&#10;Technical: staging_rows of the staged KV protocol (a flush graph runs every N decode steps).">i</i></div>
         <select id="stagingRowsSelect" hidden aria-label="Staging rows"></select>
         <div class="fl" id="fixedLabel">Fixed at page load</div>
         <div id="fixedOptions"></div>
@@ -887,7 +892,7 @@
       <div id="pipelineSummary" class="hint"></div>
   <div class="legend">
     <span><span class="dot" style="background:var(--host)"></span>host (JavaScript)</span>
-    <span data-tip="WebNN graph on the device (NPU unless the URL says device=gpu|cpu); weights are bound once as MLTensors.&#10;Hidden state, attention output and KV cache never leave the device; only the logits come back."><span class="dot" style="background:var(--device)"></span><span class="dotted">device graph</span></span>
+    <span data-tip="The model runs as compiled graphs on the device (the NPU unless the URL picks the GPU or CPU). The weights are loaded once; the model's working memory stays on the device and only the scores for the next word come back.&#10;Technical: WebNN graph; weights bound once as MLTensors; hidden state, attention output and KV cache never leave the device; only the logits come back."><span class="dot" style="background:var(--device)"></span><span class="dotted">device graph</span></span>
     <span><span class="dot" style="background:var(--helper)"></span>helper graph</span>
   </div>
 
@@ -899,7 +904,7 @@
   </div>
 
   <div class="phase" id="phase-prefill">
-    <div class="title">PREFILL — chunks of S=<span id="chunkSizeLabel">?</span> tokens <i class="tip" data-tip="Each chunk attends to the KV cache (rows written by earlier chunks) plus its own rows, then writes its rows into the cache.&#10;The last chunk is left-padded; only it runs TAIL + LM HEAD and yields the first token.">i</i></div>
+    <div class="title">PREFILL — chunks of S=<span id="chunkSizeLabel">?</span> tokens <i class="tip" data-tip="The prompt is read in chunks. Each chunk looks at everything read before it and adds its own part to the model's memory; the last chunk produces the first word.&#10;Technical: each chunk attends to the KV cache plus its own rows and writes them into it; the last chunk is left-padded and only it runs TAIL + LM HEAD.">i</i></div>
     <div class="row">
       <div class="box device" id="prefill-head">HEAD<small>layer 0 attention half</small><span class="time" id="time-prefill-head"></span></div><div class="arrow">→</div>
       <div class="box device" id="prefill-block">BLOCK × <span class="layerCountMinusOne">35</span><small>FFN of layer i + attention of layer i+1<br>(one graph, weights rebound per call)</small><span class="time" id="time-prefill-block"></span></div><div class="arrow">→</div>
@@ -909,7 +914,7 @@
   </div>
 
   <div class="phase" id="phase-decode">
-    <div class="title">DECODE — one token per step (past <span id="pastLengthLabel">?</span>) <i class="tip" data-tip="S=1, past length = max length − 1, repeated until end-of-text or the token limit.">i</i></div>
+    <div class="title">DECODE — one token per step (past <span id="pastLengthLabel">?</span>) <i class="tip" data-tip="After the prompt, the model writes one token per step until it ends the answer or reaches the limit.&#10;Technical: S=1, past length = max length − 1.">i</i></div>
     <div class="row">
       <div class="box device" id="decode-head">HEAD<small>layer 0 attention half</small><span class="time" id="time-decode-head"></span></div><div class="arrow">→</div>
       <div class="box device" id="decode-block">BLOCK × <span class="layerCountMinusOne">35</span><small>FFN of layer i + attention of layer i+1</small><span class="time" id="time-decode-block"></span></div><div class="arrow">→</div>
@@ -932,7 +937,7 @@
       <div class="tablewrap"><table id="buildTable"><tr><th>graph</th><th>build ms</th></tr></table></div>
     </details>
     <section class="hood-section" id="profileCard" style="display:none">
-      <h3>Decode segment profile<i class="tip" style="margin-left:6px" data-tip="profile=1: after a generation the next decode step is re-run segment by segment (each followed by a sync) and as one chain; 20 runs, ms per step.&#10;Hover a row name for what it measures.">i</i></h3>
+      <h3>Decode segment profile<i class="tip" style="margin-left:6px" data-tip="For developers: the next step is re-run piece by piece to see where the time goes. Hover a row name for what it measures.&#10;Technical: profile=1: after a generation the next decode step is re-run segment by segment (each followed by a sync) and as one chain; 20 runs, ms per step.">i</i></h3>
       <div class="tablewrap"><table id="profileTable"><tr><th>segment</th><th>JS enqueue</th><th>device wait</th><th>total ms</th></tr></table></div>
     </section>
     <details class="hood-section" open>
@@ -1017,6 +1022,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201v"></script>
+<script type="module" src="chat.js?v=20261201w"></script>
 </body>
 </html>

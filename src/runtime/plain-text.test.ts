@@ -1,6 +1,6 @@
 // bench/raw/plain-text.js: the plain-language texts of the chat page.
 import { describe, expect, it } from 'vitest';
-import { approxWords, plainError, plainStatus, withTechnical } from '../../bench/raw/plain-text.js';
+import { approxWords, deviceWords, packageInfoText, plainError, plainStatus, withTechnical } from '../../bench/raw/plain-text.js';
 
 describe('plainStatus', () => {
   it('says what is going on without runtime words', () => {
@@ -63,5 +63,25 @@ describe('small helpers', () => {
     expect(approxWords(100)).toBe(75);
     expect(approxWords(1024)).toBe(770);
     expect(approxWords(4096)).toBe(3070);
+  });
+});
+
+describe('the Model files block', () => {
+  it('names the device in plain words', () => {
+    expect(deviceWords('webnn-ov-npu')).toBe('the NPU');
+    expect(deviceWords('webnn-gpu')).toBe('the GPU');
+    expect(deviceWords('x86-cpu')).toBe('the CPU');
+    expect(deviceWords('something-else')).toBe('something-else');
+    expect(deviceWords(undefined)).toBe('this device');
+  });
+  it('first line: built for the NPU with the compiler version; the raw target and compiler only in the tooltip', () => {
+    const info = packageInfoText({ compiler: 'm2w 0.0.1', target: 'webnn-ov-npu' });
+    expect(info.first).toBe('Built for the NPU with the m2w compiler (version 0.0.1).');
+    expect(info.second).toBe('The settings you can change here (max length, prefill chunks, KV update, ...) are the ones this model was built with.');
+    expect(info.tip.split('\n')[1]).toBe('Technical: target webnn-ov-npu, compiler m2w 0.0.1');
+    expect(info.first).not.toContain('webnn-ov-npu');
+  });
+  it('no version known: no empty brackets', () => {
+    expect(packageInfoText({ compiler: '', target: 'webnn-ov-npu' }).first).toBe('Built for the NPU with the m2w compiler.');
   });
 });
