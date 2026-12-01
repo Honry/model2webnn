@@ -1,3 +1,5 @@
+// The chat page runs model packages written by `m2w compile` (chat-package.js; the list is packages/models.json, the default is the entry flagged `default`). This file also holds the hand-written Qwen3-4B graphs: the
+// regression baseline of the NPU work, no longer in the model list; it opens only with ?model=js&dev=1 (without dev=1, model=js shows the default package).
 // Qwen3-4B text generation with the NPUW-style WebNN subgraphs (qwen3_subgraphs.js) and REAL weights.
 //
 // Weights come from the OpenVINO GenAI model, exported by bench/tools/extract_ov_weights.py into
@@ -39,7 +41,7 @@ import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
 import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=23";
-import { chipGroup, formats } from "./chips.js?v=7";
+import { chipGroup, formats } from "./chips.js?v=8";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
 import { createPillRow } from "./pill-row.js?v=3";
@@ -49,7 +51,7 @@ import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=6";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
-import { createLiveUi } from "./live-ui.js?v=12";
+import { createLiveUi } from "./live-ui.js?v=13";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=12";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
@@ -66,7 +68,7 @@ import {
 const query = new URLSearchParams(location.search);
 const param = (name, legacyName, fallback) => query.get(name) ?? (legacyName ? query.get(legacyName) : null) ?? fallback;
 const deviceType = param("device", null, "npu");
-const modelId = param("model", null, "js");   // "js": the built-in hand-written Qwen3-4B graphs (every option below); anything else: a package from ../packages/models.json (m2w compile)
+const requestedModel = param("model", null, null), devMode = query.get("dev") === "1";   // model=<package id> from ../packages/models.json (m2w compile); none: the default package; "js" (the hand-written Qwen3-4B graphs, every option below) only with dev=1
 // default prefill chunk 256 (was 64): every prefill dispatch dequantizes the int4 weights again whatever the chunk size, so a bigger chunk is much cheaper per token (05 notes 27.20-27.22; a short
 // prompt costs somewhat more than with 64). NPUW does the same with one static prefill graph (its default is 1024, too slow for us).
 const defaultChunkSize = +param("prefillChunkSize", "chunk", 256);
@@ -1010,12 +1012,16 @@ async function run() {
     deviceSelect.addEventListener("change", () => { syncUrl(); location.reload(); });   // a different device needs a new WebNN context and new weight tensors: simplest and safest is a fresh page
     // model: the built-in hand-written Qwen3-4B graphs (all options) or a package written by `m2w compile` (see chat-package.js); a different model reloads the page
     const modelSelect = byId("modelSelect");
-    const packages = (await listPackages()).filter((entry) => !entry.dev || query.get("dev") === "1" || entry.id === modelId);
-    modelSelect.add(new Option("Qwen3-4B · built-in · text", "js"));
+    const listed = await listPackages(), packages = listed.filter((entry) => !entry.dev || devMode || entry.id === requestedModel);
+    // the model of a page opened without model=: the entry flagged `default` in models.json (bench/tools/sync-packages.sh: Aion), else the Aion package by name, else the first one listed; without any package the hand-written graphs (dev baseline) are all there is
+    const defaults = listed.filter((entry) => !entry.dev), fallback = defaults.find((entry) => entry.default) ?? defaults.find((entry) => entry.id === "aion-2.3b-i8") ?? defaults[0] ?? null;
+    let modelId = requestedModel ?? fallback?.id ?? "js", retiredNote = "";
+    if (requestedModel === "js" && !devMode && fallback) { modelId = fallback.id; retiredNote = `The built-in Qwen3-4B was retired; showing ${modelName(fallback.label)}.`; }
     const devEntries = packages.filter((entry) => entry.dev);   // experiments and test models (?dev=1, or the one the URL names): their own group at the end
     for (const entry of packages) if (!entry.dev) modelSelect.add(new Option(entry.label, entry.id));
-    if (devEntries.length) {
+    if (devEntries.length || devMode || modelId === "js") {
         const group = document.createElement("optgroup"); group.label = "Experiments and tests";
+        if (devMode || modelId === "js") group.append(new Option("Qwen3-4B · hand-written graphs (dev)", "js"));
         for (const entry of devEntries) group.append(new Option(entry.label, entry.id));
         modelSelect.append(group);
     }
@@ -1109,6 +1115,7 @@ async function run() {
             } });
             if (parseLiveParams(query).camera !== "off") cameraUi.start();   // camera=1 (or live) opens the preview at load
         }
+        if (retiredNote) { byId("optionWarning").textContent = [byId("optionWarning").textContent, retiredNote].filter(Boolean).join(" "); log("model_retired", retiredNote); }
         byId("pageTitle").textContent = modelName(packageEntry.label);   // the name only: the parts after it are tags (text, image, camera)
         document.title = `${modelName(packageEntry.label)} · WebNN chat`;
         packageInfo = `compiled by m2w (${peek.index.compiler}), target ${peek.index.target}`;

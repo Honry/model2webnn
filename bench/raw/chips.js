@@ -87,7 +87,7 @@ export const formats = {
     /** "qwen: Qwen3.5-4B · text + image" -> a name and its tags */
     model: (option) => {   // "Qwen3.5-4B · text · image · camera": the name, then capability tags (icons); anything else after them (a package id of an experiment) is only in the tooltip
         const [name, ...parts] = option.textContent.trim().split(/\s+·\s+/), tags = parts.filter((part) => part in TAG_ICONS), extra = parts.filter((part) => !(part in TAG_ICONS));
-        if (option.value === "js") return { main: "Qwen3-4B", tags: ["built-in", "text"], tip: "Qwen3-4B with the built-in graphs: every option is available" };
+        if (option.value === "js") return { main: "Qwen3-4B", tags: ["built-in", "text"], tip: "The hand-written Qwen3-4B graphs (dev baseline, only with dev=1)" };
         return { main: name, tags, tip: [name, ...extra].join("\n") };
     },
 };

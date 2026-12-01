@@ -17,7 +17,7 @@ Any static server rooted at the repository works for the `raw/` pages (they need
 
 | folder | content |
 |---|---|
-| `weights/qwen3_4b`, `weights/tok` | NNCF int4 weights extracted from the OpenVINO Qwen3-4B IR (`tools/extract_ov_weights.py`) + tokenizer files: input of the hand-written path (`?model=js`, the default) |
+| `weights/qwen3_4b`, `weights/tok` | NNCF int4 weights extracted from the OpenVINO Qwen3-4B IR (`tools/extract_ov_weights.py`) + tokenizer files: input of the hand-written path (`?model=js&dev=1`, the regression baseline; it is no longer in the chat page's model list, the default there is a package) |
 | `packages/` | links to the model packages built by `m2w compile`; `models.json` is the model list of `chat.html` |
 | `ir/` | graph JSON for `raw/irblock.html` |
 | `results/` | measurement output of `run_bench.ps1` (`*.jsonl`, `*.mem.csv`) |

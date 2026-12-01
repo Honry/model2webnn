@@ -9,7 +9,7 @@
 //   live.running / live.open / live.pause(reason) / live.stopAndWait(reason) / live.start() / live.stop() / live.show(on)
 import { createLiveLoop } from "./live-loop.js?v=3";
 import { LIVE_SPEEDS, LIVE_LENGTHS, LIVE_INTERVALS, DEFAULT_LIVE_QUESTION, SCENE_SIZE, sceneChanged, toGray, framesPerMinute } from "./camera-logic.js?v=1";
-import { chipGroup } from "./chips.js?v=7";
+import { chipGroup } from "./chips.js?v=8";
 import { withTechnical, plainError } from "./plain-text.js?v=5";
 import { perfLevel, perfLegend } from "./perf-levels.js?v=1";
 
