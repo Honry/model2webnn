@@ -1,7 +1,7 @@
 // Smoke scenarios of the camera and the live view of bench/raw/chat.html with a FAKE camera (headless Chrome: --use-fake-ui-for-media-stream --use-fake-device-for-media-stream), on the tiny Qwen3.5 package
 // with the mock WebNN context of scripts/page-smoke.mjs (answers are meaningless; what is checked is that the page logic runs: no exception, the right state after every step).
 //
-//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
+//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
 // Every scenario runs in its own browser through page-smoke.mjs (--eval) and prints PASS / FAIL lines; the exit code is 1 when a check failed or the page reported a browser error.
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -35,6 +35,27 @@ const SCENARIOS = {
     check("the question with the frame is answered", document.querySelectorAll(".msg.assistant").length === 1 && document.querySelector(".msg.user .attached") !== null);
     g("camClose").click(); await sleep(300);
     check("the camera closes", g("camDock").hidden);
+    return finish();`,
+  // pictures the user takes with the shutter are never left out of later prompts
+  'snapshots-kept': `
+    g("cameraButton").click(); await until(previewOn);
+    const send = async (text) => { g("prompt").value = text; g("prompt").dispatchEvent(new Event("input")); g("runButton").click(); await sleep(500); await idle(); };
+    g("camCapture").click(); await until(() => document.querySelectorAll("#composerImages .chip").length === 1); await send("a");
+    g("camCapture").click(); await until(() => document.querySelectorAll("#composerImages .chip").length === 1); await send("b");
+    const pictures = document.querySelectorAll(".msg.user .attached").length;
+    check("both snapshots are attached to their messages", pictures === 2, String(pictures));
+    check("a snapshot is not a camera frame of the history (never left out): no data-camera mark", document.querySelectorAll(".msg.user .attached[data-camera]").length === 0);
+    check("none is marked left out", document.querySelectorAll(".attached.left-out").length === 0);   // (the tiny model's 128 tokens cannot keep a turn in the history: the omission itself is covered by camera-logic.test.ts)
+    return finish();`,
+  // frames attached automatically (Send camera view with each message) are camera frames
+  'auto-left-out': `
+    g("cameraButton").click(); await until(previewOn);
+    g("camAuto").checked = true; g("camAuto").dispatchEvent(new Event("change"));
+    const send = async (text) => { g("prompt").value = text; g("prompt").dispatchEvent(new Event("input")); g("runButton").click(); await sleep(500); await idle(); };
+    await send("a"); await send("b");
+    const items = [...document.querySelectorAll(".msg.user .attached")];
+    check("two automatic frames", items.length === 2, String(items.length));
+    check("an automatic frame is a camera frame (subject to omission): data-camera mark", document.querySelectorAll(".msg.user .attached[data-camera]").length === 2);
     return finish();`,
   // the Live switch starts the loop (loads the model first), captions appear, the switch stops it
   'live-switch': `

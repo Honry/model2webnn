@@ -105,6 +105,7 @@ describe('reuseReason', () => {
   const base = { turn: 3, reuseOn: true, supported: true, fresh: 400, yourTokens: 20 };
   it('names what the page knows, in a fixed order', () => {
     expect(reuseReason({ ...base, trimmed: true, edited: true })).toBe('history was trimmed');
+    expect(reuseReason({ ...base, cameraLeftOut: true, edited: true })).toBe('earlier camera view left out');   // the turn is rendered from text without the old frame: the number is explained
     expect(reuseReason({ ...base, edited: true, reset: true })).toBe('the message was edited');
     expect(reuseReason({ ...base, reset: true, stopped: true })).toBe('memory was reset (settings changed)');
     expect(reuseReason({ ...base, stopped: true })).toBe('answer was stopped early');

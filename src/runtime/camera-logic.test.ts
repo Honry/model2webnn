@@ -90,3 +90,13 @@ describe('frames per minute', () => {
     expect(framesPerMinute([0, 100000], 100000)).toBe(1);
   });
 });
+
+describe('a picture the user took is never left out', () => {
+  const auto = { camera: true }, snapshot = { snapshot: true };   // camera-ui.js: camAuto frames are { camera: true }, the shutter's pictures are { snapshot: true }
+  it('only automatically attached frames are subject to omission', () => {
+    const history = [{ images: [snapshot] }, { images: [auto] }, { images: [snapshot, auto] }];
+    const omitted = cameraOmissions(history as any, { images: [auto] } as any, 1);
+    expect([...omitted].map((turn) => history.indexOf(turn as any)).sort()).toEqual([1, 2]);   // the snapshot-only turn keeps its picture; the two turns with an automatic frame lose it
+    expect(cameraOmissions([{ images: [snapshot] }, { images: [snapshot] }] as any, { images: [snapshot] } as any, 1).size).toBe(0);
+  });
+});

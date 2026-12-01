@@ -10,7 +10,7 @@ export declare const reuseSummary: (split: ReuseSplit, reason?: string) => strin
 export declare const reuseDetail: (split: ReuseSplit) => string;
 export declare const reuseTipText: (split: ReuseSplit) => string;
 export declare const firstPromptText: (split: ReuseSplit, promptTokens: number) => string;
-export declare function reuseReason(options?: { turn?: number; reuseOn?: boolean; supported?: boolean; fresh?: number; yourTokens?: number; trimmed?: boolean; edited?: boolean; reset?: boolean; stopped?: boolean }): string;
+export declare function reuseReason(options?: { turn?: number; reuseOn?: boolean; supported?: boolean; fresh?: number; yourTokens?: number; trimmed?: boolean; cameraLeftOut?: boolean; edited?: boolean; reset?: boolean; stopped?: boolean }): string;
 export declare const reuseTip: () => string;
 export declare function followupAction(message: string): { kind: 'send' | 'regen' | 'edit' | 'skip'; text: string };
 export declare function turnLine(index: number, total: number, result?: { prefillMs?: number; tps?: number; promptTokens?: number; generated?: number; reusedTokens?: number; prefillTokens?: number; reuse?: boolean }, kind?: 'send' | 'regen' | 'edit'): string;

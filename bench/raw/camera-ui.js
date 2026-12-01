@@ -81,7 +81,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
         return createImageBitmap(video);
     };
     api.capture = async () => {   // the snapshot button: the frame becomes a picture chip, the camera stays on
-        try { const bitmap = await api.frame(); attachments.add(bitmap, `Camera ${new Date().toLocaleTimeString([], { hour12: false })}`, { camera: true }); }
+        try { const bitmap = await api.frame(); attachments.add(bitmap, `Camera ${new Date().toLocaleTimeString([], { hour12: false })}`, { snapshot: true }); }   // a picture the user took: never left out of later prompts (only the frames camAuto attaches are)
         catch (error) { showError(cameraErrorText(error)); }
     };
     api.attachCurrent = async () => {

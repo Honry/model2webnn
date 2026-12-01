@@ -121,7 +121,7 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
         /** a camera view that is no longer sent with the conversation (only the newest frames stay): its thumbnail turns into a muted placeholder */
         markCameraLeftOut(element) {
             for (const item of element?.querySelectorAll?.(".attached[data-camera]:not(.left-out)") ?? []) {
-                item.classList.add("left-out"); item.title = "This camera view is no longer sent with the conversation (only the newest views are)";
+                item.classList.add("left-out"); item.title = "The model no longer sees this picture (saves context).";
                 const text = item.querySelector(".attached-text"); if (text) text.textContent = "camera view left out";
             }
         },

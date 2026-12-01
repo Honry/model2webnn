@@ -40,16 +40,16 @@ import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } 
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords } from "./plain-text.js?v=5";
-import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=23";
+import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=24";
 import { chipGroup, formats } from "./chips.js?v=8";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
 import { createPillRow } from "./pill-row.js?v=3";
-import { createCameraUi } from "./camera-ui.js?v=3";
+import { createCameraUi } from "./camera-ui.js?v=4";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=6";
+import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=13";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
@@ -1245,7 +1245,6 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     chipGroup(modelSelect, { variant: "rows", format: formats.model, label: "Model" });
     chipGroup(deviceSelect, { variant: "segmented", format: (option) => ({ main: option.textContent }), label: "Device" });
     chipGroup(maxLengthSelect, { format: formats.maxLength, label: "Max length" });
-    chipGroup(byId("keepFramesSelect"), { variant: "segmented", label: "Camera frames kept" });
     chunkGroup = chipGroup(chunkSizeSelect, { label: "Prefill chunks", multi: { input: chunkSizesInput } });
     for (const [select, label] of [[blocksSelect, "Decode blocks per graph"], [prefillBlocksSelect, "Prefill blocks per graph"], [computeTypeSelect, "Compute type"], [kvStyleSelect, "KV update"], [stagingRowsSelect, "Staging rows"]]) chipGroup(select, { label });
     chipGroup(presetSelect, { label: "Prompt preset", format: (option) => ({ main: option.textContent, title: option.title || presets[+option.value]?.text?.slice(0, 120) || "" }) });
@@ -1352,7 +1351,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     setHint(baseHint());
     const liveTurns = () => (model?.multiTurn ? turns.filter((turn) => !turn.dropped) : []);   // what the next prompt contains (the dropped turns stay on the screen only)
     // camera frames in the history: only the newest N stay as pictures (Advanced), older ones are replaced by one line so that the prompt does not grow with every message
-    const keepFrames = () => +byId("keepFramesSelect").value || 1, NO_OMIT = new Set();
+    const keepFrames = () => 1, NO_OMIT = new Set();   // the newest automatically attached camera view stays as a picture, earlier ones are left out (camera-logic.js: cameraOmissions)
     const imagesOf = (turn, omit) => (omit.has(turn) ? turn.images.filter((image) => !image.camera) : turn.images);
     const userText = (turn) => composeUserText(turn.text, turn.files ?? []);   // the typed text, then a fenced block per attached file
     const runtimeTurn = (turn, answered, omit = NO_OMIT) => { const shown = imagesOf(turn, omit); return { id: turn.id, user: shown.length < turn.images.length ? `${userText(turn)}\n${LEFT_OUT_NOTE}` : userText(turn), images: shown.length, ...(turn.videos?.length ? { videos: turn.videos.map((video) => video.prompt) } : {}), ...(answered ? { assistant: turn.assistant ?? "" } : {}) }; };
@@ -1515,7 +1514,8 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         const split = result.split, first = !(result.reusedTokens > 0);   // the first prompt has nothing to reuse: no reuse wording, but its parts in the tooltip
         byId("sum-reused").textContent = first ? "–" : String(result.reusedTokens);
         const fresh = byId("sum-prefilled"); fresh.textContent = String(split ? split.fresh : result.promptTokens);
-        if (split && !first) { const note = document.createElement("small"); note.textContent = ` (${reuseDetail(split)})`; fresh.append(note); }
+        const notes = [split && !first ? reuseDetail(split) : "", result.reuseReason].filter(Boolean);   // 3 yours + 15 format; and why the reuse is low when the page knows
+        if (notes.length) { const note = document.createElement("small"); note.textContent = ` (${notes.join("; ")})`; fresh.append(note); }
         if (split) byId("sum-prompt").dataset.tip = first ? firstPromptText(split, result.promptTokens) : `${result.promptTokens} tokens: ${result.reusedTokens} from earlier turns + ${split.fresh} new`;
         else delete byId("sum-prompt").dataset.tip;
         byId("chip-images").hidden = !(result.images ?? []).length && !result.videoTokens; byId("chip-images-v").textContent = result.videoTokens ? `${result.videoTokens} video tok` : `${result.imageTokens ?? 0} tok`;
@@ -1638,7 +1638,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
                 result.split = reuseSplit({ promptTokens: result.promptTokens, reusedTokens: result.reusedTokens, userTokens: yours, imageTokens, videoTokens });
                 const previous = turns[turns.indexOf(turn) - 1];
                 result.reuseReason = reuseReason({ turn: turns.length, reuseOn: reuseToggle.checked, supported: reuseAvailability({ kvStyle: kvStyleSelect.value, slidingCache: packagePeek?.plan?.profile?.sliding_cache }).available, fresh: result.split.fresh, yourTokens: yours + imageTokens + videoTokens,
-                    trimmed: plan.dropped.length > 0, edited: reuseFlags.edited, reset: reuseFlags.reset, stopped: !!previous?.stopped });
+                    trimmed: plan.dropped.length > 0, cameraLeftOut: omit.size > 0, edited: reuseFlags.edited, reset: reuseFlags.reset, stopped: !!previous?.stopped });
             }
             reuseFlags.reset = reuseFlags.edited = false;
             for (const old of plan.dropped) releaseTurnMedia(old);   // the dropped turns are never sent again

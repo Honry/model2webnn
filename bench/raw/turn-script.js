@@ -46,9 +46,9 @@ export const reuseDetail = (split) => [`${number(split.yours)} yours`, split.ima
 export const reuseTipText = (split) => `Everything from earlier turns (${number(split.reused)} tokens) was already in the model's memory; only the ${number(split.fresh)} new tokens were processed: ${parts(split).join(" + ")}.\nTechnical: KV cache reuse: prefilled ${number(split.fresh)} tokens from position ${number(split.reused)}; the markers are the end-of-turn token, role headers and the generation prompt of the chat template.`;
 export const firstPromptText = (split, promptTokens) => `${number(promptTokens)} (${[`chat format ${number(split.format)}`, split.images ? `pictures ${number(split.images)}` : "", split.videos ? `video ${number(split.videos)}` : "", `your message ${number(split.yours)}`].filter(Boolean).join(" + ")})`;
 /** a reuse that is lower than the template glue explains, from turn 2 on, with the reuse switch on and a KV update that can reuse: say why when the page knows */
-export function reuseReason({ turn = 1, reuseOn = true, supported = true, fresh = 0, yourTokens = 0, trimmed = false, edited = false, reset = false, stopped = false } = {}) {
+export function reuseReason({ turn = 1, reuseOn = true, supported = true, fresh = 0, yourTokens = 0, trimmed = false, cameraLeftOut = false, edited = false, reset = false, stopped = false } = {}) {
     if (turn < 2 || !reuseOn || !supported || fresh <= yourTokens + 40) return "";
-    return trimmed ? "history was trimmed" : edited ? "the message was edited" : reset ? "memory was reset (settings changed)" : stopped ? "answer was stopped early" : "";
+    return trimmed ? "history was trimmed" : cameraLeftOut ? "earlier camera view left out" : edited ? "the message was edited" : reset ? "memory was reset (settings changed)" : stopped ? "answer was stopped early" : "";
 }
 export const reuseAvailability = ({ kvStyle = "", slidingCache = "" } = {}) => (kvStyle === "tensorScatter" || slidingCache === "window" ? { available: false, note: "Not available with this KV update" } : { available: true, note: "" });
 export const reuseTip = () => "Earlier turns are already in the model's memory, so only the new part is processed.\nTechnical: KV cache reuse: the longest common prefix of the prompt and the cached ids is kept, the rest is prefilled.";
