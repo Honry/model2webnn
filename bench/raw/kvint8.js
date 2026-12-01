@@ -1,7 +1,7 @@
 // int8 KV cache vs float16 KV cache: ONE decode block graph of Qwen3-4B (attention half + feed-forward half, staged protocol: the main cache is read-only in a decode step) at cache length L, built with
 //   f16        the float16 main cache of today
 //   int8-tok   int8 main cache + a float16 scale per token and head [1,kvHeads,P,1] for K and V, dequantizeLinear (with a constant zero point) inside the graph
-//   int8-tok-nozp  the same without a zero point operand
+//   int8-tok-nozp  the same without a zero point operand (NOT in the default list: this Chromium requires the zeroPoint operand, "parameter 3 is not of type MLOperand"; only for browsers with the optional operand)
 //   int8-chan  K: a scale per head and channel [1,kvHeads,1,128] (KIVI: K per channel), V per token
 //   int8-head  K and V: one scale per head [1,kvHeads,1,1]
 // Question: does dequantizing the cache inside the graph cost more than the halved bytes save, at each L? The graph files come from python/tools/kv_int8_bench_graphs.py (python/_out/kvint8-bench/).
@@ -15,7 +15,7 @@ const query = new URLSearchParams(location.search);
 const param = (name, fallback) => query.get(name) ?? fallback;
 const dir = new URL(param("dir", "../packages/kvint8-bench/"), location.href).href, deviceType = param("device", "npu");
 const lengths = param("L", "1024,4096,16384").split(",").map(Number), chain = +param("chain", 24), rounds = +param("rounds", 7), maxSets = +param("sets", 8);
-const wanted = param("variants", "f16,int8-tok,int8-tok-nozp,int8-chan,int8-head").split(",");
+const wanted = param("variants", "f16,int8-tok,int8-chan,int8-head").split(",");
 const byId = (id) => document.getElementById(id);
 const start = performance.now();
 const log = (message) => { byId("out").textContent += `[${((performance.now() - start) / 1000).toFixed(1).padStart(6)} s] ${message}\n`; console.log(message); fetch("/log", { method: "POST", body: JSON.stringify({ experiment: "kvint8", message }) }).catch(() => {}); };
