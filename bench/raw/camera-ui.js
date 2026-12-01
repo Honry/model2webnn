@@ -33,7 +33,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
     function stopTracks() {
         for (const track of stream?.getTracks() ?? []) track.stop();
         stream = null; video.srcObject = null; tag.hidden = true; onStream(false);
-        dock.classList.remove("on"); byId("camCapture").disabled = true;
+        dock.classList.remove("on"); byId("camCapture").disabled = true; updateArmed();
     }
     async function renderDevices() {
         devicesBox.replaceChildren();
@@ -62,7 +62,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
             video.classList.toggle("mirror", settings.facingMode !== "environment");   // a user-facing (or unknown) camera is shown like a mirror; the captured frame is not mirrored
             video.srcObject = stream; video.muted = true;
             try { await video.play(); } catch { /* autoplay is allowed for a muted stream */ }
-            tag.hidden = false; dock.classList.add("on"); byId("camCapture").disabled = false; onStream(true);
+            tag.hidden = false; dock.classList.add("on"); byId("camCapture").disabled = false; onStream(true); updateArmed();
             stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (stream) { stopTracks(); showError("The camera was disconnected."); } });
             await renderDevices();
             log("camera_started", `Camera started${settings.width ? ` (${settings.width}x${settings.height})` : ""}`, { width: settings.width, height: settings.height });
@@ -85,7 +85,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
         catch (error) { showError(cameraErrorText(error)); }
     };
     api.attachCurrent = async () => {
-        try { attachments.add(await api.frame(), `Camera ${new Date().toLocaleTimeString([], { hour12: false })}`, { camera: true }); return true; }
+        try { attachments.add(await api.frame(), `Camera ${new Date().toLocaleTimeString([], { hour12: false })}`, { camera: true, auto: true }); return true; }   // auto: attached by the option, shown in the message as "sent with this message"
         catch (error) { log("warning", `camera frame not attached: ${error.message}`); return false; }
     };
     api.estimate = () => (api.active && video.videoWidth ? attachments.estimate(video.videoWidth, video.videoHeight, { camera: true }) : null);
@@ -94,7 +94,35 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
     button.onclick = () => api.toggle();
     byId("camCapture").onclick = () => api.capture();
     byId("camClose").onclick = () => api.close();
-    autoBox.onchange = () => onChange();
+    // "Send camera view with each message": while it is ticked the composer says so (a chip with a live thumbnail when the camera is on, a muted one when it is off), the option explains itself when the camera is off,
+    // and the first time it is ticked an example shows what to do
+    const armed = byId("camArmed"), hint = byId("camAutoHint"), example = byId("camAutoExample");
+    let armedTimer = 0;
+    function updateArmed() {
+        const on = autoBox.checked, live = api.active;
+        armed.hidden = !on; hint.hidden = !on || live;
+        clearInterval(armedTimer); armedTimer = 0;
+        if (!on) { armed.replaceChildren(); return; }
+        const chip = el("div", `chip armed${live ? "" : " off"}`), text = el("span", "chip-text"), remove = el("button", "chip-x");
+        text.append(el("b", "", live ? "Camera view attached on send" : "Camera is off"), el("small", "", live ? "Every message gets the current picture" : "Nothing is attached while it is off"));
+        remove.type = "button"; remove.title = "Stop attaching the camera view"; remove.setAttribute("aria-label", "Stop attaching the camera view"); remove.append(svgIcon("close"));
+        remove.onclick = () => { autoBox.checked = false; autoBox.onchange(); };
+        if (live) {   // a small live picture of what would be sent
+            const thumb = el("span", "cthumb"), canvas = el("canvas"); canvas.height = 72; canvas.width = 96; thumb.append(canvas);
+            const draw = () => { if (video.videoWidth) { canvas.width = Math.round(72 * video.videoWidth / video.videoHeight); canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height); } };
+            draw(); armedTimer = setInterval(draw, 500);
+            chip.append(thumb);
+        } else { const icon = el("span", "cicon"); icon.append(svgIcon("camera")); chip.append(icon); }
+        chip.append(text, remove);
+        armed.replaceChildren(chip);
+    }
+    byId("camAutoOn").onclick = () => api.start();
+    autoBox.onchange = () => {
+        if (autoBox.checked && !localStorage.getItem("m2w.camAutoExample")) { example.hidden = false; try { localStorage.setItem("m2w.camAutoExample", "1"); } catch { /* private mode: the example shows each time */ } }
+        if (!autoBox.checked) example.hidden = true;
+        updateArmed(); onChange();
+    };
+    updateArmed();
     // the tracks go when the tab is hidden and when the page unloads; they come back only when the user had the preview open
     document.addEventListener("visibilitychange", () => {
         if (document.hidden && api.active) { resumeOnReturn = wanted; stopTracks(); }

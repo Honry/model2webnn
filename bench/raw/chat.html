@@ -443,6 +443,14 @@
   .chip.file .ic { margin: 0 var(--gap-1) 0 var(--gap-2); color: var(--accent2); }
   .attached.file, .attached.video { cursor: default; }
   .chip.vchip { max-width: 380px; }
+  /* the camera option is armed: a chip in the composer with a live thumbnail (muted while the camera is off) */
+  .chip.armed { cursor: default; max-width: 380px; }
+  .chip.armed.off { background: var(--surface3); }
+  .chip.armed .cthumb { position: relative; flex: none; display: inline-block; height: 36px; border-radius: 8px; overflow: hidden; background: #000; pointer-events: none; }
+  .chip.armed .cthumb canvas { display: block; height: 100%; width: auto; transform: scaleX(-1); }
+  .chip.armed .cicon { display: inline-grid; place-items: center; width: 36px; height: 36px; color: var(--text2); }
+  .attached .auto-note { color: var(--dim); font-weight: 400; }
+  button.linkbtn { padding: 0; border: 0; background: none; color: var(--accent2); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
   /* a video: its poster with a small play badge (chip in the composer, line in the message) */
   .vthumb { position: relative; flex: none; display: inline-block; height: var(--vh, 40px); border-radius: 8px; overflow: hidden; background: #000; pointer-events: none; }
   .vposter { display: block; height: 100%; width: auto; max-width: calc(var(--vh, 40px) * 1.8); }
@@ -839,6 +847,7 @@
         <div class="quick" id="quickQuestions" hidden>
           <button type="button" data-question="describe">Describe</button><button type="button" data-question="ocr">Read the text</button><button type="button" data-question="count">Count objects</button><button type="button" data-question="colors">Colors</button>
         </div>
+        <div id="camArmed" class="chips" hidden></div>
         <div id="composerVideos" class="chips" hidden></div>
         <div id="composerFiles" class="chips" hidden></div>
         <div id="pdfPicker" class="pdfpicker" hidden>
@@ -968,7 +977,9 @@
   <div class="opt-group">
     <h3>Messages</h3>
     <p class="fine">Attach the camera view to what you send. Only the newest automatic view stays in the conversation; earlier ones are left out to save space, so later turns are processed again. To compare views, take pictures yourself and attach them.</p>
-    <label class="opt" data-tip="Send the current camera view with every message."><input type="checkbox" id="camAuto"> Send camera view with each message</label>
+    <label class="opt" data-tip="Every time you send a message, the page grabs the current camera picture and sends it along, so you can just ask 'what is this?' without pressing the shutter.&#10;Only the newest automatic view stays in the conversation; earlier ones are left out to save space."><input type="checkbox" id="camAuto"> Send camera view with each message</label>
+    <div class="fine" id="camAutoHint" hidden>Turn the camera on first — nothing is attached while it is off. <button id="camAutoOn" class="linkbtn" type="button">Turn on camera</button></div>
+    <div class="fine" id="camAutoExample" hidden>Try: tick this, point the camera at something, ask "What is in front of me?"</div>
   </div>
   <div class="opt-group">
     <h3>Live</h3>
@@ -1022,6 +1033,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201w"></script>
+<script type="module" src="chat.js?v=20261201x"></script>
 </body>
 </html>

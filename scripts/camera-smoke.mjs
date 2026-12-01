@@ -1,7 +1,7 @@
 // Smoke scenarios of the camera and the live view of bench/raw/chat.html with a FAKE camera (headless Chrome: --use-fake-ui-for-media-stream --use-fake-device-for-media-stream), on the tiny Qwen3.5 package
 // with the mock WebNN context of scripts/page-smoke.mjs (answers are meaningless; what is checked is that the page logic runs: no exception, the right state after every step).
 //
-//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
+//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, auto-armed, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
 // Every scenario runs in its own browser through page-smoke.mjs (--eval) and prints PASS / FAIL lines; the exit code is 1 when a check failed or the page reported a browser error.
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -35,6 +35,20 @@ const SCENARIOS = {
     check("the question with the frame is answered", document.querySelectorAll(".msg.assistant").length === 1 && document.querySelector(".msg.user .attached") !== null);
     g("camClose").click(); await sleep(300);
     check("the camera closes", g("camDock").hidden);
+    return finish();`,
+  // "Send camera view with each message": the composer says it is armed, explains itself when the camera is off, the first tick shows an example
+  'auto-armed': `
+    g("camAuto").checked = true; g("camAuto").dispatchEvent(new Event("change"));
+    check("ticked with the camera off: a muted chip and the hint", !g("camArmed").hidden && g("camArmed").querySelector(".chip.armed.off") !== null && !g("camAutoHint").hidden, g("camArmed").textContent);
+    check("the example shows the first time", !g("camAutoExample").hidden);
+    g("camAutoOn").click(); await until(previewOn);
+    check("the camera on: the chip shows a live thumbnail and no hint", g("camArmed").querySelector(".chip.armed:not(.off) canvas") !== null && g("camAutoHint").hidden, g("camArmed").textContent);
+    check("the chip says what happens", g("camArmed").textContent.includes("Camera view attached on send"));
+    g("prompt").value = "what is this"; g("prompt").dispatchEvent(new Event("input")); g("runButton").click(); await sleep(500); await idle();
+    const note = document.querySelector(".msg.user .attached .auto-note");
+    check("the picture in the message says it was sent with it", note !== null && note.textContent.includes("sent with this message"), note?.textContent);
+    g("camArmed").querySelector(".chip-x").click();
+    check("the x unticks the option and the chip goes", !g("camAuto").checked && g("camArmed").hidden);
     return finish();`,
   // pictures the user takes with the shutter are never left out of later prompts
   'snapshots-kept': `

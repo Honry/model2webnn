@@ -59,7 +59,9 @@ export function createConversation(list, { onView = null, jumpButton = null } = 
             const message = el("div", "msg user"), bubble = el("div", "bubble");
             for (const image of turn.images ?? []) {
                 const item = el("div", "attached"); if (image.camera) item.dataset.camera = "1";
-                item.append(thumbnail(image.bitmap, 56), el("span", "attached-text", `${image.name || "picture"} · ${imageSummary(image)}`));
+                const label = el("span", "attached-text", `${image.name || "picture"} · ${imageSummary(image)}`);
+                if (image.auto) label.append(el("small", "auto-note", " · sent with this message"));   // a camera view attached by the option: say so
+                item.append(thumbnail(image.bitmap, 56), label);
                 if (onView) { item.tabIndex = 0; item.setAttribute("role", "button"); item.title = "Click to see the picture as the model sees it"; item.onclick = () => onView(image, item); item.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onView(image, item); } }; }
                 bubble.append(item);
             }
@@ -234,7 +236,7 @@ export function createAttachments(host) {
         get detail() { return state.detail; },
         get presets() { return state.presets; },
         get spec() { return spec; },
-        setDetail(detail) { state.detail = detail; byId("detailSelect").value = detail; state.items = state.items.map((image) => describe(image.bitmap, image.name, detail, image.camera ? { camera: true } : {})); render(); },
+        setDetail(detail) { state.detail = detail; byId("detailSelect").value = detail; state.items = state.items.map((image) => describe(image.bitmap, image.name, detail, { ...(image.camera ? { camera: true } : {}), ...(image.auto ? { auto: true } : {}), ...(image.snapshot ? { snapshot: true } : {}) })); render(); },
         /** what a picture of this size would add to the prompt at the current Detail (no bitmap): { tokens, grid, width, height, ...extra } */
         estimate(width, height, extra = {}) { return describe({ width, height }, "", state.detail, extra); },
         refresh: render,

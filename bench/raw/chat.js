@@ -40,12 +40,12 @@ import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } 
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
 import { plainStatus, plainError, withTechnical, approxWords, packageInfoText } from "./plain-text.js?v=6";
-import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=24";
+import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=25";
 import { chipGroup, formats } from "./chips.js?v=8";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
 import { createPillRow } from "./pill-row.js?v=3";
-import { createCameraUi } from "./camera-ui.js?v=4";
+import { createCameraUi } from "./camera-ui.js?v=5";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
