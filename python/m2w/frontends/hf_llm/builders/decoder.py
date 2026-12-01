@@ -70,6 +70,8 @@ class GraphOptions:
     sliding_cache: str = "full"  # K / V cache of the sliding-attention layers: "full" (every layer holds max_length - 1 rows, the window is only a mask) | "window" (a ring of `sliding_ring` rows: position p
     #                              lives in slot p mod ring; staged KV protocol only, see docs/superpowers/specs/2026-11-27-sliding-window-kv-design.md)
     sliding_ring: int = 0        # rows of the ring of a "window" package (sliding_ring_rows()); 0 = not used
+    staged_verify: bool = False  # EXPERIMENT (speculative decoding, docs/superpowers/specs/2026-12-01-speculative-decoding-design.md; tools/spec_verify_bench_graphs.py): a STAGED block with seq > 1 behaves like
+    #                              the decode block: the main cache is read-only, the S rows are written into the staging buffer (selector [R, S]) and the attention reads concat(main cache, staging buffer)
 
 
 def cache_rows(opt: GraphOptions, layer_type: str, past_len: int) -> int:
@@ -257,7 +259,7 @@ def kv_total(opt: GraphOptions, past_len: int, seq: int) -> int:
     concat(main cache, staging buffer); staged prefill and onehot read concat(cache, the new rows)."""
     if opt.kv_style in ("tensorScatter", "scatterND"):
         return past_len
-    if opt.kv_style == "staged" and seq == 1:
+    if opt.kv_style == "staged" and (seq == 1 or opt.staged_verify):
         return past_len + opt.staging_rows
     return past_len + seq
 
@@ -285,7 +287,7 @@ def attention_half(c: Ctx, residual: Value, w: dict, seq: int, past_len: int, ma
     b, d, opt = c.b, c.dims, c.opt
     c.seq = seq
     use_scatter = opt.kv_style in ("tensorScatter", "scatterND") and past_len > 0
-    staged = past_len > 0 and seq == 1 and opt.kv_style == "staged"
+    staged = past_len > 0 and (seq == 1 or opt.staged_verify) and opt.kv_style == "staged"
     staging_rows = opt.staging_rows
     # tensorScatter / scatterND: attention reads the scattered cache itself (length P); staged: concat(main, staging); otherwise concat(past, new rows)
     total = past_len if use_scatter else past_len + staging_rows if staged else past_len + seq
