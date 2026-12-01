@@ -42,6 +42,7 @@ export interface LoadOptions extends SessionOptions {
   cache?: boolean;                 // OPFS cache of the downloaded files (default true)
   parallelDownloads?: number;      // files downloaded at the same time (a window ahead of the consumer), default 4
   downloadSegments?: number;       // big files are fetched as this many parallel byte ranges (default 4; 1 = one request per file)
+  pleCacheMiB?: number;            // Gemma 4: memory for the cache of per-layer embedding rows (float16, one row per token, read from the table file otherwise), default 64; 0 = no cache
   onProgress?: Progress;
   /** Qwen3.5 packages with an image tower: load it (weights + graphs of the grid presets; true = every preset of the package, or { grids: [[24, 24], ...] } the ones you want). Default: not loaded (text only). */
   vision?: boolean | { grids?: [number, number][]; preload?: [number, number][] };   // grids: the presets a picture may get (default all of the package); their graphs are built on first use, preload builds some at load

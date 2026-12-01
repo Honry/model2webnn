@@ -291,3 +291,60 @@ describe('Gemma 4: progress events', () => {
     expect(prefill).toEqual(plan.map((_: number, i: number) => ({ stage: 'prefill', loaded: i + 1, total: plan.length })));
   });
 });
+
+describe('Gemma 4: per-layer embedding row cache and read-ahead', () => {
+  beforeAll(() => { if (!(globalThis as any).Float16Array) throw new Error('needs Node 24+'); });
+  const pleReads = (file = manifest.files.find((f: any) => f.role === 'ple_table')) => sliceCalls.filter((c) => c.path === `weights/${file.file}`);
+  const tokenOf = (c: { start: number }) => { const w = manifest.files.find((f: any) => f.role === 'ple_table').tensors.find((t: any) => t.name === 'ple_weight'); return (c.start - w.offset) / w.shape[1]; };
+  const cycle = (context: MockContext) => { let n = 0; context.onRead = (_t, d) => { d.fill(0); d[20 + (n++ % 3)] = 5; }; };   // the "sampled" tokens: 20, 21, 22, 20, 21, 22 ...
+
+  it('reads the row of a token once: repeated tokens (prompt, earlier answer tokens) come from memory', async () => {
+    const { llm, context } = await loaded({ chunkSize: 16 });
+    cycle(context);
+    const out: number[] = [];
+    for await (const t of llm.generate([5, 6, 5, 7], { maxNewTokens: 9, stopTokens: [], temperature: 0 })) out.push(t);
+    expect(out).toEqual([20, 21, 22, 20, 21, 22, 20, 21, 22]);
+    const reads = pleReads().map(tokenOf);
+    expect(reads.sort((a, b) => a - b)).toEqual([5, 6, 7, 20, 21, 22]);   // 4 prompt tokens (5 twice), 8 decode steps: every distinct token once
+    expect(llm.stats.pleReads! + llm.stats.pleHits!).toBe(8);
+  });
+
+  it('asks for the row of a sampled token before the generator yields it (the read overlaps the caller), but not for a token that ends the generation', async () => {
+    const { llm, context } = await loaded({ chunkSize: 16 });
+    cycle(context);
+    const seen: number[] = [];
+    for await (const t of llm.generate([5, 6], { maxNewTokens: 3, stopTokens: [], temperature: 0 })) seen.push(pleReads().map(tokenOf).includes(t) ? 1 : 0);
+    expect(seen).toEqual([1, 1, 0]);   // tokens 1 and 2 are fed to a step, the last (max reached) is not
+    // a stop token is not read either
+    const again = await loaded({ chunkSize: 16 });
+    cycle(again.context);
+    for await (const t of again.llm.generate([5, 6], { maxNewTokens: 5, stopTokens: [20], temperature: 0 })) void t;
+    expect(pleReads().map(tokenOf).sort()).toEqual([5, 6]);
+  });
+
+  it('pleCacheMiB 0: no cache and no read-ahead, one read per token as before; a tiny cache evicts the least recently used row', async () => {
+    const off = await loaded({ chunkSize: 16, pleCacheMiB: 0 });
+    cycle(off.context);
+    await run(off.llm, [5, 6, 5, 7], 7);
+    expect(pleReads().length).toBe(3 + 6);   // the prompt token 5 twice: the two requests share one read; 6 decode steps
+    const width = manifest.files.find((f: any) => f.role === 'ple_table').tensors.find((t: any) => t.name === 'ple_weight').shape[1];
+    const small = await loaded({ chunkSize: 16, pleCacheMiB: (2 * width * 2) / 2 ** 20 });   // two rows
+    cycle(small.context);
+    for await (const t of small.llm.generate([5, 6, 7], { maxNewTokens: 4, stopTokens: [], temperature: 0 })) void t;
+    expect([...(small.llm as any).pleCache.keys()]).toEqual([21, 22]);   // least recently used first: 5, 6, 7 and 20 were evicted
+    expect((small.llm as any).pleCache.size).toBe(2);
+  });
+
+  it('a read that fails fails the step that needs the row; the next generation starts from scratch and works', async () => {
+    const { llm, context } = await loaded({ chunkSize: 16 });
+    cycle(context);
+    const original = fsSource.slice as NonNullable<PackageSource['slice']>;
+    let fail = true;
+    (fsSource as any).slice = async (p: string, s: number, e: number) => { if (fail && tokenOf({ start: s }) === 20) throw new Error('network'); return original(p, s, e); };
+    try {
+      await expect(run(llm, [5, 6], 4)).rejects.toThrow('network');
+      fail = false;
+      expect(await run(llm, [5, 6], 3)).toHaveLength(3);
+    } finally { (fsSource as any).slice = original; }
+  });
+});

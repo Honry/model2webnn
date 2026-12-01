@@ -97,7 +97,7 @@ export class MockContext {
     if (!tensor.writable) throw new Error(`tensor ${tensor.id} is not writable`);
     const expected = Math.ceil(count(tensor.shape) * BYTES[tensor.dataType]);
     if (data.byteLength !== expected) throw new Error(`writeTensor: ${data.byteLength} bytes into a [${tensor.shape}] ${tensor.dataType} tensor (${expected} bytes)`);
-    this.writes.push({ tensor, data });
+    this.writes.push({ tensor, data: (data as any).slice() });   // like WebNN: the bytes are copied when writeTensor is called (a runtime may reuse its buffer afterwards)
   }
   dispatch(graph: any, inputs: Record<string, MockTensor>, outputs: Record<string, MockTensor>) {
     for (const [side, declared, given] of [['input', graph.inputs, inputs], ['output', graph.outputs, outputs]] as const) {
@@ -111,7 +111,7 @@ export class MockContext {
     }
     const inputIds = new Set(Object.values(inputs).map((t) => t.id));
     if (!this.allowAlias) for (const [name, tensor] of Object.entries(outputs)) if (inputIds.has(tensor.id)) throw new Error(`dispatch: output '${name}' is also an input tensor (tensor ${tensor.id})`);
-    this.dispatches.push({ graph, inputs, outputs });
+    this.dispatches.push({ graph, inputs: { ...inputs }, outputs: { ...outputs } });   // like WebNN: the bindings are read when dispatch is called (a runtime may reuse its records afterwards)
   }
   async readTensor(tensor: MockTensor, destination: any) {
     if (!tensor.readable) throw new Error(`tensor ${tensor.id} is not readable`);

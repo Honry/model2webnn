@@ -71,3 +71,15 @@ export function cosSin(positions: number[], invFreq: number[], attentionFactor =
   });
   return { cos, sin };
 }
+
+/** The cos / sin row of ONE position written into `cos` / `sin` (float16 arrays of at least row * dim + dim values) at row `row`: the same values as cosSin() followed by a conversion to float16, without
+ *  allocating; `inv32` = invFreq rounded to float32 (invFreqFor(...).invFreq.map(Math.fround)) */
+export function cosSinRowInto(position: number, inv32: ArrayLike<number>, attentionFactor: number, cos: { [i: number]: number }, sin: { [i: number]: number }, row = 0): void {
+  const half = inv32.length, at = row * half * 2, p = f32(position);
+  for (let i = 0; i < half; i++) {
+    const angle = f32(p * inv32[i]);
+    const c = f32(Math.cos(angle) * attentionFactor), s = f32(Math.sin(angle) * attentionFactor);   // float32 first, like cosSin: the float16 value is rounded from the float32 one
+    cos[at + i] = cos[at + half + i] = c;
+    sin[at + i] = sin[at + half + i] = s;
+  }
+}

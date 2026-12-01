@@ -108,15 +108,19 @@ export function prefillSelectors(P: number, C: number, start: number, valid: num
 /** layer type -> mask float16 [rows + R] for the token at position pos = base + filled; rows = cacheRows() (the slots of a ring hold slotPositions(ring, base)) */
 export function decodeMasks(spec: LayoutSpec, P: number, R: number, pos: number, base: number, filled: number, ring = 0): Record<string, Half> {
   const out: Record<string, Half> = {};
-  for (const type of layerTypesOf(spec)) {
-    const rows = cacheRows(type, P, ring), mask = newHalf(rows + R).fill(HIDDEN), lowest = firstVisible(spec, type, pos);
-    if (rows < P) { const held = slotPositions(rows, base); for (let j = 0; j < rows; j++) if (held[j] >= lowest) mask[j] = 0; }   // slots that hold a position of the window
-    else if (lowest < base) mask.fill(0, lowest, base);                                     // main cache rows
-    const firstStaging = Math.max(0, lowest - base);                                        // staging row i holds position base + i
-    if (firstStaging <= filled) mask.fill(0, rows + firstStaging, rows + filled + 1);
-    out[type] = mask;
-  }
+  for (const type of layerTypesOf(spec)) out[type] = decodeMaskInto(spec, type, newHalf(cacheRows(type, P, ring) + R), P, pos, base, filled, ring);
   return out;
+}
+
+/** decodeMasks() of ONE layer type into a mask of rows + R values that the caller keeps between steps (every value is rewritten); returns `mask` */
+export function decodeMaskInto(spec: LayoutSpec, type: string, mask: Half, P: number, pos: number, base: number, filled: number, ring = 0): Half {
+  const rows = cacheRows(type, P, ring), lowest = firstVisible(spec, type, pos);
+  mask.fill(HIDDEN);
+  if (rows < P) { const held = slotPositions(rows, base); for (let j = 0; j < rows; j++) if (held[j] >= lowest) mask[j] = 0; }   // slots that hold a position of the window
+  else if (lowest < base) mask.fill(0, lowest, base);                                     // main cache rows
+  const firstStaging = Math.max(0, lowest - base);                                        // staging row i holds position base + i
+  if (firstStaging <= filled) mask.fill(0, rows + firstStaging, rows + filled + 1);
+  return mask;
 }
 
 /** stagingRowsToKeep [R], stagingRowSelector [R]: the new token goes into staging row `filled` */

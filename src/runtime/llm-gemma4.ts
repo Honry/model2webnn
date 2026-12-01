@@ -7,11 +7,16 @@
 //  * decode block groups (blocksPerGraph = K > 1, a package built with --blocks-per-graph K): the N - 1 BLOCKs in runs of K, one dispatch per run (plan.chain.block_groups); the inputs of a group graph
 //    are bound by NAME: residual / attention_output of its first block, <layer type>_rope_cos / _rope_sin / _attention_mask, and b<j>_ = the weights, per-layer input and caches of block j. Prefill has no groups.
 // Python counterpart (the executable specification): python/m2w/reference/gemma4_runner.py.
+// Host cost of a decode step (what runs between two sampled tokens besides the device): the per-layer embedding row of a token is a byte-range read of a file (a network round trip on a served package), so the
+// dequantized rows are kept in an LRU cache (LoadOptions.pleCacheMiB), the generator asks for the row of a sampled token before it hands the token to the caller (the read overlaps the caller's work) and
+// step() waits for it last; the step inputs are built in buffers that live as long as the session (writeTensor copies), and the bindings of the decode dispatches are kept between steps: only the K / V
+// tensors that alternate between two buffers are bound again.
 // KV protocols (variant.kv_style, kv-protocol.ts): staged (staging buffer + flush graphs) and onehot / scatterND / tensorScatter (the attention graphs write the new rows into the main cache); a layer
 // that shares K / V reads the UPDATED cache of its producer in every case except a staged decode step (main cache + staging buffer after the update).
 // Sliding window caches (a package built with --sliding-cache window, plan.profile.sliding_cache): the caches of the sliding layers are rings of plan.profile.sliding_ring rows (protocol.ts cacheRows);
 // their masks and the chunk / flush selectors are built for those rows, one selector pair per distinct cache size; the graphs already differ per kind, only the cache length of the sliding kinds changes.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
+import { cosSinRowInto, invFreqFor } from './rope.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
 import { PromptCache } from './kv-reuse.js';
@@ -19,7 +24,7 @@ import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOpt
 import { chunkRows, decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
 import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type Variant } from './package.js';
 import {
-  cacheRows, decodeMasks, decodeSelectors, flushSelectors, incachePrefillMasks, layerTypesOf, newHalf, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables, type Half,
+  cacheRows, decodeMaskInto, decodeSelectors, flushSelectors, headDimOf, incachePrefillMasks, layerTypesOf, newHalf, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables, type Half,
 } from './protocol.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -32,6 +37,13 @@ interface Activations {
 interface Selectors { keep: ML; select: ML }
 interface PrefillSet { head: Built; blocks: Map<string, Built>; tail: Built; act: Activations; sel: Map<number, Selectors> | null; indices: ML }   // sel: by the rows of the cache the chunk is written into (staged / onehot); indices: scatterND
 type Cache = { key: ML; value: ML };
+/** a binding of a decode dispatch that is looked up again before every dispatch (the K / V buffers alternate: main cache, staging buffer and the spare they are updated into) */
+const KV = 0, STAGING = 1, UPDATED = 2;
+class Ref { constructor(readonly source: number, readonly layer: number, readonly field: 'key' | 'value') {} }
+/** one dispatch of a decode step with its input / output records: they are built once per session and reused, `dynamic` says which entries change; `swap`: the layers whose buffers swap after it */
+interface DecodeDispatch { built: Built; inputs: Record<string, ML>; outputs: Record<string, ML>; dynamic: { record: Record<string, ML>; name: string; ref: Ref }[]; swap: number[] }
+/** the buffers a decode step builds its inputs in (kept: writeTensor copies the bytes) and the constants of its rope rows */
+interface DecodeBuffers { hidden: Half; masks: Record<string, Half>; ropeCos: Record<string, Half>; ropeSin: Record<string, Half>; inv32: Record<string, number[]>; attentionFactor: Record<string, number> }
 
 export class Gemma4LLM {
   readonly pkg: ModelPackage;
@@ -63,13 +75,17 @@ export class Gemma4LLM {
   private cache = new PromptCache();   // the tokens whose K / V are in the KV caches (KV reuse across turns)
   private reuseInfo = { cached: 0, reused: 0, prefilled: 0 };
   private busy = false;
-  private lastStep = { hostMs: 0, enqueueMs: 0, waitMs: 0 };
+  private lastStep: { hostMs: number; enqueueMs: number; waitMs: number; hostParts?: Record<string, number> } = { hostMs: 0, enqueueMs: 0, waitMs: 0 };
+  private layerTypes: string[];
+  private decodeBuffers: DecodeBuffers | null = null; private decodePlan: DecodeDispatch[] | null = null;
+  private pleCache = new Map<number, Half>(); private pleLoading = new Map<number, Promise<Half>>(); private pleCapacity = 0;   // dequantized per-layer embedding rows by token (the Map order is the use order), the reads in flight
+  private pleCounts = { hits: 0, reads: 0 };
 
   get chunkSize(): number { return this.chunkSizes[0]; }
 
   private constructor(pkg: ModelPackage) {
     const s = pkg.model;
-    this.pkg = pkg; this.N = s.num_layers; this.types = s.layer_types;
+    this.pkg = pkg; this.N = s.num_layers; this.types = s.layer_types; this.layerTypes = layerTypesOf(s);
     this.producer = s.layer_types.map((_, i) => (s.kv_producer && s.kv_producer[i] >= 0 ? s.kv_producer[i] : i));
     this.kinds = s.layer_types.map((t, i) => `${t}_${this.producer[i] === i ? 'own' : 'shared'}`);
   }
@@ -154,6 +170,7 @@ export class Gemma4LLM {
     if (!source.slice) throw new Error('this package source cannot read byte ranges, which Gemma 4 needs for its per-layer embedding table');
     const scales = new Uint8Array(await source.slice(`weights/${pleFile.file}`, pleScale.offset, pleScale.offset + pleScale.bytes));
     this.ple = { path: `weights/${pleFile.file}`, weightOffset: pleWeight.offset, width: pleWeight.shape[1], scale: new (globalThis as any).Float16Array(scales.buffer) };
+    this.pleCapacity = Math.floor(((options.pleCacheMiB ?? 64) * 2 ** 20) / (this.ple.width * 2));   // rows of the dequantized float16 row cache (0: no cache, every token is a read)
 
     await this.buildGraphs(progress, { weight: weightBytes, scale: new Uint8Array(scaleBytes) });
 
@@ -249,7 +266,7 @@ export class Gemma4LLM {
   private releaseSession() {
     for (const t of this.stateTensors) t.destroy?.();
     for (const g of this.builtGraphs) g.destroy?.();
-    this.stateTensors = []; this.builtGraphs = [];
+    this.stateTensors = []; this.builtGraphs = []; this.decodeBuffers = null; this.decodePlan = null;
     this.kv.clear(); this.kvSpare.clear(); this.stg.clear(); this.stgSpare.clear();
     this.base = this.filled = this.position = this.pad = 0;
     this.cache.reset();
@@ -318,6 +335,14 @@ export class Gemma4LLM {
     if (style === 'staged') { this.flushSel = new Map(); for (const rows of this.cacheRowCounts()) this.flushSel.set(rows, await pair(rows, R)); }
     this.logitsTensor = await this.createTensor('float16', [1, 1, s.vocab_padded], { readable: true });
     this.logits = newHalf(s.vocab_padded);
+    // the decode step builds its inputs in these (the staged masks have one value per column of the mask tensor)
+    const buffers: DecodeBuffers = { hidden: newHalf(s.hidden), masks: {}, ropeCos: {}, ropeSin: {}, inv32: {}, attentionFactor: {} };
+    for (const type of this.layerTypes) {
+      const dim = headDimOf(s, type), { invFreq, attentionFactor } = invFreqFor(s.rope[type], dim);
+      buffers.ropeCos[type] = newHalf(dim); buffers.ropeSin[type] = newHalf(dim); buffers.inv32[type] = invFreq.map(Math.fround); buffers.attentionFactor[type] = attentionFactor;
+      if (style === 'staged') buffers.masks[type] = newHalf(this.rowsOfType(type) + R);
+    }
+    this.decodeBuffers = buffers; this.decodePlan = null;
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------- dispatch
@@ -336,36 +361,34 @@ export class Gemma4LLM {
   }
   private swap(list: Map<number, Cache>, spare: Map<number, Cache>, layer: number) { const a = list.get(layer) as Cache; list.set(layer, spare.get(layer) as Cache); spare.set(layer, a); }
 
-  /** One forward pass: HEAD, the BLOCKs and (last chunk / decode) TAIL + lm_head. size 0 = decode, else the chunk size of the prefill set. All host inputs of the phase are already written. */
+  /** The selectors of the protocol as inputs of a dispatch: staged decode = the staging selectors, scatterND = kv_indices, tensorScatter = kv_write_index, the one-hot style (decode: the new row; a prefill
+   *  chunk, staged too: the chunk) = rows_to_keep / row_selector of the cache of the layer type (a ring and the full cache have different rows) */
+  private selectorsOf(type: string, set: PrefillSet | null): Record<string, ML> {
+    const decode = set === null;
+    if (this.style === 'tensorScatter') return { kv_write_index: this.writeIndexTensor };
+    if (this.style === 'scatterND') return { kv_indices: decode ? this.decodeIndices : (set as PrefillSet).indices };
+    if (decode && this.style === 'staged') return { staging_rows_to_keep: (this.decodeSel as Selectors).keep, staging_row_selector: (this.decodeSel as Selectors).select };
+    if (decode) return { rows_to_keep: (this.decodeSel as Selectors).keep, row_selector: (this.decodeSel as Selectors).select };
+    const sel = ((set as PrefillSet).sel as Map<number, Selectors>).get(this.rowsOfType(type)) as Selectors;
+    return { rows_to_keep: sel.keep, row_selector: sel.select };
+  }
+
+  /** One forward pass of a prefill chunk: HEAD, the BLOCKs and (last chunk) TAIL + lm_head. All host inputs of the chunk are already written. The decode step has its own (enqueueDecode). */
   private enqueue(size: number, lastChunk: boolean) {
-    const decode = size === 0, set = decode ? this.decodeSet : (this.prefillSets.get(size) as PrefillSet), a = decode ? this.dec : (set as PrefillSet).act;
+    const set = this.prefillSets.get(size) as PrefillSet, a = set.act;
     const plan = this.pkg.plan, N = this.N, attentionNames = plan.weights.attention as Record<string, string[]>, ffnNames = plan.weights.ffn;
-    // the selectors of the protocol: staged decode = the staging selectors, scatterND = kv_indices, tensorScatter = kv_write_index, the one-hot style (decode: the new row; a prefill chunk, staged too: the
-    // chunk) = rows_to_keep / row_selector of the cache of the layer type (a ring and the full cache have different rows)
-    const stagedDecode = decode && this.style === 'staged';
-    const selectorsOf = (type: string): Record<string, ML> => {
-      if (this.style === 'tensorScatter') return { kv_write_index: this.writeIndexTensor };
-      if (this.style === 'scatterND') return { kv_indices: decode ? this.decodeIndices : (set as PrefillSet).indices };
-      if (stagedDecode) return { staging_rows_to_keep: (this.decodeSel as Selectors).keep, staging_row_selector: (this.decodeSel as Selectors).select };
-      if (decode) return { rows_to_keep: (this.decodeSel as Selectors).keep, row_selector: (this.decodeSel as Selectors).select };
-      const sel = ((set as PrefillSet).sel as Map<number, Selectors>).get(this.rowsOfType(type)) as Selectors;
-      return { rows_to_keep: sel.keep, row_selector: sel.select };
-    };
-    const groupSelectors = selectorsOf(this.types[0]);   // decode: the same for every layer
-    const caches = stagedDecode ? this.stg : this.kv, spare = stagedDecode ? this.stgSpare : this.kvSpare;
     const dispatch = (graph: Built, inputs: Record<string, ML>, outputs: Record<string, ML>) => this.ctx.dispatch(graph.graph, this.bind(graph, inputs), this.bind(graph, outputs, true));
     // the inputs of the attention half of `layer`: rope / mask of its type, its weights, the cache it reads (its own or its producer's)
     const attentionInputs = (layer: number) => {
       const type = this.types[layer], p = this.producer[layer], shared = p !== layer;
       return {
-        rope_cos: a.ropeCos[type], rope_sin: a.ropeSin[type], attention_mask: shared ? a.maskShared[type] : a.mask[type], ...selectorsOf(type),
+        rope_cos: a.ropeCos[type], rope_sin: a.ropeSin[type], attention_mask: shared ? a.maskShared[type] : a.mask[type], ...this.selectorsOf(type, set),
         past_key: (this.kv.get(p) as Cache).key, past_value: (this.kv.get(p) as Cache).value,
-        ...(stagedDecode ? { staging_key: (this.stg.get(p) as Cache).key, staging_value: (this.stg.get(p) as Cache).value } : {}),
         ...this.pick(attentionNames[this.kinds[layer]], layer),
       };
     };
-    const kvOutputs = (layer: number) => (this.producer[layer] === layer ? { updated_key: (spare.get(layer) as Cache).key, updated_value: (spare.get(layer) as Cache).value } : {});
-    const swapIfOwn = (layer: number) => { if (this.producer[layer] === layer) this.swap(caches, spare, layer); };
+    const kvOutputs = (layer: number) => (this.producer[layer] === layer ? { updated_key: (this.kvSpare.get(layer) as Cache).key, updated_value: (this.kvSpare.get(layer) as Cache).value } : {});
+    const swapIfOwn = (layer: number) => { if (this.producer[layer] === layer) this.swap(this.kv, this.kvSpare, layer); };
 
     // HEAD: the per-layer inputs + the attention half of layer 0
     const pleOutputs: Record<string, ML> = {};
@@ -374,8 +397,59 @@ export class Gemma4LLM {
       { residual: a.residuals[0], attention_output: a.attentionOutputs[0], ...pleOutputs, ...kvOutputs(0) });
     swapIfOwn(0);
     // BLOCK i: feed-forward half of layer i + attention half of layer i + 1
-    if (decode && this.groupSize > 1) {
-      // a block group (decode only): BLOCKs first .. first + blocks - 1 in one dispatch; the inputs are bound by name
+    for (let layer = 0; layer < N - 1; layer++) {
+      dispatch(set.blocks.get(this.kinds[layer + 1]) as Built,
+        { residual: a.residuals[layer], attention_output: a.attentionOutputs[layer], per_layer_input: a.ples[layer], ...this.pick(ffnNames, layer), ...attentionInputs(layer + 1) },
+        { next_residual: a.residuals[layer + 1], next_attention_output: a.attentionOutputs[layer + 1], ...kvOutputs(layer + 1) });
+      swapIfOwn(layer + 1);
+    }
+    if (!lastChunk) return;
+    dispatch(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], per_layer_input: a.ples[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma },
+      { final_hidden_states: a.finalHidden });
+    dispatch(this.lmHead, { final_hidden_states: a.finalHidden }, { logits: this.logitsTensor });
+  }
+
+  /** The dispatches of a decode step (HEAD, the BLOCKs or the block groups, TAIL, lm_head) with their input / output records, built once per session. Everything that stays the same between two steps is bound
+   *  here; the K / V buffers (main cache after a flush, staging buffer and the spare it is updated into after every step) are `Ref`s that enqueueDecode looks up again before the dispatch. WebNN reads the
+   *  records when dispatch() is called, so the same objects can be filled again for the next dispatch / step. */
+  private compileDecode(): DecodeDispatch[] {
+    const a = this.dec, N = this.N, plan = this.pkg.plan, attentionNames = plan.weights.attention as Record<string, string[]>, ffnNames = plan.weights.ffn;
+    const staged = this.style === 'staged', groupSelectors = this.selectorsOf(this.types[0], null);   // decode: the same for every layer
+    const out: DecodeDispatch[] = [];
+    const add = (built: Built, inputs: Record<string, ML>, outputs: Record<string, ML>, swap: number[]) => {
+      const dynamic: DecodeDispatch['dynamic'] = [];
+      const fill = (names: string[], values: Record<string, ML>, side: string) => {
+        const record: Record<string, ML> = {};
+        for (const name of names) {
+          const value = values[name];
+          if (value === undefined) throw new Error(`graph ${built.name}: no tensor is bound to ${side} '${name}'`);
+          if (value instanceof Ref) { dynamic.push({ record, name, ref: value }); record[name] = this.refTensor(value); } else record[name] = value;
+        }
+        return record;
+      };
+      out.push({ built, inputs: fill(built.inputs, inputs, 'input'), outputs: fill(built.outputs, outputs, 'output'), dynamic, swap });
+    };
+    // the inputs of the attention half of `layer`
+    const attentionInputs = (layer: number) => {
+      const type = this.types[layer], p = this.producer[layer], shared = p !== layer;
+      return {
+        rope_cos: a.ropeCos[type], rope_sin: a.ropeSin[type], attention_mask: shared ? a.maskShared[type] : a.mask[type], ...this.selectorsOf(type, null),
+        past_key: new Ref(KV, p, 'key'), past_value: new Ref(KV, p, 'value'),
+        ...(staged ? { staging_key: new Ref(STAGING, p, 'key'), staging_value: new Ref(STAGING, p, 'value') } : {}),
+        ...this.pick(attentionNames[this.kinds[layer]], layer),
+      };
+    };
+    const kvOutputs = (layer: number) => (this.producer[layer] === layer ? { updated_key: new Ref(UPDATED, layer, 'key'), updated_value: new Ref(UPDATED, layer, 'value') } : {});
+    const own = (...layers: number[]) => layers.filter((l) => this.producer[l] === l);
+
+    // HEAD: the per-layer inputs + the attention half of layer 0
+    const pleOutputs: Record<string, ML> = {};
+    a.ples.forEach((t: ML, i: number) => { pleOutputs[`ple_${i}`] = t; });
+    add(this.decodeSet.head, { hidden_states: a.hidden, ple_token: a.pleToken, ...this.headExtra, ...attentionInputs(0) },
+      { residual: a.residuals[0], attention_output: a.attentionOutputs[0], ...pleOutputs, ...kvOutputs(0) }, own(0));
+    // BLOCK i: feed-forward half of layer i + attention half of layer i + 1
+    if (this.groupSize > 1) {
+      // a block group: BLOCKs first .. first + blocks - 1 in one dispatch; the inputs are bound by name
       const bindGroup = (first: number, name: string): ML => {
         if (name === 'residual') return a.residuals[first];
         if (name === 'attention_output') return a.attentionOutputs[first];
@@ -384,8 +458,8 @@ export class Gemma4LLM {
         if (block) {
           const ffnLayer = first + +block[1], layer = ffnLayer + 1, rest = block[2], p = this.producer[layer];
           if (rest === 'per_layer_input') return a.ples[ffnLayer];
-          if (rest === 'past_key' || rest === 'past_value') return (this.kv.get(p) as Cache)[rest === 'past_key' ? 'key' : 'value'];
-          if (rest === 'staging_key' || rest === 'staging_value') return (this.stg.get(p) as Cache)[rest === 'staging_key' ? 'key' : 'value'];
+          if (rest === 'past_key' || rest === 'past_value') return new Ref(KV, p, rest === 'past_key' ? 'key' : 'value');
+          if (rest === 'staging_key' || rest === 'staging_value') return new Ref(STAGING, p, rest === 'staging_key' ? 'key' : 'value');
           return ffnNames.includes(rest) ? this.weights[ffnLayer][rest] : attentionNames[this.kinds[layer]].includes(rest) ? this.weights[layer][rest] : undefined;
         }
         const control = /^(.+)_(rope_cos|rope_sin|attention_mask|attention_mask_shared)$/.exec(name);
@@ -396,47 +470,93 @@ export class Gemma4LLM {
         for (const name of built.inputs) inputs[name] = bindGroup(first, name);
         for (let j = 0; j < blocks; j++) {
           const layer = first + j + 1;   // a block with K / V of its own writes the spare staging buffer of its layer
-          if (this.producer[layer] === layer) { outputs[`b${j}_updated_key`] = (spare.get(layer) as Cache).key; outputs[`b${j}_updated_value`] = (spare.get(layer) as Cache).value; }
+          if (this.producer[layer] === layer) { outputs[`b${j}_updated_key`] = new Ref(UPDATED, layer, 'key'); outputs[`b${j}_updated_value`] = new Ref(UPDATED, layer, 'value'); }
         }
-        dispatch(built, inputs, outputs);
-        for (let j = 0; j < blocks; j++) swapIfOwn(first + j + 1);
+        add(built, inputs, outputs, own(...Array.from({ length: blocks }, (_, j) => first + j + 1)));
       }
     } else {
       for (let layer = 0; layer < N - 1; layer++) {
-        dispatch(set.blocks.get(this.kinds[layer + 1]) as Built,
+        add(this.decodeSet.blocks.get(this.kinds[layer + 1]) as Built,
           { residual: a.residuals[layer], attention_output: a.attentionOutputs[layer], per_layer_input: a.ples[layer], ...this.pick(ffnNames, layer), ...attentionInputs(layer + 1) },
-          { next_residual: a.residuals[layer + 1], next_attention_output: a.attentionOutputs[layer + 1], ...kvOutputs(layer + 1) });
-        swapIfOwn(layer + 1);
+          { next_residual: a.residuals[layer + 1], next_attention_output: a.attentionOutputs[layer + 1], ...kvOutputs(layer + 1) }, own(layer + 1));
       }
     }
-    if (!lastChunk) return;
-    dispatch(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], per_layer_input: a.ples[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma },
-      { final_hidden_states: a.finalHidden });
-    dispatch(this.lmHead, { final_hidden_states: a.finalHidden }, { logits: this.logitsTensor });
+    add(this.decodeSet.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], per_layer_input: a.ples[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma },
+      { final_hidden_states: a.finalHidden }, []);
+    add(this.lmHead, { final_hidden_states: a.finalHidden }, { logits: this.logitsTensor }, []);
+    return out;
+  }
+
+  /** the tensor a Ref names right now (staged decode: the staging buffer and the spare it is updated into; the other styles update the main cache into its spare) */
+  private refTensor(ref: Ref): ML {
+    const staged = this.style === 'staged', map = ref.source === KV ? this.kv : ref.source === STAGING ? this.stg : staged ? this.stgSpare : this.kvSpare;
+    return (map.get(ref.layer) as Cache)[ref.field];
+  }
+
+  /** One decode step's forward pass: the dispatches of compileDecode() in order, the K / V bindings looked up before each one and the buffers that were written swapped after it. */
+  private enqueueDecode() {
+    const plan = this.decodePlan ?? (this.decodePlan = this.compileDecode());
+    const staged = this.style === 'staged', caches = staged ? this.stg : this.kv, spare = staged ? this.stgSpare : this.kvSpare;
+    for (const d of plan) {
+      for (const { record, name, ref } of d.dynamic) record[name] = ((ref.source === KV ? this.kv : ref.source === STAGING ? this.stg : spare).get(ref.layer) as Cache)[ref.field];
+      this.ctx.dispatch(d.built.graph, d.inputs, d.outputs);
+      for (const layer of d.swap) this.swap(caches, spare, layer);
+    }
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------- host side
   private embedRow(token: number, out: Half, offset: number) {
-    const hidden = this.pkg.model.hidden, start = token * hidden, scale = this.embed.scale[token] * (this.pkg.model.embed_scale as number);
-    for (let i = 0; i < hidden; i++) out[offset + i] = this.embed.weight[start + i] * scale;
+    const s = this.pkg.model, hidden = s.hidden, weight = this.embed.weight, start = token * hidden, scale = this.embed.scale[token] * (s.embed_scale as number);
+    for (let i = 0; i < hidden; i++) out[offset + i] = weight[start + i] * scale;
   }
 
-  /** the per-layer embedding rows of the tokens (int8 row * row scale) into `out` at `offsets[i]`; a few byte-range reads at a time */
-  private async pleRows(tokens: number[], out: Half, offsets: number[]) {
+  // The per-layer embedding row of a token (int8 row * row scale as float16) is a byte-range read of the table file: on a served package a network round trip per token. Rows are kept (LRU, a byte budget:
+  // pleCapacity rows), a read in flight is shared by everyone who asks for the same token, and a cached row is returned at once, without awaiting anything.
+  /** the row of `token` when it is in memory (it becomes the most recently used) */
+  private pleCached(token: number): Half | undefined {
+    const row = this.pleCache.get(token);
+    if (row !== undefined) { this.pleCache.delete(token); this.pleCache.set(token, row); }
+    return row;
+  }
+  /** the row of `token`: the read in flight or a new one; the dequantized row is cached when it arrives */
+  private pleLoad(token: number): Promise<Half> {
+    let loading = this.pleLoading.get(token);
+    if (!loading) {
+      loading = this.pleRead(token).finally(() => this.pleLoading.delete(token));
+      this.pleLoading.set(token, loading);
+    }
+    return loading;
+  }
+  private async pleRead(token: number): Promise<Half> {
     const { path, weightOffset, width, scale } = this.ple, source = this.pkg.source as PackageSource & { slice: NonNullable<PackageSource['slice']> };
+    const start = weightOffset + token * width, quantized = new Int8Array(await source.slice(path, start, start + width)), s = scale[token], row = newHalf(width);
+    for (let j = 0; j < width; j++) row[j] = quantized[j] * s;
+    if (this.pleCapacity > 0) {
+      this.pleCache.set(token, row);
+      while (this.pleCache.size > this.pleCapacity) this.pleCache.delete(this.pleCache.keys().next().value as number);
+    }
+    return row;
+  }
+  /** start reading the row of a token that will be fed to the next decode step (the generator knows it before it hands the token to the caller); only with a cache: the row has to be kept until the step asks */
+  private pleAhead(token: number) {
+    if (this.pleCapacity === 0 || this.pleCache.has(token) || this.pleLoading.has(token)) return;
+    this.pleLoad(token).catch(() => {});   // a failed read is reported by the step that needs the row (it reads again)
+  }
+
+  /** the per-layer embedding rows of the tokens into `out` at `offsets[i]`; a few reads at a time */
+  private async pleRows(tokens: number[], out: Half, offsets: number[]) {
     let next = 0;
     const worker = async () => {
       while (next < tokens.length) {
-        const i = next++, start = weightOffset + tokens[i] * width;
-        const row = new Int8Array(await source.slice(path, start, start + width)), s = scale[tokens[i]];
-        for (let j = 0; j < width; j++) out[offsets[i] + j] = row[j] * s;
+        const i = next++, token = tokens[i];
+        out.set(this.pleCached(token) ?? await this.pleLoad(token), offsets[i]);
       }
     };
     await Promise.all(Array.from({ length: Math.min(8, tokens.length) }, worker));
   }
 
   private writeRope(tables: ReturnType<typeof ropeTables>, a: Activations) {
-    for (const type of layerTypesOf(this.pkg.model)) { this.ctx.writeTensor(a.ropeCos[type], tables[type].cos); this.ctx.writeTensor(a.ropeSin[type], tables[type].sin); }
+    for (const type of this.layerTypes) { this.ctx.writeTensor(a.ropeCos[type], tables[type].cos); this.ctx.writeTensor(a.ropeSin[type], tables[type].sin); }
   }
   private async readLogits(): Promise<Half> {
     await this.ctx.readTensor(this.logitsTensor, this.logits);
@@ -520,36 +640,46 @@ export class Gemma4LLM {
   }
 
   private async step(token: number): Promise<Half> {
-    const s = this.pkg.model, { P, R } = this, pleSize = this.N * (s.ple_dim as number);
+    const s = this.pkg.model, { P, R } = this;
     if (this.cacheFull) throw new Error('the KV cache is full');
     let flushMs = 0;
     if (this.style === 'staged' && this.filled === R) { const f = performance.now(); this.flush(); flushMs = performance.now() - f; this.stats.flushes++; }
     const t0 = performance.now();
-    const pos = this.position, a = this.dec, hidden = newHalf(s.hidden), pleToken = newHalf(pleSize);
-    this.embedRow(token, hidden, 0);
-    await this.pleRows([token], pleToken, [0]);
-    this.ctx.writeTensor(a.hidden, hidden); this.ctx.writeTensor(a.pleToken, pleToken);
-    this.writeRope(ropeTables(s, [pos], 1, 0), a);
-    let masks: Record<string, Half>, shared: Record<string, Half>;
-    if (this.style === 'staged') {
-      masks = shared = decodeMasks(s, P, R, pos, this.base, this.filled, this.ring);   // own and shared layers read the same columns (main cache + staging buffer)
-      const { rowsToKeep, rowSelector } = decodeSelectors(R, this.filled);
-      this.ctx.writeTensor((this.decodeSel as Selectors).keep, rowsToKeep); this.ctx.writeTensor((this.decodeSel as Selectors).select, rowSelector);
-    } else {
-      const host = decodeHost(s, this.style, P, pos, this.pad, this.dims(layerTypesOf(s)[0]).kvHeads);
-      masks = host.masks; shared = host.sharedMasks;
-      if (host.selectors) { this.ctx.writeTensor((this.decodeSel as Selectors).keep, host.selectors.rowsToKeep); this.ctx.writeTensor((this.decodeSel as Selectors).select, host.selectors.rowSelector); }
-      if (host.indices) this.ctx.writeTensor(this.decodeIndices, host.indices);
-      if (host.writeIndex !== undefined) this.writeIndex(host.writeIndex);
-    }
-    for (const type of layerTypesOf(s)) { this.ctx.writeTensor(a.mask[type], masks[type]); if (a.maskShared[type] !== a.mask[type]) this.ctx.writeTensor(a.maskShared[type], shared[type]); }
+    const pos = this.position, a = this.dec, buf = this.decodeBuffers as DecodeBuffers, ctx = this.ctx;
+    // the per-layer embedding row: in memory, or read already (the generator asked for it before it yielded the token), or read now; it is awaited after everything else is written
+    const cachedRow = this.pleCached(token), ahead = cachedRow ?? this.pleLoad(token);
+    if (cachedRow) this.pleCounts.hits++; else { this.pleCounts.reads++; (ahead as Promise<Half>).catch(() => {}); }   // (a failed read throws below, where it is awaited)
+    this.embedRow(token, buf.hidden, 0);
+    ctx.writeTensor(a.hidden, buf.hidden);
     const t1 = performance.now();
-    this.enqueue(0, true);
-    this.cache.feed(token);   // the cache holds the token now (the one sampled last is fed by the next step)
+    for (const type of this.layerTypes) {
+      cosSinRowInto(pos, buf.inv32[type], buf.attentionFactor[type], buf.ropeCos[type], buf.ropeSin[type]);
+      ctx.writeTensor(a.ropeCos[type], buf.ropeCos[type]); ctx.writeTensor(a.ropeSin[type], buf.ropeSin[type]);
+    }
     const t2 = performance.now();
+    if (this.style === 'staged') {
+      const { rowsToKeep, rowSelector } = decodeSelectors(R, this.filled);
+      ctx.writeTensor((this.decodeSel as Selectors).keep, rowsToKeep); ctx.writeTensor((this.decodeSel as Selectors).select, rowSelector);
+      for (const type of this.layerTypes) {   // own and shared layers read the same columns (main cache + staging buffer): one mask tensor
+        ctx.writeTensor(a.mask[type], decodeMaskInto(s, type, buf.masks[type], P, pos, this.base, this.filled, this.ring));
+        if (a.maskShared[type] !== a.mask[type]) ctx.writeTensor(a.maskShared[type], buf.masks[type]);
+      }
+    } else {
+      const host = decodeHost(s, this.style, P, pos, this.pad, this.dims(this.layerTypes[0]).kvHeads);
+      if (host.selectors) { ctx.writeTensor((this.decodeSel as Selectors).keep, host.selectors.rowsToKeep); ctx.writeTensor((this.decodeSel as Selectors).select, host.selectors.rowSelector); }
+      if (host.indices) ctx.writeTensor(this.decodeIndices, host.indices);
+      if (host.writeIndex !== undefined) this.writeIndex(host.writeIndex);
+      for (const type of this.layerTypes) { ctx.writeTensor(a.mask[type], host.masks[type]); if (a.maskShared[type] !== a.mask[type]) ctx.writeTensor(a.maskShared[type], host.sharedMasks[type]); }
+    }
+    const t3 = performance.now();
+    ctx.writeTensor(a.pleToken, cachedRow ?? await ahead);
+    const t4 = performance.now();
+    this.enqueueDecode();
+    this.cache.feed(token);   // the cache holds the token now (the one sampled last is fed by the next step)
+    const t5 = performance.now();
     this.filled++; this.position++;
     const logits = await this.readLogits();
-    this.lastStep = { hostMs: t1 - t0, enqueueMs: t2 - t1 + flushMs, waitMs: performance.now() - t2 };
+    this.lastStep = { hostMs: t4 - t0, enqueueMs: t5 - t4 + flushMs, waitMs: performance.now() - t5, hostParts: { embed: t1 - t0, rope: t2 - t1, masks: t3 - t2, ple: t4 - t3 } };
     return logits;
   }
 
@@ -564,6 +694,7 @@ export class Gemma4LLM {
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds,
         cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled };
+      this.pleCounts = { hits: 0, reads: 0 };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       for (let i = 0; i < max; i++) {
@@ -571,6 +702,7 @@ export class Gemma4LLM {
         const token = pickToken(logits, this.pkg.model.vocab, sampling, seen);
         seen.add(token);
         const samplingMs = performance.now() - sampleStart;
+        if (!(stop.has(token) || i === max - 1 || this.cacheFull)) this.pleAhead(token);   // the read of its per-layer embedding row overlaps whatever the caller does with the token
         yield token;
         if (stop.has(token) || i === max - 1 || this.cacheFull || options.signal?.aborted) break;
         const stepStart = performance.now();
@@ -578,6 +710,7 @@ export class Gemma4LLM {
         const stepMs = performance.now() - stepStart;
         this.stats.stepMs.push(stepMs);
         this.stats.steps.push({ ...this.lastStep, samplingMs, totalMs: stepMs + samplingMs });
+        this.stats.pleHits = this.pleCounts.hits; this.stats.pleReads = this.pleCounts.reads;
         this.stats.decodeSteps++;
         this.stats.decodeMs = performance.now() - t;
         this.stats.tpotMs = this.stats.decodeMs / this.stats.decodeSteps;
@@ -590,6 +723,7 @@ export class Gemma4LLM {
 
   destroy() {
     this.releaseSession();
+    this.pleCache.clear();
     for (const t of this.weightTensors) t.destroy?.();
     this.weightTensors = []; this.weights = [];
   }
