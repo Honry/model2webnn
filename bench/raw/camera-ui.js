@@ -102,6 +102,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
         const on = autoBox.checked, live = api.active;
         armed.hidden = !on; hint.hidden = !on || live;
         clearInterval(armedTimer); armedTimer = 0;
+        onChange();   // the page refreshes what depends on it (the example of the empty box, the context meter)
         if (!on) { armed.replaceChildren(); return; }
         const chip = el("div", `chip armed${live ? "" : " off"}`), text = el("span", "chip-text"), remove = el("button", "chip-x");
         text.append(el("b", "", live ? "Camera view attached on send" : "Camera is off"), el("small", "", live ? "Every message gets the current picture" : "Nothing is attached while it is off"));
@@ -120,7 +121,7 @@ export function createCameraUi({ byId, attachments, log = () => {}, onChange = (
     autoBox.onchange = () => {
         if (autoBox.checked && !localStorage.getItem("m2w.camAutoExample")) { example.hidden = false; try { localStorage.setItem("m2w.camAutoExample", "1"); } catch { /* private mode: the example shows each time */ } }
         if (!autoBox.checked) example.hidden = true;
-        updateArmed(); onChange();
+        updateArmed();
     };
     updateArmed();
     // the tracks go when the tab is hidden and when the page unloads; they come back only when the user had the preview open

@@ -45,7 +45,7 @@ import { chipGroup, formats } from "./chips.js?v=8";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
 import { perfLevel, perfLegend, perfTrend } from "./perf-levels.js?v=1";
 import { createPillRow } from "./pill-row.js?v=3";
-import { createCameraUi } from "./camera-ui.js?v=5";
+import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
@@ -1228,10 +1228,19 @@ async function run() {
 
 Summarize the text above in two sentences.`; presetSelect.value = "custom";
     } else if (query.get("prompt")) { promptBox.value = query.get("prompt"); presetSelect.value = "custom"; }
-    else { presetSelect.value = 0; promptBox.value = presets[0].text; }
+    else { presetSelect.value = "custom"; }   // no text given: the default prompt is the grey placeholder of the empty box (Send / Enter on it sends the example), not text to delete
     if (query.get("question")) { promptBox.value = query.get("question"); presetSelect.value = "custom"; }   // question=<text> (the picture question of the old Vision tab) is the message
     else if (query.get("image") && attachments && !query.get("prompt") && !query.get("promptFile")) { promptBox.value = QUESTIONS.describe; presetSelect.value = "custom"; }
     else if (query.get("video") && videoAttach && !query.get("prompt") && !query.get("promptFile")) { promptBox.value = "Describe what happens in this video."; presetSelect.value = "custom"; }
+    // the example of an empty box: the default prompt, or the natural question when a picture / video / the automatic camera view goes along. It is only the placeholder (grey); Send / Enter on the empty box sends it
+    const VIDEO_QUESTION = "Describe what happens in this video.";
+    function exampleText() { return videoAttach?.items.length ? VIDEO_QUESTION : attachments?.items.length || (cameraUi?.auto && cameraUi.active) ? QUESTIONS.describe : presets[0].text; }
+    function refreshExample() {
+        const example = exampleText();
+        promptBox.placeholder = example;
+        if (promptBox.value) delete promptBox.dataset.tip; else promptBox.dataset.tip = "Press Enter to send this example";
+    }
+    refreshExample();
     for (const button of document.querySelectorAll("[data-question]")) button.onclick = () => { promptBox.value = QUESTIONS[button.dataset.question]; presetSelect.value = "custom"; scheduleContext(); promptBox.focus(); };
 
     // ---- load progress bars (the stepper in the session card and the empty chat, a line along the top bar) and the bars inside the assistant message while the prompt is read
@@ -1379,7 +1388,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
 
     // the line under the composer: how full the context is (needs the tokenizer, so after the first load)
     let contextTimer = null;
-    const scheduleContext = () => { autosize(); clearTimeout(contextTimer); contextTimer = setTimeout(() => updateContext(), 150); };
+    const scheduleContext = () => { autosize(); refreshExample(); clearTimeout(contextTimer); contextTimer = setTimeout(() => updateContext(), 150); };
     // the numbers of the turn that is being answered, updated at most once per frame while tokens stream in (the final values come from the runtime's result)
     const live = { active: false, prompt: 0, capacity: 0, limit: 0, generated: 0, firstAt: 0, frame: 0, ttftMs: null };
     let lastTurn = null;   // { used, full, capacity, limit } of the last (or the running) turn: shown in the Cache chip only while its capacity is the one of the selected max length
@@ -1563,7 +1572,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     };
     const sendNow = async () => {
         if (busy) return;
-        const text = promptBox.value.trim();
+        const text = promptBox.value.trim() || exampleText();   // an empty box sends its grey example
         if (!text) { setHint("Write a message first.", true); return; }
         overlays.closeAll();
         await liveUi?.stopAndWait("sending a message");   // a running live caption is aborted first

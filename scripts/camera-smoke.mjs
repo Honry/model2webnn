@@ -1,7 +1,7 @@
 // Smoke scenarios of the camera and the live view of bench/raw/chat.html with a FAKE camera (headless Chrome: --use-fake-ui-for-media-stream --use-fake-device-for-media-stream), on the tiny Qwen3.5 package
 // with the mock WebNN context of scripts/page-smoke.mjs (answers are meaningless; what is checked is that the page logic runs: no exception, the right state after every step).
 //
-//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, auto-armed, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
+//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, placeholder, auto-armed, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
 // Every scenario runs in its own browser through page-smoke.mjs (--eval) and prints PASS / FAIL lines; the exit code is 1 when a check failed or the page reported a browser error.
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -35,6 +35,24 @@ const SCENARIOS = {
     check("the question with the frame is answered", document.querySelectorAll(".msg.assistant").length === 1 && document.querySelector(".msg.user .attached") !== null);
     g("camClose").click(); await sleep(300);
     check("the camera closes", g("camDock").hidden);
+    return finish();`,
+  // the default prompt is the grey placeholder of the empty box; Send / Enter on the empty box sends it
+  placeholder: `
+    check("the box is empty and shows the example as placeholder", g("prompt").value === "" && g("prompt").placeholder === "Write a short poem about the sea.", g("prompt").placeholder);
+    check("the tooltip says what Enter does", g("prompt").dataset.tip === "Press Enter to send this example");
+    const chip = [...document.querySelectorAll("#suggestions .sg")].find((b) => b.textContent.includes("capital"));
+    chip?.click(); await sleep(200);
+    check("a suggestion chip fills real text", g("prompt").value.includes("capital of France"), g("prompt").value);
+    g("prompt").value = ""; g("prompt").dispatchEvent(new Event("input"));
+    g("prompt").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await sleep(500); await idle();
+    check("Enter on the empty box sends the example", document.querySelector(".msg.user .text")?.textContent === "Write a short poem about the sea.", document.querySelector(".msg.user .text")?.textContent);
+    check("the box is empty again", g("prompt").value === "");
+    g("prompt").value = "typed"; g("prompt").dispatchEvent(new Event("input"));
+    check("no tooltip once there is text", g("prompt").dataset.tip === undefined);
+    g("prompt").value = ""; g("prompt").dispatchEvent(new Event("input"));
+    g("prompt").value = ""; g("prompt").dispatchEvent(new Event("input"));
+    g("camAuto").checked = true; g("camAuto").dispatchEvent(new Event("change")); g("cameraButton").click(); await until(previewOn); await sleep(300);
+    check("with the camera view armed the example becomes the natural question", g("prompt").placeholder === "Describe this image in detail.", g("prompt").placeholder);
     return finish();`,
   // "Send camera view with each message": the composer says it is armed, explains itself when the camera is off, the first tick shows an example
   'auto-armed': `

@@ -348,7 +348,7 @@
   .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--main-1); }
   .composer.over { border-color: var(--accent); background: var(--accent-bg); }
   .composer textarea { display: block; width: 100%; min-height: 26px; max-height: 200px; padding: 2px 4px; border: 0; outline: 0; resize: none; background: transparent; font-size: var(--fs-l); line-height: 1.55; }
-  .composer textarea::placeholder { color: var(--dim); }
+  .composer textarea::placeholder { color: color-mix(in srgb, var(--text2) 80%, var(--surface)); opacity: 1; }   /* the grey example: contrast with the composer 5.7 (light) / 6.7 (dark) */
   .composer-bar { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
   .composer-bar .spacer { flex: 1; }
   .composer-bar .attach { display: inline-flex; align-items: center; gap: 6px; }
@@ -1033,6 +1033,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261201x"></script>
+<script type="module" src="chat.js?v=20261201y"></script>
 </body>
 </html>
