@@ -1,5 +1,7 @@
 # int8 KV cache: spike and design note
 
+> **Status (2026-12-01): shelved, not built.** The NPU micro-benchmark (`bench/raw/kvint8.html`) showed that an int8 cache with in-graph dequantization is not faster than the float16 cache at any tested cache length: the decode block got slower, the per-row cost does not follow the bytes read, and the per-head-scale variant is far slower. The option would therefore only be a memory saver at long max lengths (it halves the cache), at a cost in decode speed and with accuracy that gets worse with the prompt length. Revisit only if long max lengths on small-memory devices become a requirement. The numbers are in the git-ignored `docs/npu-local/kv-int8-spike.md`.
+
 Status: a SPIKE. Nothing here is wired into a package or a runtime; the experiments are `python/m2w/reference/kv_quant.py` (the quantizer), `python/tools/kv_quant_study_fast.py` /
 `kv_quant_study.py` (accuracy on the CPU reference), `python/tools/kv_bytes_by_family.py` (bytes), and the micro-benchmark `bench/raw/kvint8.html` (one decode block with an int8 main cache, graphs from
 `python/tools/kv_int8_bench_graphs.py`, built by `build_block_graph(..., kv_int8=...)`, default graphs unchanged). Measured numbers are not kept in tracked files (the CPU accuracy tables and the device
