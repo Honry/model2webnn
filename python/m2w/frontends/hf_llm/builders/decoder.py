@@ -139,6 +139,7 @@ class Ctx:
         self.compute = opt.compute_type
         self.seq = 0
         self.rope = None
+        self.kv_int8 = None   # EXPERIMENT (kv_int8_study): None | {"k": "tok" | "chan" | "head", "v": "tok" | "head", "zero_point": "const" | "none"}: the staged decode block reads the MAIN cache as int8 + scales
         self.per_block_controls = False   # block groups of hybrid models: every block declares its own rope_cos / rope_sin / attention_mask (b<j>_...)
 
     def declare(self, name: str, dtype: str, shape, role: str = "activation") -> Value:
@@ -293,12 +294,21 @@ def attention_half(c: Ctx, residual: Value, w: dict, seq: int, past_len: int, ma
     cos = c.shared(control + "rope_cos", "float16", [1, 1, seq, d.head_dim], "control")
     sin = c.shared(control + "rope_sin", "float16", [1, 1, seq, d.head_dim], "control")
     mask = c.shared(control + "attention_mask", mask_dtype, [1, 1, seq, total], "control")
-    past_key = c.declare(prefix + "past_key", "float16", [1, d.num_kv_heads, past_len, d.head_dim], "kv") if past_len > 0 else None
+    q8 = c.kv_int8 if staged and c.kv_int8 else None   # int8 main cache (experiment): past_key / past_value are int8 and come with scale inputs
+    past_key = c.declare(prefix + "past_key", "int8" if q8 else "float16", [1, d.num_kv_heads, past_len, d.head_dim], "kv") if past_len > 0 else None
     transposed = opt.value_layout == "transposed"
     if transposed and opt.kv_style != "onehot":
         raise ValueError("the transposed value layout is only available with the onehot KV protocol")
     value_shape = [1, d.num_kv_heads, d.head_dim, past_len] if transposed else [1, d.num_kv_heads, past_len, d.head_dim]
-    past_value = c.declare(prefix + "past_value", "float16", value_shape, "kv") if past_len > 0 else None
+    past_value = c.declare(prefix + "past_value", "int8" if q8 else "float16", value_shape, "kv") if past_len > 0 else None
+    if q8:
+        scale_shape = {"tok": [1, d.num_kv_heads, past_len, 1], "chan": [1, d.num_kv_heads, 1, d.head_dim], "head": [1, d.num_kv_heads, 1, 1]}
+        k_scale = c.declare(prefix + "past_key_scale", "float16", scale_shape[q8["k"]], "kv")
+        v_scale = c.declare(prefix + "past_value_scale", "float16", scale_shape[q8["v"]], "kv")
+
+        def dequantized(x, scale):   # int8 [1,kvHeads,P,hd] x scale (broadcast per token / channel / head) -> float16 -> compute type
+            zp = None if q8.get("zero_point") == "none" else b.constant("int8", scale.shape, fill=0, cache_key=("zp8", tuple(scale.shape)))
+            return to_c(b.dequantize_linear(x, scale, zp))
 
     # 1. normalise, project to q / k / v
     normalized = rms_norm(c, residual, w["input_layernorm_gamma"], 3)
@@ -333,8 +343,8 @@ def attention_half(c: Ctx, residual: Value, w: dict, seq: int, past_len: int, ma
         staging_key = c.declare(prefix + "staging_key", "float16", [1, d.num_kv_heads, staging_rows, d.head_dim], "kv")
         staging_value = c.declare(prefix + "staging_value", "float16", [1, d.num_kv_heads, staging_rows, d.head_dim], "kv")
         updated_key, updated_value = update_kv_cache(c, staging_key, staging_value, key, value, staging_rows, seq, selector_prefix="staging_")
-        all_keys = b.concat([to_c(past_key), to_c(updated_key)], 2)
-        all_values = b.concat([to_c(past_value), to_c(updated_value)], 2)
+        all_keys = b.concat([dequantized(past_key, k_scale) if q8 else to_c(past_key), to_c(updated_key)], 2)
+        all_values = b.concat([dequantized(past_value, v_scale) if q8 else to_c(past_value), to_c(updated_value)], 2)
         kv_out = {"updated_key": updated_key, "updated_value": updated_value}
     elif past_len > 0:
         updated_key, updated_value = update_kv_cache(c, past_key, past_value, key, value, past_len, seq, transposed_value=transposed)
@@ -394,9 +404,11 @@ def build_head_graph(dims: DecoderDims, opt: GraphOptions, *, seq: int, past_len
     return b.build()
 
 
-def build_block_graph(dims: DecoderDims, opt: GraphOptions, *, seq: int, past_len: int, mask_dtype: str = "float16", name: str = "block"):
+def build_block_graph(dims: DecoderDims, opt: GraphOptions, *, seq: int, past_len: int, mask_dtype: str = "float16", name: str = "block", kv_int8: "dict | None" = None):
+    """kv_int8: EXPERIMENT (tools/kv_int8_bench_graphs.py): the staged decode block reads its main KV cache as int8 + scales, see Ctx.kv_int8."""
     b = GraphBuilder(name)
     c = Ctx(b, dims, opt)
+    c.kv_int8 = kv_int8
     residual = c.declare("residual", "float16", [1, seq, dims.hidden])
     attention_output = c.declare("attention_output", "float16", [1, seq, dims.attention_width])
     layer_output = feed_forward_half(c, c.to_compute(residual), c.to_compute(attention_output), c.weights(feed_forward_weight_specs(dims, opt)), seq)

@@ -28,6 +28,8 @@ from .kv_reuse import PromptCache
 
 
 class PackageRunner:
+    kv_hook = None   # experimental: m2w.reference.kv_quant.KVQuant (int8 KV cache study)
+
     def __init__(self, spec: ModelSpec, weights_dir, *, max_length: int = 128, chunk_size: int = 16, chunk_sizes=None, staging_rows: int = 8,
                  opt: Optional[D.GraphOptions] = None, kv_style: Optional[str] = None, compute_type: Optional[str] = None, value_layout: Optional[str] = None, decode_group: int = 1, prefill_group: int = 1,
                  prefill_fixed_tokens: int = 200, graphs: Optional[dict] = None, per_block_controls: Optional[bool] = None):
@@ -296,6 +298,8 @@ class PackageRunner:
                         selectors = selectors[s.mask_types()[0]]
                 start += valid
             logits = self._chain(self.g["prefill"][C], False, hidden, rope, masks, selectors, last, self.prefill_group)
+            if self.kv_hook is not None and not scatter:   # the experimental int8 KV study (kv_quant.py): the rows written by this chunk are rounded to the int8 grid
+                self.kv_hook.after_prefill(self, start - valid, valid)
         self.base, self.filled, self.pad = n, 0, pad_total   # staged: the prompt is in the main cache, the staging buffer is empty
         self.position = n
         self.cache.commit(tokens)
@@ -340,6 +344,8 @@ class PackageRunner:
             masks = protocol.scatter_decode_masks(s, P, pos, self.pad)
             selectors = {"kv_write_index": np.array([self.pad + pos], np.dtype(self.opt.scatter_index_type))}
         logits = self._chain(self.g["decode"], True, hidden, rope, masks, selectors, True, self.decode_group)
+        if self.kv_hook is not None:
+            self.kv_hook.after_step(self, "staging" if self.style == "staged" else "main", self.filled if self.style == "staged" else pos)
         self.cache.feed(token)
         self.filled += 1
         self.position += 1
