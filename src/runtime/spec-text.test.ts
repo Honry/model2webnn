@@ -1,17 +1,17 @@
 // bench/raw/spec-text.js: the speculative decoding option of the chat page (URL, generate option, reasons, numbers).
 import { describe, expect, it } from 'vitest';
-import { SPEC_TIP, parseSpecParams, runSpecPrep, specLine, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
+import { SPEC_TIP, specBuildOptionsText, specPrepareOptions, parseSpecParams, runSpecPrep, specLine, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
 
 const get = (params: Record<string, string>) => (name: string) => params[name] ?? null;
 const spec = { active: true, rounds: 20, plainSteps: 12, drafted: 100, accepted: 71, tokensPerRound: 2.4 };
 
 describe('URL parameters', () => {
   it('spec=lookup turns it on, everything else is off; rows 4 or 8; an ngram from 1 to 8', () => {
-    expect(parseSpecParams(get({}))).toEqual({ mode: 'off', rows: 8, ngram: undefined });
-    expect(parseSpecParams(get({ spec: 'lookup', specRows: '4', specNgram: '2' }))).toEqual({ mode: 'lookup', rows: 4, ngram: 2 });
+    expect(parseSpecParams(get({}))).toEqual({ mode: 'off', rows: 8, ngram: undefined, grouped: true, lmHead: 'constant', concurrency: 1 });
+    expect(parseSpecParams(get({ spec: 'lookup', specRows: '4', specNgram: '2' }))).toEqual({ mode: 'lookup', rows: 4, ngram: 2, grouped: true, lmHead: 'constant', concurrency: 1 });
     expect(parseSpecParams(get({ spec: 'LOOKUP' })).mode).toBe('lookup');
     expect(parseSpecParams(get({ spec: 'off' })).mode).toBe('off');
-    expect(parseSpecParams(get({ spec: 'lookup', specRows: '16', specNgram: '0' }))).toEqual({ mode: 'lookup', rows: 8, ngram: undefined });
+    expect(parseSpecParams(get({ spec: 'lookup', specRows: '16', specNgram: '0' }))).toEqual({ mode: 'lookup', rows: 8, ngram: undefined, grouped: true, lmHead: 'constant', concurrency: 1 });
   });
 });
 
@@ -98,5 +98,28 @@ describe('the set-up of the verify graphs', () => {
     expect(await runSpecPrep({ prepare: async () => ({ supported: false, reason: 'no verify graphs' }) })).toEqual({ status: 'unavailable', reason: 'no verify graphs' });
     expect((await runSpecPrep({ prepare: async () => ({ supported: true, cached: true, buildMs: 0, graphs: [] }) })).status).toBe('ready');
     await expect(runSpecPrep({ prepare: async () => { throw new Error('boom'); } })).rejects.toThrow('boom');
+  });
+});
+
+describe('build options of the verify graphs (URL experiments)', () => {
+  it('specGrouped=0|1, specLmHead=input|constant, specConcurrency=<n>, with the defaults 1 / constant / 1', () => {
+    expect(parseSpecParams(get({ specGrouped: '0' })).grouped).toBe(false);
+    expect(parseSpecParams(get({ specGrouped: '1' })).grouped).toBe(true);
+    expect(parseSpecParams(get({ specLmHead: 'input' })).lmHead).toBe('input');
+    expect(parseSpecParams(get({ specLmHead: 'whatever' })).lmHead).toBe('constant');
+    expect(parseSpecParams(get({ specConcurrency: '2' })).concurrency).toBe(2);
+    expect(parseSpecParams(get({ specConcurrency: '0' })).concurrency).toBe(1);
+    expect(parseSpecParams(get({ specConcurrency: 'x' })).concurrency).toBe(1);
+  });
+  it('the SAME options go to prepare and to generate (so generate reuses the prepared set)', () => {
+    const options = { rows: 8, grouped: false, lmHead: 'input' as const, concurrency: 2 };
+    expect(specPrepareOptions(options)).toEqual({ rows: 8, grouped: false, lmHead: 'input', concurrency: 2 });
+    expect(specOptionOf({ mode: 'lookup', supported: true, ...options })).toEqual({ method: 'lookup', rows: 8, grouped: false, lmHead: 'input', buildConcurrency: 2 });
+  });
+  it('the options are in the tooltip and in the log line', () => {
+    const result = { buildMs: 7400, graphs: [{ name: 'verify c8 block x5', ms: 6100 }] };
+    expect(specBuildOptionsText({ grouped: true, lmHead: 'constant', concurrency: 1 })).toBe('grouped=1, lmHead=constant, concurrency=1');
+    expect(specSetupTip(result, { grouped: false, lmHead: 'input', concurrency: 2 }).split(String.fromCharCode(10))[1]).toBe('Technical: verify c8 block x5 6.1 s; total 7.4 s; grouped=0, lmHead=input, concurrency=2');
+    expect(specPreparedLog(result, { grouped: true, lmHead: 'constant', concurrency: 1 })).toBe('Speculative decoding prepared in 7.4 s (verify c8 block x5 6100 ms; grouped=1, lmHead=constant, concurrency=1)');
   });
 });

@@ -7,7 +7,7 @@ import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversat
 
 import { withTechnical, approxWords } from "./plain-text.js?v=6";
 import { alignGroups, usesConversation } from "./turn-script.js?v=7";
-import { specTurnText } from "./spec-text.js?v=3";
+import { specTurnText } from "./spec-text.js?v=4";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);
@@ -321,7 +321,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
             const hook = new URLSearchParams(location.search).get("dev") === "1" ? window.__m2wSpecPrepare : null;
             if (typeof hook === "function") return hook(options);
             if (typeof llm?.prepareSpeculative !== "function" || llm.prepareSpeculative.length >= 2) return null;   // (the older private method of the same name takes two arguments)
-            return llm.prepareSpeculative({ rows: options.rows, onProgress: options.onProgress, signal: options.signal });
+            return llm.prepareSpeculative({ rows: options.rows, grouped: options.grouped, lmHead: options.lmHead, concurrency: options.concurrency, onProgress: options.onProgress, signal: options.signal });
         },
         /** can the loaded session run speculative decoding? { supported, rows, reason? } (null before the first load) */
         speculativeSupport: () => llm?.speculativeSupport?.() ?? null,

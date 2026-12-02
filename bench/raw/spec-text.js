@@ -17,10 +17,17 @@ export function parseSpecParams(get) {
     const mode = ["lookup", "on", "1", "true"].includes(String(get("spec") ?? "").toLowerCase()) ? "lookup" : "off";
     const rows = [4, 8].includes(Number(get("specRows"))) ? Number(get("specRows")) : 8;
     const n = Number(get("specNgram")), ngram = Number.isInteger(n) && n >= 1 && n <= 8 ? n : undefined;
-    return { mode, rows, ngram };
+    // experiment options of the verify graphs (URL only): specGrouped=0|1 (default 1), specLmHead=input|constant (default constant), specConcurrency=<n> (default 1)
+    const grouped = !["0", "false", "off", "no"].includes(String(get("specGrouped") ?? "").toLowerCase()), lmHead = String(get("specLmHead") ?? "").toLowerCase() === "input" ? "input" : "constant";
+    const c = Number(get("specConcurrency")), concurrency = Number.isInteger(c) && c >= 1 && c <= 16 ? c : 1;
+    return { mode, rows, ngram, grouped, lmHead, concurrency };
 }
 
-export const specOptionOf = ({ mode = "off", supported = false, rows = 8, ngram } = {}) => (mode === "lookup" && supported ? { method: "lookup", rows, ...(ngram ? { ngram } : {}) } : false);
+export const specOptionOf = ({ mode = "off", supported = false, rows = 8, ngram, grouped, lmHead, concurrency } = {}) => (mode === "lookup" && supported
+    ? { method: "lookup", rows, ...(ngram ? { ngram } : {}), ...(grouped === undefined ? {} : { grouped }), ...(lmHead ? { lmHead } : {}), ...(concurrency ? { buildConcurrency: concurrency } : {}) } : false);
+/** the options of llm.prepareSpeculative: the SAME build options as the generate option, so that generate reuses the prepared set */
+export const specPrepareOptions = ({ rows = 8, grouped, lmHead, concurrency } = {}) => ({ rows, ...(grouped === undefined ? {} : { grouped }), ...(lmHead ? { lmHead } : {}), ...(concurrency ? { concurrency } : {}) });
+export const specBuildOptionsText = ({ grouped, lmHead, concurrency } = {}) => [grouped === undefined ? "" : `grouped=${grouped ? 1 : 0}`, lmHead ? `lmHead=${lmHead}` : "", concurrency ? `concurrency=${concurrency}` : ""].filter(Boolean).join(", ");
 
 export function specReasonText(reason) {
     const text = String(reason ?? "");
@@ -72,9 +79,12 @@ export function specPrepStep(event = {}) {
 }
 const seconds1 = (ms) => `${(ms / 1000).toFixed(1)} s`;
 export const specReadyText = (ms) => `Speculative decoding ready · ${seconds1(ms)}`;
-export const specSetupTip = (result) => `The graphs that check the guesses were built once for this session. Switching speculative decoding off and on again does not build them again.
-Technical: ${(result?.graphs ?? []).map((g) => `${g.name} ${seconds1(g.ms)}`).join(", ") || "no per-graph timings"}; total ${seconds1(result?.buildMs ?? 0)}`;
-export const specPreparedLog = (result) => `Speculative decoding prepared in ${seconds1(result?.buildMs ?? 0)}${result?.graphs?.length ? ` (${result.graphs.map((g) => `${g.name} ${Math.round(g.ms)} ms`).join(", ")})` : ""}`;
+export const specSetupTip = (result, options) => `The graphs that check the guesses were built once for this session. Switching speculative decoding off and on again does not build them again.
+Technical: ${(result?.graphs ?? []).map((g) => `${g.name} ${seconds1(g.ms)}`).join(", ") || "no per-graph timings"}; total ${seconds1(result?.buildMs ?? 0)}${options && specBuildOptionsText(options) ? `; ${specBuildOptionsText(options)}` : ""}`;
+export const specPreparedLog = (result, options) => {
+    const graphs = (result?.graphs ?? []).map((g) => `${g.name} ${Math.round(g.ms)} ms`).join(", "), build = options ? specBuildOptionsText(options) : "", parts = [graphs, build].filter(Boolean);
+    return `Speculative decoding prepared in ${seconds1(result?.buildMs ?? 0)}${parts.length ? ` (${parts.join("; ")})` : ""}`;
+};
 
 export async function runSpecPrep({ prepare, signal, onStep = () => {} } = {}) {
     if (typeof prepare !== "function") return { status: "unavailable" };
