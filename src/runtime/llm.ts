@@ -659,11 +659,11 @@ export class LLM {
     return { supported: true, rows };
   }
 
-  /** The graphs a verify pass of `rows` rows dispatches, and nothing else: HEAD, TAIL, the lm_head of `rows` rows and the BLOCKs as the groups of this session's size (a package that lacks the group graphs, or grouped
-   *  false: the single block graph instead; with groups the single block graph is never dispatched and not built). A group size that does not divide the blocks needs the group of the remainder as well (Aion: 5 and 2). */
+  /** The graphs a verify pass of `rows` rows dispatches, and nothing else: HEAD, TAIL, the lm_head of `rows` rows and the BLOCKs: by default the single block graph; with grouped true the groups of this session's size
+   *  (then the single block graph is never dispatched and not built; a package that lacks the group graphs falls back to the single block). A group size that does not divide the blocks needs the group of the remainder as well (Aion: 5 and 2). */
   private verifyPlan(rows: number, o: { grouped?: boolean; lmHead?: 'constant' | 'input' }) {
     const files = (this.pkg.plan.graphs[this.variant.id].verify as NonNullable<VariantGraphs['verify']>)[String(this.maxLength)][String(rows)];
-    const blocks = this.N - 1, size = o.grouped === false ? 1 : this.groupSize;
+    const blocks = this.N - 1, size = o.grouped === true ? this.groupSize : 1;   // default: single blocks (cheap to build, the speed is about the same); grouped: true = the groups of this session's size
     const counts = size > 1 ? [...new Set(Array.from({ length: Math.ceil(blocks / size) }, (_, k) => Math.min(size, blocks - k * size)))] : [];
     const groupFiles = files.block_groups ?? {}, grouped = size > 1 && counts.every((c) => !!groupFiles[String(c)]);
     const lmMode: 'constant' | 'input' = o.lmHead === 'input' && files.lm_head_input ? 'input' : 'constant';

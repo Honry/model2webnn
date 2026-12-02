@@ -17,6 +17,10 @@
   makes room when `filled + rows > staging rows`. No draft: an ordinary `step()`.
 * **Sampling:** the point-mass rule of this note, implemented as "draw with the normal sampler at each row, compare with the draft": one draw per generated token in order, so a seeded sampler gives the same
   sequence with and without speculation (tested), and the presence penalty set grows token by token.
+* **Preparation:** the verify graphs are built on first use or earlier by `llm.prepareSpeculative({ rows, grouped, lmHead, concurrency, onProgress, signal })` (idempotent, every step timed, progress events of stage
+  `speculative`). Only the graphs a pass dispatches are built. Default: the single block graph (`grouped: false`); the groups of blocks (`grouped: true`) are an opt-in because they compile for much longer while
+  the pass is not dispatch-bound on the device tested. `lmHead: 'input'` (the embedding table as device tensors instead of a baked second copy) is an unverified experiment and stays off; `concurrency` > 1 does not
+  help (the driver serialises builds).
 * **Stats:** `specActive / specNote / specRows / specRounds / specDrafted / specAccepted / specPlainSteps / tokensPerRound`; `decodeSteps` = tokens produced by decode passes, `steps[i].tokens`.
 * **Host cost of picking tokens:** a warm argmax over the float16 logits of one row is cheap in V8 (a plain loop over a `Float16Array`; reading the raw bits as integers was slower), so rows are drawn lazily
   but no special fast path exists; the large per-row times seen in a benchmark page that runs the loop only a few times are a cold JIT.

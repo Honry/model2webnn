@@ -106,11 +106,11 @@ describe('speculative decoding: the answer is the plain answer', () => {
     expect(spec.llm.stats.flushes).toBeGreaterThan(0);
   });
 
-  it('with block groups: the verify groups are used', async () => {
+  it('grouped: true (opt-in): the verify groups are used', async () => {
     const plain = await load({ blocksPerGraph: 2 }), spec = await load({ blocksPerGraph: 2 });
     install(plain.llm, plain.context, { n: prompt.length, at }); install(spec.llm, spec.context, { n: prompt.length, at });
     const want = await generate(plain.llm, prompt, { maxNewTokens: 60 });
-    const got = await generate(spec.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup', rows: 8 } });
+    const got = await generate(spec.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup', rows: 8, grouped: true } });
     expect(got).toEqual(want);
     const set = internals(spec.llm).verifySets.get(8);
     expect(set.groupSize).toBe(2);
@@ -329,20 +329,24 @@ describe('prepareSpeculative: build exactly the verify graphs that are dispatche
     expect(progress.filter((e) => /^built /.test(e.message)).length).toBe(4);
   });
 
-  it('with groups of 2 blocks: the group graph and not the single block', async () => {
+  it('the default is the single block even when the session runs groups of 2 blocks; grouped: true builds the group graph and not the single block', async () => {
     const { llm } = await load({ blocksPerGraph: 2 });
     const counter = countBuilds();
-    const result = await llm.prepareSpeculative({ rows: 4 });
+    const single = await llm.prepareSpeculative({ rows: 8 });
+    expect(single).toMatchObject({ rows: 8, grouped: false });
+    expect(names(single)).toEqual(['verify c8 head', 'verify c8 block', 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
+    expect(counter.builds).toBe(4);
+    const result = await llm.prepareSpeculative({ rows: 4, grouped: true });
     expect(result).toMatchObject({ rows: 4, grouped: true });
     expect(names(result)).toEqual(['verify c4 head', 'verify c4 block x2', 'verify c4 tail', 'verify c4 lm_head', 'verify c4 tensors']);
-    expect(counter.builds).toBe(4);
-    expect([...internals(llm).verifySets.keys()]).toEqual([4]);
+    expect(counter.builds).toBe(8);
+    expect([...internals(llm).verifySets.keys()]).toEqual([8, 4]);
   });
 
   it('is idempotent; generate after prepare builds nothing new and reports specPrepared; every graph that was built is dispatched', async () => {
     const { llm, context } = await load({ blocksPerGraph: 2 });
     install(llm, context, { n: prompt.length, at });
-    const first = await llm.prepareSpeculative();
+    const first = await llm.prepareSpeculative({ grouped: true });
     const counter = countBuilds();
     const again = await llm.prepareSpeculative({ rows: 8 });
     expect(again).toMatchObject({ supported: true, rows: 8, cached: true, buildMs: 0, graphs: [] });
@@ -364,7 +368,7 @@ describe('prepareSpeculative: build exactly the verify graphs that are dispatche
     expect(counter.builds).toBe(4);
     expect(llm.stats).toMatchObject({ specActive: true, specPrepared: false });
     expect(llm.stats.specBuildMs).toBeGreaterThan(0);
-    expect((llm.stats.specBuild as any[]).map((g) => g.name)).toEqual(['verify c8 head', 'verify c8 block x2', 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
+    expect((llm.stats.specBuild as any[]).map((g) => g.name)).toEqual(['verify c8 head', 'verify c8 block', 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
     expect(events.some((e) => e.stage === 'speculative' && e.message === 'ready')).toBe(true);
     expect(events.some((e) => e.stage === 'prefill')).toBe(true);
     await generate(llm, prompt, { maxNewTokens: 20, speculative: { method: 'lookup' } });   // the second answer builds nothing
@@ -372,16 +376,17 @@ describe('prepareSpeculative: build exactly the verify graphs that are dispatche
     expect(llm.stats).toMatchObject({ specPrepared: true, specBuildMs: 0 });
   });
 
-  it('grouped: false builds the single block instead of the groups and gives the same answer', async () => {
+  it('single blocks (the default) and groups (grouped: true) give the same answer', async () => {
     const grouped = await load({ blocksPerGraph: 2 }), single = await load({ blocksPerGraph: 2 });
     install(grouped.llm, grouped.context, { n: prompt.length, at }); install(single.llm, single.context, { n: prompt.length, at });
-    const result = await single.llm.prepareSpeculative({ grouped: false });
-    expect(result.grouped).toBe(false);
-    expect(names(result)).toContain('verify c8 block');
-    expect(names(result)).not.toContain('verify c8 block x2');
+    const result = await grouped.llm.prepareSpeculative({ grouped: true });
+    expect(result.grouped).toBe(true);
+    expect(names(result)).toContain('verify c8 block x2');
+    expect(names(result)).not.toContain('verify c8 block');
     const a = await generate(grouped.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup' } }), b = await generate(single.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup' } });
     expect(b).toEqual(a);
     expect(single.context.dispatches.some((d: any) => d.graph === internals(single.llm).verifySets.get(8).block.graph)).toBe(true);
+    expect(internals(single.llm).verifySets.get(8).groups.size).toBe(0);
   });
 
   it("lmHead 'input' (experiment): the embedding table goes to device tensors bound to the verify lm_head, same answer", async () => {
@@ -484,8 +489,9 @@ for (const name of ['qwen3-4b-pkg-i8', 'aion-2.3b-i8']) {
       const vocab = llm.pkg.model.vocab, Vp = llm.pkg.model.vocab_padded;
       expect(llm.speculativeSupport().supported).toBe(true);
       expect(llm.groupSize).toBeGreaterThan(1);
-      const prepared = await llm.prepareSpeculative();   // exactly what the chain dispatches: head, the groups of 5 blocks (Aion: and the group of the remaining 2), tail, lm_head of 8 rows; no single block
-      expect(prepared.graphs.map((g: { name: string }) => g.name)).toEqual(['verify c8 head', 'verify c8 block x5', ...(name.startsWith('aion') ? ['verify c8 block x2'] : []), 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
+      const prepared = await llm.prepareSpeculative();   // the default: head, the single block, tail, lm_head of 8 rows (no group graph is built)
+      expect(prepared.graphs.map((g: { name: string }) => g.name)).toEqual(['verify c8 head', 'verify c8 block', 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
+      let greedyReference: number[] = [];
       let state = 7;
       const rand = () => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return state / 2 ** 32; };
       const prompt = Array.from({ length: 300 }, () => 100 + Math.floor(rand() * 5000));
@@ -515,7 +521,16 @@ for (const name of ['qwen3-4b-pkg-i8', 'aion-2.3b-i8']) {
         expect(runs[1].stats.tokensPerRound).toBeGreaterThan(1.2);
         expect(runs[1].stats.flushes).toBeGreaterThan(3);
         expect(runs[1].stats.specRows).toBe(8);
+        if (!sampling.temperature) greedyReference = runs[0].out;
       }
+      // the opt-in groups of blocks (5, Aion also the remaining 2): exactly head, the groups, tail, lm_head, and the same tokens
+      await llm.reconfigure({});
+      const grouped = await llm.prepareSpeculative({ grouped: true });
+      expect(grouped.graphs.map((g: { name: string }) => g.name)).toEqual(['verify c8 head', 'verify c8 block x5', ...(name.startsWith('aion') ? ['verify c8 block x2'] : []), 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
+      llm.resetCache();
+      const viaGroups: number[] = [];
+      for await (const t of llm.generate(prompt, { maxNewTokens: 300, stopTokens: [], temperature: 0, speculative: { method: 'lookup', rows: 8, grouped: true } })) viaGroups.push(t);
+      expect(viaGroups).toEqual(greedyReference);
       expect(vocab).toBeGreaterThan(6000);
     }, 600_000);
   });
