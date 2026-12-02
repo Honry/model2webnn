@@ -367,6 +367,56 @@
    "sha256": "d35dd8c33fc3374421d3be76b7d381cb441a64f4e3654714df3ef4ff0bc724e8"
   },
   {
+   "path": "graphs/staged-r8-float16/verify_block_L128_C4.json",
+   "bytes": 11038,
+   "sha256": "4a8abf4c47c49c47a6369d9530ab399fc0ea3492089f83f78e4139edf5082834"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_L128_C8.json",
+   "bytes": 11038,
+   "sha256": "d361f3c25c7c0ca4dcf122c6b68cf21329cc62839ff99ff9136314ecc1d81ab6"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_x2_L128_C4.json",
+   "bytes": 21231,
+   "sha256": "0d40607f9cfa2a9638617e59859526ce0857e79fdccfa3c656b676332013f15e"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_x2_L128_C8.json",
+   "bytes": 21231,
+   "sha256": "22b9e0f16535fe3edebf687f12ac3b6ad5d4627346bb7ba67cfcd85e4dd910ce"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_head_L128_C4.json",
+   "bytes": 7767,
+   "sha256": "a3e715bed2c3fb9b082cac45c137be5a2eda1519d8942c05943fc910962ee93d"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_head_L128_C8.json",
+   "bytes": 7767,
+   "sha256": "11ff57320904d67edff92a3ccaea41e5e819258ddaabcc53af8399f35b263aa7"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_lm_head_C4.json",
+   "bytes": 847,
+   "sha256": "55977ddfc18b141abc654603d106328cd1cbe51b07d596305fb243fbbd673450"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_lm_head_C8.json",
+   "bytes": 847,
+   "sha256": "a16082b4102e503899adaaf339451504f96bab071c7c31aeb989a18ad216e5ae"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_tail_C4.json",
+   "bytes": 4400,
+   "sha256": "375c41582dbb072eeb55ff9688a96dc1c1d72bcb3e76e6f035af1c931d815322"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_tail_C8.json",
+   "bytes": 4400,
+   "sha256": "9dcfa703b05ea175debe89b9f7e520e2659b1d267334e549c6b26f68bdc7bc5a"
+  },
+  {
    "path": "graphs/staged-r8-float32/decode_block_L128.json",
    "bytes": 12834,
    "sha256": "def529411af889db0d4840052b269df7cd1881fd5bc3b2a69053bc19fc7cdbb9"
@@ -435,6 +485,56 @@
    "path": "graphs/staged-r8-float32/prefill_tail_C8.json",
    "bytes": 5109,
    "sha256": "693031d2454b67c0ae03b474c1f25b1cf6a356cdcb105d525d51dd1dee9ea5e1"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_L128_C4.json",
+   "bytes": 12837,
+   "sha256": "cd0ad618fd5e000776254e2b131ba42ee0e84e8e7cc84bb890661b0f75a63260"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_L128_C8.json",
+   "bytes": 12837,
+   "sha256": "3f538dbcb80e6bd335af9b2700055e2931c51d582bfc820b57cccfc2c3131d4b"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_x2_L128_C4.json",
+   "bytes": 24671,
+   "sha256": "0608d94f921e30401024856be3055628feefa22d6847406d9aeeb214ceae3790"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_x2_L128_C8.json",
+   "bytes": 24671,
+   "sha256": "cc991e250c71212bba99697488977c3c232edc90bbda24114383c954659bbcd3"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_head_L128_C4.json",
+   "bytes": 9028,
+   "sha256": "af6859bd3cf802963a6afa05dfd6dee6950716f4c71b8bba847b582de97d9258"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_head_L128_C8.json",
+   "bytes": 9028,
+   "sha256": "3456776801c455eb2153680cdcb9e01e92b0a0bf40b8218d76528273a66c6b84"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_lm_head_C4.json",
+   "bytes": 1069,
+   "sha256": "a9d798b52056be54fd1ca7d4d9dea4b3a01e5b305bedd3565dc603d32c547a76"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_lm_head_C8.json",
+   "bytes": 1069,
+   "sha256": "c2d04c2aa7bd6f5e5ece2d485fac1746a58630fda6faf7c6364f765ca824cbae"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_tail_C4.json",
+   "bytes": 5011,
+   "sha256": "7a3094637ee230376349260da849f16584511000a26e9e5a49c1bcce80fa06f2"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_tail_C8.json",
+   "bytes": 5011,
+   "sha256": "6e8cc416d2b49f8434163b05791980daeb28f253fa97405bfbd62846a0fb2f59"
   },
   {
    "path": "graphs/tensorScatter-float16/decode_block_L128.json",
@@ -573,8 +673,8 @@
   },
   {
    "path": "plan.json",
-   "bytes": 13434,
-   "sha256": "1101da57a056fb9b2555d79f6a2ffb3ad889666834f0d08f68349cbefb3739e3"
+   "bytes": 15969,
+   "sha256": "9492edac36bbba1d164eb0c3eb72de823582e5ca518ff97b1c75616099bc74e1"
   },
   {
    "path": "weights/embed.safetensors",

@@ -60,6 +60,16 @@ def build():
                                "indices": protocol.scatternd_decode_indices(2, 20).reshape(-1).tolist()}
     # attention over another layer's updated cache (KV sharing): pad rows see row 0
     out["incache_prefill"] = {"start": 16, "valid": 5, "masks": {t: visible_columns(m) for t, m in protocol.incache_prefill_masks(spec, P, C, 16, 5).items()}}
+    # speculative decoding: the verify pass (staged KV) of C rows, `valid` of them real
+    out["verify"] = [{"base": b, "filled": fl, "valid": v, "masks": {t: visible_columns(m) for t, m in protocol.verify_masks(spec, P, R, C, b, fl, v).items()},
+                      "selectors": {"rows_to_keep": f(protocol.verify_selectors(R, C, fl, v)[0]), "row_selector_ones": np.argwhere(protocol.verify_selectors(R, C, fl, v)[1].reshape(R, C) == 1).tolist()},
+                      "rope": {t: {"cos": f(c), "sin": f(s_)} for t, (c, s_) in protocol.verify_rope_tables(spec, b + fl, v, C).items()}}
+                     for b, fl, v in ((0, 0, 4), (20, 0, 4), (21, 1, 3), (16, 2, 2), (3, 0, 1), (22, 1, 3))]
+    out["partial_flush"] = [{"base": b, "count": n, "rows_to_keep": f(protocol.flush_selectors(P, R, b, count=n)[0]),
+                             "row_selector_ones": np.argwhere(protocol.flush_selectors(P, R, b, count=n)[1].reshape(P, R) == 1).tolist()} for b, n in ((20, 3), (21, 1), (8, 4))]
+    out["lookup"] = [{"history": h, "ngram": n, "max_draft": k, "draft": protocol.lookup_draft(h, n, k)}
+                     for h, n, k in (([1, 2, 3, 9, 1, 2, 3, 7, 8, 5, 1, 2, 3], 3, 4), ([1, 2, 3, 9, 1, 2, 3, 7, 8, 5, 1, 2, 3], 2, 8), ([1, 2, 3, 4], 3, 4), ([5, 6, 7, 5, 6, 7], 3, 8),
+                                     ([4, 4, 4, 4, 4], 3, 8), ([1, 2], 3, 4), ([9, 8, 9, 8, 9], 2, 0), ([1, 2, 1, 2, 3, 1, 2], 2, 3))]
     out["ring"] = ring_vectors(spec)
     # prefill planning
     out["plans"] = [{"sizes": sizes, "tokens": n, "fixed": fixed, "plan": protocol.plan_prefill(sizes, n, fixed)}

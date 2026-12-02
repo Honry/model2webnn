@@ -70,8 +70,8 @@ class GraphOptions:
     sliding_cache: str = "full"  # K / V cache of the sliding-attention layers: "full" (every layer holds max_length - 1 rows, the window is only a mask) | "window" (a ring of `sliding_ring` rows: position p
     #                              lives in slot p mod ring; staged KV protocol only, see docs/superpowers/specs/2026-11-27-sliding-window-kv-design.md)
     sliding_ring: int = 0        # rows of the ring of a "window" package (sliding_ring_rows()); 0 = not used
-    staged_verify: bool = False  # EXPERIMENT (speculative decoding, docs/superpowers/specs/2026-12-01-speculative-decoding-design.md; tools/spec_verify_bench_graphs.py): a STAGED block with seq > 1 behaves like
-    #                              the decode block: the main cache is read-only, the S rows are written into the staging buffer (selector [R, S]) and the attention reads concat(main cache, staging buffer)
+    staged_verify: bool = False  # the VERIFY graphs of speculative decoding (docs/models/speculative-decoding.md): a STAGED block with seq > 1 behaves like the decode block: the main cache is read-only, the S rows
+    #                              are written into the staging buffer (selector [R, S]) and the attention reads concat(main cache, staging buffer); mask [S, rows + R] with a causal part inside the staging rows
 
 
 def cache_rows(opt: GraphOptions, layer_type: str, past_len: int) -> int:
@@ -451,8 +451,8 @@ def build_block_group_graph(dims: DecoderDims, opt: GraphOptions, *, block_count
     return b.build()
 
 
-def build_tail_graph(dims: DecoderDims, opt: GraphOptions, *, seq: int, name: str = "tail"):
-    """FFN of the last layer + final RMSNorm; for S > 1 only the LAST row is kept (only the last prompt token yields the first output)."""
+def build_tail_graph(dims: DecoderDims, opt: GraphOptions, *, seq: int, name: str = "tail", all_rows: bool = False):
+    """FFN of the last layer + final RMSNorm; for S > 1 only the LAST row is kept (only the last prompt token yields the first output); `all_rows` (the verify graphs of speculative decoding): every row."""
     b = GraphBuilder(name)
     c = Ctx(b, dims, opt)
     residual = c.declare("residual", "float16", [1, seq, dims.hidden])
@@ -460,26 +460,26 @@ def build_tail_graph(dims: DecoderDims, opt: GraphOptions, *, seq: int, name: st
     weights = c.weights(tail_weight_specs(dims, opt))
     layer_output = feed_forward_half(c, c.to_compute(residual), c.to_compute(attention_output), weights, seq)
     final = rms_norm(c, layer_output, weights["final_norm_gamma"], 3)
-    if seq > 1:
+    if seq > 1 and not all_rows:
         final = b.slice(final, [0, seq - 1, 0], [1, 1, dims.hidden])
     b.output("final_hidden_states", c.to_f16(final))
     return b.build()
 
 
-def build_lm_head_graph(dims: DecoderDims, opt: GraphOptions, *, weight_mode: str = "constant", name: str = "lm_head"):
-    """final_hidden_states f16 [1,1,E] -> logits f16 [1,1,V]; weight int8 [V,E] per-row symmetric (default) or uint8 asymmetric: dequantizeLinear -> cast -> gemm(transposeB).
+def build_lm_head_graph(dims: DecoderDims, opt: GraphOptions, *, weight_mode: str = "constant", name: str = "lm_head", rows: int = 1):
+    """final_hidden_states f16 [1,rows,E] -> logits f16 [1,rows,V] (rows = 1: the decode / prefill graph; rows = C: the verify graphs of speculative decoding); weight int8 [V,E] per-row symmetric (default) or uint8 asymmetric: dequantizeLinear -> cast -> gemm(transposeB).
     weight_mode "constant": the weights are external constants of the graph (as in the NPUW dump) | "input": graph inputs."""
     b = GraphBuilder(name)
     c = Ctx(b, dims, opt)
-    hidden = c.to_compute(c.declare("final_hidden_states", "float16", [1, 1, dims.hidden]))
+    hidden = c.to_compute(c.declare("final_hidden_states", "float16", [1, rows, dims.hidden]))
     w = {}
     for wname, dtype, shape in lm_head_weight_specs(dims, opt):
         w[wname] = c.declare(wname, dtype, shape, "weight") if weight_mode == "input" else b.constant(dtype, shape, external=wname)
     # int8-sym: an all-zero int8 zero point (the optional zero point is dropped by some Chromium builds; this is what the hand-written graph does)
     zero_point = w.get("lm_head_zero_point") or b.constant("int8", (dims.vocab, 1), fill=0, cache_key=("zp", "int8", dims.vocab))
     dequantized = c.to_compute(b.dequantize_linear(w["lm_head_weight"], w["lm_head_scale"], zero_point))   # [V, E]
-    logits = b.gemm(b.reshape(hidden, [1, dims.hidden]), dequantized, b_transpose=True)
-    b.output("logits", c.to_f16(b.reshape(logits, [1, 1, dims.vocab])))
+    logits = b.gemm(b.reshape(hidden, [rows, dims.hidden]), dequantized, b_transpose=True)
+    b.output("logits", c.to_f16(b.reshape(logits, [1, rows, dims.vocab])))
     return b.build()
 
 

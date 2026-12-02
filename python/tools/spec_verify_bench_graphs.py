@@ -17,20 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from m2w.frontends.hf_llm import arch  # noqa: E402
 from m2w.frontends.hf_llm.builders import decoder as D  # noqa: E402
-from m2w.ir import GraphBuilder, serialize  # noqa: E402
-
-
-def build_lm_head_rows(dims: D.DecoderDims, opt: D.GraphOptions, rows: int, name: str):
-    """lm_head of `rows` rows: hidden f16 [1,rows,E] -> logits f16 [1,rows,V]; the weights are external constants named as in the packages (lm_head_weight / lm_head_scale)."""
-    b = GraphBuilder(name)
-    c = D.Ctx(b, dims, opt)
-    hidden = c.to_compute(c.declare("final_hidden_states", "float16", [1, rows, dims.hidden]))
-    w = {wname: b.constant(dtype, shape, external=wname) for wname, dtype, shape in D.lm_head_weight_specs(dims, opt)}
-    zero_point = w.get("lm_head_zero_point") or b.constant("int8", (dims.vocab, 1), fill=0, cache_key=("zp", "int8", dims.vocab))
-    dequantized = c.to_compute(b.dequantize_linear(w["lm_head_weight"], w["lm_head_scale"], zero_point))
-    logits = b.gemm(b.reshape(hidden, [rows, dims.hidden]), dequantized, b_transpose=True)
-    b.output("logits", c.to_f16(b.reshape(logits, [1, rows, dims.vocab])))
-    return b.build()
+from m2w.ir import serialize  # noqa: E402
 
 
 def build(package: Path, out: Path, lengths, verify_rows, prefill_rows, lm_rows, staging_rows: int, compute: str) -> dict:
@@ -53,7 +40,7 @@ def build(package: Path, out: Path, lengths, verify_rows, prefill_rows, lm_rows,
             graph = D.build_block_graph(dims, base, seq=C, past_len=L - 1, name=f"prefill_C{C}_L{L}")
             table["prefill"][f"C{C}_L{L}"] = {"file": emit(graph, f"prefill_C{C}_L{L}.json"), "C": C, "L": L}
     for C in lm_rows:
-        table["lm"][f"C{C}"] = {"file": emit(build_lm_head_rows(dims, base, C, f"lm_head_C{C}"), f"lm_head_C{C}.json"), "C": C}
+        table["lm"][f"C{C}"] = {"file": emit(D.build_lm_head_graph(dims, base, rows=C, name=f"lm_head_C{C}"), f"lm_head_C{C}.json"), "C": C}
     (out / "specverify.json").write_text(json.dumps(table, indent=1))
     return table
 

@@ -19,6 +19,8 @@ Conventions:
 """
 from __future__ import annotations
 
+from typing import Optional
+
 import numpy as np
 
 from ..frontends.hf_llm import rope as rope_lib, vision
@@ -118,17 +120,73 @@ def decode_selectors(R: int, filled: int):
     return keep, selector
 
 
-def flush_selectors(P: int, R: int, base: int, wrap: bool = False):
+def flush_selectors(P: int, R: int, base: int, wrap: bool = False, count: Optional[int] = None):
     """(rows_to_keep [1,1,P,1], row_selector [1,1,P,R]): staging row i -> main cache row base+i (rows beyond the cache are dropped); `wrap`: slot (base+i) mod P of a ring
-    (R <= P: the slots of one flush are different). P = the rows of THIS cache."""
+    (R <= P: the slots of one flush are different). P = the rows of THIS cache. `count` (speculative decoding: a partial flush when the staging buffer holds fewer than R valid rows): only the
+    first `count` staging rows are moved, the others stay out of the cache."""
     keep = np.ones((1, 1, P, 1), np.float16)
     selector = np.zeros((1, 1, P, R), np.float16)
-    for i in range(R):
+    for i in range(R if count is None else count):
         slot = (base + i) % P if wrap else base + i
         if slot < P:
             keep[0, 0, slot, 0] = 0
             selector[0, 0, slot, i] = 1
     return keep, selector
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# speculative decoding: the VERIFY pass (staged KV): C rows [last token, draft ...] in one dispatch
+# ---------------------------------------------------------------------------------------------------------------------
+def verify_rope_tables(spec: ModelSpec, first: int, valid: int, C: int) -> dict:
+    """RoPE tables [1,1,C,head_dim] of a verify pass whose valid rows have the positions first .. first+valid-1; the unused rows after them repeat the last real position (their output is ignored)."""
+    return rope_tables(spec, [first + min(i, valid - 1) for i in range(C)], C, 0)
+
+
+def verify_masks(spec: ModelSpec, P: int, R: int, C: int, base: int, filled: int, valid: int, ring: int = 0) -> dict:
+    """layer type -> mask float16 [1,1,C,rows+R] of a verify pass: row i (< valid) is the token at position base + filled + i, it sees the main cache like a decode step at that position and the staging rows
+    0 .. filled + i (the rows of the draft up to itself: causal inside the chunk). The unused rows i >= valid are the mask of the last valid row (finite; their output is ignored and they write nothing)."""
+    masks = {}
+    for ltype in spec.mask_types():
+        rows = cache_rows(ltype, P, ring)
+        held = slot_positions(rows, base)
+        mask = np.full((C, rows + R), NEG, np.float16)
+        for i in range(valid):
+            pos = base + filled + i
+            for j in range(rows):
+                if held[j] >= 0 and visible(spec, ltype, pos, int(held[j])):
+                    mask[i, j] = 0
+            for k in range(filled + i + 1):
+                if visible(spec, ltype, pos, base + k):
+                    mask[i, rows + k] = 0
+        mask[valid:] = mask[valid - 1]
+        masks[ltype] = mask.reshape(1, 1, C, rows + R)
+    return masks
+
+
+def verify_selectors(R: int, C: int, filled: int, valid: int):
+    """(staging_rows_to_keep [1,1,R,1], staging_row_selector [1,1,R,C]): verify row i (< valid) is written into staging row filled + i; the unused rows write nothing (their selector column is zero).
+    Needs filled + valid <= R."""
+    if filled + valid > R:
+        raise ValueError(f"the staging buffer ({R} rows, {filled} filled) has no room for {valid} rows")
+    keep = np.ones((1, 1, R, 1), np.float16)
+    selector = np.zeros((1, 1, R, C), np.float16)
+    for i in range(valid):
+        keep[0, 0, filled + i, 0] = 0
+        selector[0, 0, filled + i, i] = 1
+    return keep, selector
+
+
+def lookup_draft(history: list, ngram: int, max_draft: int) -> list:
+    """Prompt lookup: the draft of the end of `history` (prompt + answer so far): the up to `max_draft` tokens that followed the MOST RECENT earlier occurrence of its last `ngram` tokens ([] when there is
+    none, or max_draft < 1). An occurrence is earlier when it starts before the suffix itself and is followed by at least one token; the draft may run up to the end of the history."""
+    n = len(history)
+    if max_draft < 1 or n <= ngram:
+        return []
+    key = history[n - ngram:]
+    for start in range(n - ngram - 1, -1, -1):
+        if history[start:start + ngram] == key:
+            return history[start + ngram:start + ngram + max_draft]
+    return []
 
 
 # ---------------------------------------------------------------------------------------------------------------------

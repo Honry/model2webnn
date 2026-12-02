@@ -57,7 +57,7 @@ def test_committed_tiny_package_is_what_the_compiler_writes_today(tmp_path):
     committed = Path(__file__).resolve().parents[2] / "tests" / "golden" / "tiny-package"
     write_tiny_model(tmp_path / "hf", dtype="BF16")
     out = C.compile_model(str(tmp_path / "hf"), tmp_path / "pkg", max_lengths=(128,), chunks=(16, 8), kv_styles=("staged", "onehot", "tensorScatter", "scatterND"), staging_rows=(8,),
-                          compute_types=("float32", "float16"), blocks_per_graph=(1, 2), prefill_blocks_per_graph=(1, 2), workers=2, progress=lambda m: None)
+                          compute_types=("float32", "float16"), blocks_per_graph=(1, 2), prefill_blocks_per_graph=(1, 2), workers=2, spec_verify_rows=(4, 8), progress=lambda m: None)
     fresh = {f["path"]: f["sha256"] for f in json.loads((out / "m2w.json").read_text())["files"]}
     old = {f["path"]: f["sha256"] for f in json.loads((committed / "m2w.json").read_text())["files"]}
     assert fresh == old, "tests/golden/tiny-package is stale: run `python scripts/make-tiny-package.py`"

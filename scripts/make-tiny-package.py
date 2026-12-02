@@ -29,7 +29,7 @@ ids = [int(t) for t in np.random.default_rng(0).integers(3, 300, 45)]
 status = 0
 if not window_only:
     pkg = compile_model(str(out / "tiny-hf"), golden / "tiny-package", max_lengths=(max_length,), chunks=(chunk, small_chunk),
-                        kv_styles=("staged", "onehot", "tensorScatter", "scatterND"), staging_rows=(staging,), compute_types=("float32", "float16"), blocks_per_graph=(1, 2), prefill_blocks_per_graph=(1, 2), workers=2, progress=lambda m: None)
+                        kv_styles=("staged", "onehot", "tensorScatter", "scatterND"), staging_rows=(staging,), compute_types=("float32", "float16"), blocks_per_graph=(1, 2), prefill_blocks_per_graph=(1, 2), workers=2, spec_verify_rows=(4, 8), progress=lambda m: None)   # + the verify graphs of speculative decoding (the staged r8 variants)
     status = verify_package(pkg, str(out / "tiny-hf"), prompt="", steps=12, token_ids=ids, variants=["all"], chunks=[chunk, small_chunk])
 
     gemma = compile_model(str(out / "tiny-gemma4-hf"), golden / "tiny-gemma4-package", max_lengths=(max_length,), chunks=(chunk, small_chunk), kv_styles=KV_STYLES, staging_rows=(staging,),

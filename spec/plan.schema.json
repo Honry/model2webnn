@@ -99,8 +99,32 @@
                 }
               }
             }
+          },
+          "verify": {
+            "type": "object",
+            "description": "speculative decoding (plan.speculative), staged variants only: max length -> number of rows C -> the verify graphs: a decode step with C rows (read-only main cache, rows written into the staging buffer, causal mask inside it); tail keeps ALL rows, lm_head has C rows",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object", "required": ["head", "block", "tail", "lm_head"],
+                "properties": {
+                  "head": { "type": "string" }, "block": { "type": "string" }, "tail": { "type": "string" }, "lm_head": { "type": "string" },
+                  "block_groups": { "type": "object", "description": "number of blocks -> graph with that many verify blocks", "additionalProperties": { "type": "string" } }
+                }
+              }
+            }
           }
         }
+      }
+    },
+    "speculative": {
+      "type": "object",
+      "description": "the package has the verify graphs of speculative decoding by prompt lookup (m2w compile / rebuild-graphs --spec-verify ROWS); it is OFF unless the caller asks for it (generate option `speculative`); absent = no verify graphs",
+      "required": ["method", "verify_rows"],
+      "properties": {
+        "description": { "type": "string" }, "method": { "enum": ["lookup"] },
+        "verify_rows": { "type": "array", "items": { "type": "integer", "minimum": 2 }, "minItems": 1, "description": "the row counts C of the verify graphs (the last token + up to C - 1 draft tokens)" },
+        "variants": { "type": "array", "items": { "type": "string" }, "description": "the variants that have verify graphs (staged, staging_rows >= the largest row count)" }
       }
     },
     "vision": {

@@ -32,7 +32,7 @@ class PackageRunner:
 
     def __init__(self, spec: ModelSpec, weights_dir, *, max_length: int = 128, chunk_size: int = 16, chunk_sizes=None, staging_rows: int = 8,
                  opt: Optional[D.GraphOptions] = None, kv_style: Optional[str] = None, compute_type: Optional[str] = None, value_layout: Optional[str] = None, decode_group: int = 1, prefill_group: int = 1,
-                 prefill_fixed_tokens: int = 200, graphs: Optional[dict] = None, per_block_controls: Optional[bool] = None):
+                 prefill_fixed_tokens: int = 200, graphs: Optional[dict] = None, per_block_controls: Optional[bool] = None, spec_rows: int = 0):
         self.spec, self.dir = spec, Path(weights_dir)   # a directory with manifest.json and the shards
         opt = opt or D.GraphOptions(kv_style="staged", staging_rows=staging_rows)
         changes = {k: v for k, v in (("kv_style", kv_style), ("compute_type", compute_type), ("value_layout", value_layout)) if v}
@@ -41,11 +41,14 @@ class PackageRunner:
         self.sizes = sorted(set(chunk_sizes or [chunk_size]))
         self.fixed_tokens = prefill_fixed_tokens
         self.decode_group, self.prefill_group = decode_group, prefill_group
+        self.spec_rows = spec_rows   # speculative decoding: the verify graphs of this many rows (0 = none); staged protocol, no window caches
         self.per_block = len(set(spec.layer_types)) > 1 if per_block_controls is None else per_block_controls   # block groups: rope / mask per block (hybrid models)
         self.windowed = self.opt.sliding_cache == "window"   # sliding layers hold a ring of `ring` rows
         self.ring = self.opt.sliding_ring if self.windowed else 0
         if self.windowed and (self.style != "staged" or prefill_group > 1):
             raise ValueError("sliding window caches need the staged KV protocol and no prefill block groups")
+        if spec_rows and (self.style != "staged" or self.windowed or spec_rows > self.R):
+            raise ValueError("speculative decoding needs the staged KV protocol, no window caches and a staging buffer of at least `spec_rows` rows")
         if self.P < min(self.sizes):
             raise ValueError("max_length is smaller than the prefill chunk")
         manifest = json.loads((self.dir / "manifest.json").read_text())
@@ -92,6 +95,12 @@ class PackageRunner:
             g["decode"]["flush"] = D.build_kv_update_graph(dims, seq=self.R, past_len=P)
         if self.decode_group > 1:
             g["decode"]["groups"] = {c: D.build_block_group_graph(dims, opt, block_count=c, seq=1, past_len=P, per_block_controls=self.per_block) for c in counts(self.decode_group)}
+        if self.spec_rows:
+            C, vopt = self.spec_rows, D.with_options(opt, staged_verify=True)
+            g["verify"] = {"head": D.build_head_graph(dims, vopt, seq=C, past_len=P), "block": D.build_block_graph(dims, vopt, seq=C, past_len=P),
+                           "tail": D.build_tail_graph(dims, vopt, seq=C, all_rows=True), "lm_head": D.build_lm_head_graph(dims, vopt, rows=C),
+                           "groups": ({c: D.build_block_group_graph(dims, vopt, block_count=c, seq=C, past_len=P, per_block_controls=self.per_block) for c in counts(self.decode_group)}
+                                      if self.decode_group > 1 else {})}
         for C in self.sizes:
             g["prefill"][C] = {"head": D.build_head_graph(dims, opt, seq=C, past_len=P), "block": D.build_block_graph(dims, opt, seq=C, past_len=P),
                                "tail": D.build_tail_graph(dims, opt, seq=C), "groups": {}}
@@ -101,7 +110,7 @@ class PackageRunner:
 
     @classmethod
     def from_package(cls, package, spec: ModelSpec, *, variant: Optional[str] = None, max_length: int = 0, chunk_sizes=None, decode_group: int = 1, prefill_group: int = 1,
-                     prefill_fixed_tokens: int = 200) -> "PackageRunner":
+                     prefill_fixed_tokens: int = 200, spec_rows: int = 0) -> "PackageRunner":
         """The runner of one variant of a package, with the graph files of its plan.json (what the browser runtime loads)."""
         package = Path(package)
         plan = json.loads((package / "plan.json").read_text(encoding="utf-8"))
@@ -131,12 +140,18 @@ class PackageRunner:
             else:
                 prefill[C] = {"head": load(files["head"]), "block": load(files["block"]), "tail": load(files["tail"]),
                               "groups": {int(c): load(path) for c, path in files.get("block_groups", {}).items()} if prefill_group > 1 else {}}
+        graphs = {"decode": decode, "prefill": prefill, "lm_head": load(table["lm_head"])}
+        if spec_rows:   # the verify graphs of speculative decoding (plan.speculative): the files of `spec_rows` rows
+            files = (table.get("verify") or {}).get(str(L), {}).get(str(spec_rows))
+            if not files:
+                raise ValueError(f"the package has no verify graphs of {spec_rows} rows for variant {info['id']} at max length {L} (plan.speculative)")
+            graphs["verify"] = {"head": load(files["head"]), "block": load(files["block"]), "tail": load(files["tail"]), "lm_head": load(files["lm_head"]),
+                                "groups": {int(c): load(path) for c, path in files.get("block_groups", {}).items()} if decode_group > 1 else {}}
         opt = D.GraphOptions(**{**plan["profile"], "compute_type": info["compute_type"], "kv_style": info["kv_style"], "staging_rows": info.get("staging_rows", 64),
                                        "scatter_index_type": info.get("scatter_index_type", "int32"),
                                        "value_layout": info.get("value_layout", "natural")})
         return cls(spec, package / "weights", max_length=L, chunk_sizes=sizes, opt=opt, decode_group=decode_group, prefill_group=prefill_group,
-                   prefill_fixed_tokens=prefill_fixed_tokens, graphs={"decode": decode, "prefill": prefill, "lm_head": load(table["lm_head"])},
-                   per_block_controls=plan.get("block_group_controls") == "per_block")
+                   prefill_fixed_tokens=prefill_fixed_tokens, graphs=graphs, per_block_controls=plan.get("block_group_controls") == "per_block", spec_rows=spec_rows)
 
     # -------------------------------------------------------------------------------------------------- weights
     def _tensor(self, shard: dict, entry: dict) -> np.ndarray:
@@ -172,8 +187,9 @@ class PackageRunner:
         """No row left for the next decode step (tensorScatter: the padding rows in front of the prompt are used too)."""
         return self.position + (self.pad if self.style == "tensorScatter" else 0) >= self.P
 
-    def _chain(self, graphs: dict, decode: bool, hidden, rope, masks, selectors, last: bool, group: int):
-        """One forward pass over HEAD, the BLOCKs (single or in groups) and (last chunk / decode) TAIL + lm_head."""
+    def _chain(self, graphs: dict, decode: bool, hidden, rope, masks, selectors, last: bool, group: int, lm_head=None):
+        """One forward pass over HEAD, the BLOCKs (single or in groups) and (last chunk / decode) TAIL + lm_head. `lm_head`: the lm_head graph of a verify pass (C rows; the graphs are the decode ones with
+        C rows: the main cache read-only): the result is the logits of every row [C, vocab]."""
         s = self.spec
         types = s.layer_types
         staged_decode = decode and self.style == "staged"
@@ -229,6 +245,9 @@ class PackageRunner:
         last_layer = s.num_layers - 1
         tail = run(graphs["tail"], {"residual": residual, "attention_output": attention, **self._layer_weights(last_layer, self.ffn_names),
                                     "final_norm_gamma": self.final_gamma})
+        if lm_head is not None:
+            rows = run(lm_head, {"final_hidden_states": tail["final_hidden_states"]}, externals=self.externals)["logits"]
+            return rows.reshape(rows.shape[1], -1)[:, : s.vocab].astype(np.float32)
         logits = run(self.g["lm_head"], {"final_hidden_states": tail["final_hidden_states"]}, externals=self.externals)["logits"]
         return logits.reshape(-1)[: s.vocab].astype(np.float32)
 
@@ -306,17 +325,18 @@ class PackageRunner:
         return logits
 
     # -------------------------------------------------------------------------------------------------- decode
-    def _flush(self) -> None:
-        keep, selector = protocol.flush_selectors(self.P, self.R, self.base)
+    def _flush(self, count: Optional[int] = None) -> None:
+        """Move the staging rows into the main cache: all R rows, or (speculative decoding) only the first `count` valid ones."""
+        keep, selector = protocol.flush_selectors(self.P, self.R, self.base, count=count)
         for layer in range(self.spec.num_layers):
             graph = self.g["decode"]["flush"]
             if self.windowed:
                 graph, rows = graph[self.spec.layer_types[layer]], self.rows_of(layer)
-                keep, selector = protocol.flush_selectors(rows, self.R, self.base, wrap=rows < self.P)
+                keep, selector = protocol.flush_selectors(rows, self.R, self.base, wrap=rows < self.P, count=count)
             out = run(graph, {"past_key": self.k[layer], "past_value": self.v[layer], "new_key": self.sk[layer], "new_value": self.sv[layer],
                               "rows_to_keep": keep, "row_selector": selector})
             self.k[layer], self.v[layer] = out["updated_key"], out["updated_value"]
-        self.base += self.R
+        self.base += self.R if count is None else count
         self.filled = 0
 
     def step(self, token: int) -> np.ndarray:
@@ -350,6 +370,67 @@ class PackageRunner:
         self.filled += 1
         self.position += 1
         return logits
+
+    def verify(self, token: int, draft: list) -> np.ndarray:
+        """The VERIFY pass of speculative decoding: the rows [token] + draft (at most spec_rows) in ONE chain over the verify graphs; returns the logits of every real row [1 + len(draft), vocab] (row i = the
+        distribution after consuming row i). The rows are written into the staging buffer (it is flushed first, partially, when it has no room); NOTHING is committed: commit() keeps the accepted ones."""
+        s, P, R, C = self.spec, self.P, self.R, self.spec_rows
+        valid = 1 + len(draft)
+        if not C or valid > C:
+            raise ValueError(f"a verify pass of {valid} rows needs verify graphs of at least that many rows (spec_rows = {C})")
+        if self.position + valid > P:
+            raise ValueError("the KV cache has no room for the verify pass")
+        if self.filled + valid > R:
+            self._flush(self.filled)   # only the real rows: the stale ones behind them stay out of the cache
+        hidden = np.zeros((1, C, s.hidden), np.float16)
+        for i, t in enumerate([token, *draft]):
+            hidden[0, i] = self._embed_row(t)
+        rope = protocol.verify_rope_tables(s, self.position, valid, C)
+        masks = protocol.verify_masks(s, P, R, C, self.base, self.filled, valid, self.ring)
+        keep, selector = protocol.verify_selectors(R, C, self.filled, valid)
+        selectors = {"staging_rows_to_keep": keep, "staging_row_selector": selector}
+        rows = self._chain(self.g["verify"], True, hidden, rope, masks, selectors, True, self.decode_group, lm_head=self.g["verify"]["lm_head"])
+        return rows[:valid]
+
+    def commit(self, fed: list) -> None:
+        """After verify(): the first len(fed) rows of the pass are really in the sequence (the pending token and the accepted draft tokens): they stay in the staging buffer, the rest is dropped (masked,
+        overwritten by the next pass / step)."""
+        for t in fed:
+            self.cache.feed(t)
+        self.filled += len(fed)
+        self.position += len(fed)
+
+    def generate_speculative(self, tokens: list, max_new_tokens: int, eos=(), rows: int = 0, ngram: int = 3, drafter=None) -> tuple:
+        """Greedy decoding with speculative decoding by prompt lookup (the reference of the TS runtime). Returns (generated token ids, stats). Must give EXACTLY the tokens of generate() (up to float noise of the
+        verify pass); stats: rounds (verify passes), drafted / accepted draft tokens, plain steps. `drafter(history, ngram, max_draft)` replaces protocol.lookup_draft (tests: drafts that miss at chosen rows)."""
+        rows = rows or self.spec_rows
+        stats = {"rounds": 0, "drafted": 0, "accepted": 0, "plain_steps": 0}
+        logits = self.prefill(tokens)
+        history, out = list(tokens), []
+        token = int(np.argmax(logits))
+        out.append(token), history.append(token)
+        while not (token in eos or len(out) == max_new_tokens or self.cache_full):
+            room, remaining = self.P - self.position, max_new_tokens - len(out)
+            draft = (drafter or protocol.lookup_draft)(history, ngram, min(rows - 1, remaining - 1, room - 1))
+            if not draft:   # a normal decode step
+                token = int(np.argmax(self.step(token)))
+                stats["plain_steps"] += 1
+                out.append(token), history.append(token)
+                continue
+            logits = self.verify(token, draft)
+            stats["rounds"] += 1
+            stats["drafted"] += len(draft)
+            emitted = []
+            for i in range(len(draft) + 1):   # row i gives the token after the i-th row; it is a draft hit when it equals draft[i]
+                t = int(np.argmax(logits[i]))
+                emitted.append(t)
+                if t in eos or len(out) + len(emitted) == max_new_tokens or i == len(draft) or t != draft[i]:
+                    break
+            stats["accepted"] += sum(1 for i, t in enumerate(emitted) if i < len(draft) and t == draft[i])
+            self.commit([token, *emitted[:-1]])   # the pending token and the emitted ones except the last (which is the next pending token: not fed yet; a stop token is never fed)
+            out.extend(emitted), history.extend(emitted)
+            token = emitted[-1]
+        return out, stats
 
     def generate(self, tokens: list, max_new_tokens: int, eos=()) -> tuple:
         """Greedy decoding. Returns (generated token ids, [logits of every step])."""

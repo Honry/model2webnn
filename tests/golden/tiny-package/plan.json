@@ -134,6 +134,28 @@
       }
      }
     }
+   },
+   "verify": {
+    "128": {
+     "4": {
+      "head": "graphs/staged-r8-float32/verify_head_L128_C4.json",
+      "block": "graphs/staged-r8-float32/verify_block_L128_C4.json",
+      "tail": "graphs/staged-r8-float32/verify_tail_C4.json",
+      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C4.json",
+      "block_groups": {
+       "2": "graphs/staged-r8-float32/verify_block_x2_L128_C4.json"
+      }
+     },
+     "8": {
+      "head": "graphs/staged-r8-float32/verify_head_L128_C8.json",
+      "block": "graphs/staged-r8-float32/verify_block_L128_C8.json",
+      "tail": "graphs/staged-r8-float32/verify_tail_C8.json",
+      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C8.json",
+      "block_groups": {
+       "2": "graphs/staged-r8-float32/verify_block_x2_L128_C8.json"
+      }
+     }
+    }
    }
   },
   "staged-r8-float16": {
@@ -165,6 +187,28 @@
       "tail": "graphs/staged-r8-float16/prefill_tail_C8.json",
       "block_groups": {
        "2": "graphs/staged-r8-float16/prefill_block_x2_L128_C8.json"
+      }
+     }
+    }
+   },
+   "verify": {
+    "128": {
+     "4": {
+      "head": "graphs/staged-r8-float16/verify_head_L128_C4.json",
+      "block": "graphs/staged-r8-float16/verify_block_L128_C4.json",
+      "tail": "graphs/staged-r8-float16/verify_tail_C4.json",
+      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C4.json",
+      "block_groups": {
+       "2": "graphs/staged-r8-float16/verify_block_x2_L128_C4.json"
+      }
+     },
+     "8": {
+      "head": "graphs/staged-r8-float16/verify_head_L128_C8.json",
+      "block": "graphs/staged-r8-float16/verify_block_L128_C8.json",
+      "tail": "graphs/staged-r8-float16/verify_tail_C8.json",
+      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C8.json",
+      "block_groups": {
+       "2": "graphs/staged-r8-float16/verify_block_x2_L128_C8.json"
       }
      }
     }
@@ -403,6 +447,18 @@
   "padded_vocab": 384,
   "vocab": 300,
   "note": "argmax / sampling over the first `vocab` entries only"
+ },
+ "speculative": {
+  "description": "speculative decoding by prompt lookup: after each accepted token the runtime looks for the last n tokens earlier in prompt + answer and proposes the tokens that followed as a draft; one VERIFY pass over [last token, draft tokens] (graphs.<variant>.verify.<max length>.<rows>: head / block / tail with ALL rows / lm_head of `rows` rows / block_groups) gives the logits of every position. Staged KV only: the main cache is read-only, the rows are written into the staging buffer (staging_row_selector [R, rows], rows beyond the real ones write nothing), mask [rows, cache rows + R] with a causal part inside the staging rows (protocol.verify_masks / verify_selectors); rejected rows stay in the staging buffer, hidden by the mask until overwritten.",
+  "method": "lookup",
+  "verify_rows": [
+   4,
+   8
+  ],
+  "variants": [
+   "staged-r8-float32",
+   "staged-r8-float16"
+  ]
  },
  "recommended": {
   "blocks_per_graph": 1,

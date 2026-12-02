@@ -157,8 +157,37 @@ def write_graphs_windowed(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, 
     return tables
 
 
-def write_graphs(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph=(1,)) -> dict:
-    """Write the graphs of every variant (graphs/<variant id>/) and return the plan's 'graphs' table: variant id -> lm_head / decode / prefill (names relative to the package root)."""
+def verify_variants(variants, verify_rows) -> list:
+    """The variants that get verify graphs (speculative decoding): the STAGED ones whose staging buffer holds a whole verify pass (staging_rows >= the largest row count)."""
+    return [v["id"] for v in variants if v["kv_style"] == "staged" and v.get("staging_rows", 0) >= max(verify_rows)]
+
+
+def write_verify_graphs(spec: arch.ModelSpec, vopt: D.GraphOptions, table: dict, emit, max_lengths, verify_rows, blocks_per_graph, per_block: bool) -> None:
+    """table["verify"][max length][C] = the verify graphs of C rows (speculative decoding, docs/models/speculative-decoding.md): head / block / tail (ALL C rows) / lm_head (C rows) / block_groups: the
+    graphs of a decode step with S = C rows, a read-only main cache, the rows written into the staging buffer (GraphOptions.staged_verify)."""
+    dims = spec.decoder_dims()
+    counts = lambda k: sorted({k, (spec.num_layers - 1) % k} - {0})   # noqa: E731
+    vopt = D.with_options(vopt, staged_verify=True)
+    lm_heads = {C: emit(D.build_lm_head_graph(dims, vopt, rows=C, name=f"verify_lm_head_C{C}")) for C in verify_rows}
+    table["verify"] = {}
+    for L in max_lengths:
+        past = L - 1
+        table["verify"][str(L)] = {}
+        for C in verify_rows:
+            entry = {"head": emit(D.build_head_graph(dims, vopt, seq=C, past_len=past, name=f"verify_head_L{L}_C{C}")),
+                     "block": emit(D.build_block_graph(dims, vopt, seq=C, past_len=past, name=f"verify_block_L{L}_C{C}")),
+                     "tail": emit(D.build_tail_graph(dims, vopt, seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C], "block_groups": {}}
+            for k in blocks_per_graph:
+                if k > 1:
+                    for count in counts(k):
+                        entry["block_groups"][str(count)] = emit(D.build_block_group_graph(dims, vopt, block_count=count, seq=C, past_len=past, name=f"verify_block_x{count}_L{L}_C{C}",
+                                                                                           per_block_controls=per_block))
+            table["verify"][str(L)][str(C)] = entry
+
+
+def write_graphs(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph=(1,), spec_verify_rows=()) -> dict:
+    """Write the graphs of every variant (graphs/<variant id>/) and return the plan's 'graphs' table: variant id -> lm_head / decode / prefill (names relative to the package root); `spec_verify_rows`
+    (speculative decoding): also the verify graphs of C rows for the staged variants (table["verify"])."""
     dims = spec.decoder_dims()
     counts = lambda k: sorted({k, (spec.num_layers - 1) % k} - {0})   # noqa: E731
     per_block = len(set(spec.layer_types)) > 1   # block groups of a hybrid model take the rope / mask of every block as separate inputs
@@ -201,6 +230,8 @@ def write_graphs(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants,
                             prefill["block_groups"][str(count)] = emit(D.build_block_group_graph(dims, vopt, block_count=count, seq=C, past_len=past,
                                                                                                 name=f"prefill_block_x{count}_L{L}_C{C}", per_block_controls=per_block))
                 table["prefill"][str(L)][str(C)] = prefill
+        if spec_verify_rows and variant["id"] in verify_variants(variants, spec_verify_rows):
+            write_verify_graphs(spec, vopt, table, emit, max_lengths, spec_verify_rows, blocks_per_graph, per_block)
         tables[variant["id"]] = table
     return tables
 
@@ -520,17 +551,50 @@ def recommended_for(spec: arch.ModelSpec, plan: dict) -> dict:
     return out
 
 
-def _graphs_and_plan(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, vision: Optional[dict] = None):
-    """vision: {"weights", "grids", "compute_type"} of the image tower to write graphs for (the spec has a `vision` entry), else None."""
-    graphs, plan = _graphs_and_plan_core(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph)
+def _graphs_and_plan(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, vision: Optional[dict] = None,
+                     spec_verify_rows=()):
+    """vision: {"weights", "grids", "compute_type"} of the image tower to write graphs for (the spec has a `vision` entry), else None. spec_verify_rows: the row counts of the verify graphs of speculative
+    decoding (plan.speculative), () = none."""
+    graphs, plan = _graphs_and_plan_core(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, spec_verify_rows)
     plan["recommended"] = recommended_for(spec, plan)
     if vision:
         plan["vision"] = write_vision_graphs(spec, out, vision["grids"], vision["weights"], vision["compute_type"])
     return graphs, plan
 
 
-def _graphs_and_plan_core(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph):
+def check_spec_verify(spec: arch.ModelSpec, opt: D.GraphOptions, variants, max_lengths, verify_rows) -> tuple:
+    """The verify row counts of a build (sorted, unique), or an error when this model / these variants cannot have them: only the Qwen3-like family (Qwen3, Aion) with a staged variant whose staging buffer has
+    at least as many rows as the largest verify pass; Gemma 4, Qwen3.5 and sliding window caches are not supported (yet)."""
+    rows = tuple(sorted({int(r) for r in verify_rows}))
+    if not rows:
+        return ()
+    if min(rows) < 2:
+        raise ValueError("verify graphs need at least 2 rows (the last token + one draft token)")
+    if spec.builder in ("qwen35", "gemma4"):
+        raise ValueError(f"speculative decoding verify graphs are not available for {spec.builder} packages (Qwen3-like models only)")
+    if opt.sliding_cache == "window":
+        raise ValueError("speculative decoding verify graphs are not available with sliding window caches")
+    if not verify_variants(variants, rows):
+        raise ValueError(f"no staged variant has staging_rows >= {max(rows)}: the verify pass of {max(rows)} rows must fit into the staging buffer")
+    if max(rows) >= min(max_lengths):
+        raise ValueError(f"verify rows {max(rows)} do not fit the smallest max length {min(max_lengths)}")
+    return rows
+
+
+def speculative_doc(verify_rows, variants) -> dict:
+    """plan.speculative: what the package has for speculative decoding (docs/models/speculative-decoding.md). Not enabled by plan.recommended: the caller (page option) switches it on."""
+    return {
+        "description": "speculative decoding by prompt lookup: after each accepted token the runtime looks for the last n tokens earlier in prompt + answer and proposes the tokens that followed as a draft; one VERIFY "
+                       "pass over [last token, draft tokens] (graphs.<variant>.verify.<max length>.<rows>: head / block / tail with ALL rows / lm_head of `rows` rows / block_groups) gives the logits of every "
+                       "position. Staged KV only: the main cache is read-only, the rows are written into the staging buffer (staging_row_selector [R, rows], rows beyond the real ones write nothing), mask "
+                       "[rows, cache rows + R] with a causal part inside the staging rows (protocol.verify_masks / verify_selectors); rejected rows stay in the staging buffer, hidden by the mask until overwritten.",
+        "method": "lookup", "verify_rows": list(verify_rows), "variants": list(variants),
+    }
+
+
+def _graphs_and_plan_core(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, spec_verify_rows=()):
     opt = resolve_sliding_cache(spec, opt, variants, chunks, prefill_blocks_per_graph)   # the ring size of a window package
+    spec_verify_rows = check_spec_verify(spec, opt, variants, max_lengths, spec_verify_rows)
     if spec.builder == "qwen35":
         if any(k > 1 for k in prefill_blocks_per_graph):
             raise ValueError("block groups of Qwen3.5 packages are for decode only: prefill blocks per graph must be 1")
@@ -544,8 +608,11 @@ def _graphs_and_plan_core(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, 
     if opt.sliding_cache == "window":
         graphs = write_graphs_windowed(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph)
         return graphs, build_plan(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph)
-    graphs = write_graphs(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph)
-    return graphs, build_plan(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph)
+    graphs = write_graphs(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, spec_verify_rows)
+    plan = build_plan(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph)
+    if spec_verify_rows:
+        plan["speculative"] = speculative_doc(spec_verify_rows, verify_variants(variants, spec_verify_rows))
+    return graphs, plan
 
 
 def build_plan(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graphs: dict, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph=(1,)) -> dict:
@@ -672,12 +739,13 @@ def _vision_options(spec: arch.ModelSpec, weights: str, grids, compute_type: str
 def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=None, kv_styles=("staged",), staging_rows=(64,), compute_types=("float32",), blocks_per_graph=None,
                   prefill_blocks_per_graph=(1,), merge_projections: bool = True, lm_head_format: str = "int8-sym", search: bool = True, workers: int = 4,
                   endpoint: Optional[str] = None, cache_dir=None, progress: Callable[[str], None] = print, vision: bool = True, vision_weights: str = "int8g128",
-                  vision_grids=None, vision_compute_type: str = "float32", sliding_cache: str = "full") -> Path:
+                  vision_grids=None, vision_compute_type: str = "float32", sliding_cache: str = "full", spec_verify_rows=()) -> Path:
     """Graph variants = kv_styles x staging_rows (staged only) x compute_types; the first one is the default variant. Weights are shared by all variants.
     `chunks` (prefill chunk sizes): not given = the family's recommended set (default_chunks: 64 + 256 for Qwen3 / Aion / Gemma 4, 64 + 128 for Qwen3.5), so plan.recommended.prefill_chunks is in the package.
     `sliding_cache` "window": the sliding-attention layers keep a ring of window + chunk rows instead of the whole max length (staged protocol only; see the design note).
     A Qwen3.5 checkpoint with a vision tower gets the image tower too (images only): `vision_weights` int8 | int8g128 | int4 | float16, `vision_grids` the (grid_h, grid_w) presets in patches
-    (default vision.DEFAULT_GRIDS), `vision_compute_type` of its graphs; vision=False leaves it out."""
+    (default vision.DEFAULT_GRIDS), `vision_compute_type` of its graphs; vision=False leaves it out.
+    `spec_verify_rows` (e.g. (4, 8)): also the verify graphs of speculative decoding for the staged variants (plan.speculative; Qwen3-like models only)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     for owned in ("graphs", "weights", "tokenizer"):   # directories the compiler owns: files of an earlier compile (another format, fewer layers ...) must not linger in the package
@@ -704,7 +772,8 @@ def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=None, kv_s
     packer = {"gemma4": pack_gemma4, "qwen35": pack_qwen35}.get(spec.builder, pack)
     manifest = packer.pack_model(spec, store, out / "weights", opt, grid=pack.DEFAULT_GRID if search else None, workers=workers, progress=progress,
                                  **({"vision": {"weights": vision_opt["weights"], "grids": vision_opt["grids"]}} if vision_opt else {}))
-    graphs, plan = _graphs_and_plan(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, vision_opt)
+    check_spec_verify(spec, opt, variants, max_lengths, spec_verify_rows)   # before the (long) quantization
+    graphs, plan = _graphs_and_plan(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, vision_opt, spec_verify_rows)
     (out / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8", newline="\n")
 
     chat_file = None
@@ -728,9 +797,10 @@ def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=None, kv_s
 
 
 def rebuild_graphs(package_dir, *, max_lengths=None, chunks=None, kv_styles=None, staging_rows=None, compute_types=None, blocks_per_graph=None,
-                   prefill_blocks_per_graph=None, sliding_cache: Optional[str] = None, progress: Callable[[str], None] = print) -> Path:
+                   prefill_blocks_per_graph=None, sliding_cache: Optional[str] = None, spec_verify_rows=None, progress: Callable[[str], None] = print) -> Path:
     """Rewrite graphs/, plan.json and the file index of an existing package with other graph variants; the weights, tokenizer and model.json stay (no quantization).
-    Whatever is not given stays as the package has it: max_lengths, chunks, the KV styles / staging rows / compute types of its variants, the block groups, the sliding cache (full | window)."""
+    Whatever is not given stays as the package has it: max_lengths, chunks, the KV styles / staging rows / compute types of its variants, the block groups, the sliding cache (full | window), the verify
+    graphs of speculative decoding (`spec_verify_rows`: the row counts to write, () = none)."""
     out = Path(package_dir)
     old = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     index_old = json.loads((out / "m2w.json").read_text(encoding="utf-8"))
@@ -752,7 +822,8 @@ def rebuild_graphs(package_dir, *, max_lengths=None, chunks=None, kv_styles=None
     shutil.rmtree(out / "graphs", ignore_errors=True)
     old_vision = old.get("vision")   # the image tower graphs of the package are rewritten too (same weights format and grids; the compute type is kept)
     vision_opt = {"weights": old_vision["weights"], "grids": [tuple(p["grid"]) for p in old_vision["presets"]], "compute_type": old_vision["compute_type"]} if old_vision and spec.vision else None
-    graphs, plan = _graphs_and_plan(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, vision_opt)
+    verify_rows = tuple(spec_verify_rows) if spec_verify_rows is not None else tuple((old.get("speculative") or {}).get("verify_rows", ()))   # not given: the verify graphs the package has
+    graphs, plan = _graphs_and_plan(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, vision_opt, verify_rows)
     (out / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8", newline="\n")
     tokenizer_files = [Path(f).name for f in index_old.get("tokenizer", [])]
     index = _write_index(out, spec, index_old.get("source", ""), plan, manifest, index_old.get("chat_format"), tokenizer_files)
