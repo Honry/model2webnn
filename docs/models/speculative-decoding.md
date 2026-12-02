@@ -46,10 +46,34 @@ llm.speculativeSupport(): { supported: boolean; rows: number[]; reason?: string 
 ```
 
 * `rows` (default 8): rows of the verify pass = the last token + up to `rows - 1` draft tokens. The package's graphs have fixed row counts (`plan.speculative.verify_rows`); the largest one not above `rows`
-  is used (else the smallest). The verify graphs of a row count are built the first time the option is used (build time, and device memory for the lm_head of that many rows: the embedding table is baked into
-  that graph like into the decode lm_head) and kept until the session is reconfigured; nothing is built unless the option is used.
+  is used (else the smallest).
 * `ngram` (default 3): how many tokens must match. Fewer = more drafts and more wrong ones.
-* Stats, per generation (absent when the option was not given): `specActive`, `specNote` (why it was ignored), `specRows`, `specRounds` (verify passes), `specDrafted` / `specAccepted` (draft tokens
+## Preparing the graphs (build time)
+
+The verify graphs are not built at load. They are built the first time the option is used (inside that `generate`, before the prefill, with `onProgress` events) or earlier on request:
+
+```ts
+await llm.prepareSpeculative({ rows?: 8, grouped?: true, lmHead?: 'constant' | 'input', concurrency?: 1, onProgress?, signal? })
+  : Promise<{ supported: boolean; reason?: string; rows?: number; grouped?: boolean; lmHead?: 'constant' | 'input'; cached: boolean; buildMs: number; graphs: { name: string; ms: number }[] }>
+```
+
+* It builds exactly the graphs a verify pass dispatches, for ONE row count: head, tail, the lm_head of that many rows and the blocks as the groups of this session's size (`blocksPerGraph`; a size that does not
+  divide the blocks also needs the group of the remainder, e.g. Aion 5 and 2). The single block graph is built only when there are no groups. `generate({ speculative })` after it builds nothing (the generate
+  option takes the same build choices, `buildConcurrency` instead of `concurrency`; a set that exists is reused as it is).
+* Idempotent: a second call returns `cached: true`, `buildMs: 0`, `graphs: []`. Not supported (no verify graphs, not staged, window package, Gemma 4 / Qwen3.5) returns `{ supported: false, reason }` and does
+  nothing. It throws while a generation runs. An abort (`signal`) or a failure rejects and leaves nothing behind (graphs and tensors of the unfinished set are released).
+* `onProgress` gets `{ stage: 'speculative', message, loaded, total }`: once at the start (`loaded` 0), after every finished step (`message` = `built verify c8 head (1.2 s)` ...) and at the end (`ready`,
+  `loaded == total`). Steps: one per graph, the activations of a pass, and with `lmHead: 'input'` the table upload.
+* `graphs` (and, for what `generate` had to build itself, `stats.specBuild`) lists every step with its time: `verify c8 head`, `verify c8 block x5`, `verify c8 tail`, `verify c8 lm_head`, `verify c8 tensors`
+  (and `verify c8 lm_head table upload`). `buildMs` is the wall time of the call. That is where to look for what dominates; the graph builds are device compiler time.
+* What costs what: every graph is a separate compile; a group of 5 blocks compiles longer than a single block (the price of fewer dispatches per pass: `grouped: false` builds the single block instead and is
+  cheaper to prepare but dispatches every block separately). The lm_head of C rows is a graph of its own that bakes a PRIVATE COPY of the embedding table (~0.4 GB) as constants: WebNN constants cannot be shared
+  between graphs, so this is device memory and compile time on top of the decode lm_head.
+* Experiments (off by default, compare on the device before using): `lmHead: 'input'` binds the embedding table to the verify lm_head as device tensors uploaded once (the package's `lm_head_input` graph)
+  instead of baking a copy into the graph: same memory for the table, no table in the compile; whether the NPU compiles and runs it as well as the constant form is not known. `concurrency` > 1 builds that many
+  graphs at the same time; concurrent session creation hung in earlier ONNX Runtime Web experiments, so the default is one at a time.
+
+* Stats, per generation (absent when the option was not given): `specActive`, `specNote` (why it was ignored), `specRows`, `specPrepared` (the graphs existed before this generation), `specBuildMs` / `specBuild` (what this generation had to build, see above), `specRounds` (verify passes), `specDrafted` / `specAccepted` (draft tokens
   proposed / accepted), `specPlainSteps` (decode steps because no draft was found), `tokensPerRound` (tokens produced by decode passes / passes). With the option on, `decodeSteps` counts the tokens
   produced by decode passes (every token but the first, as before), `tpotMs = decodeMs / decodeSteps` stays the time per generated token, and `stats.steps` / `stats.stepMs` have one entry per PASS (a round
   or a plain step; `steps[i].tokens` = the tokens it produced).

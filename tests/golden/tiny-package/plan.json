@@ -142,6 +142,7 @@
       "block": "graphs/staged-r8-float32/verify_block_L128_C4.json",
       "tail": "graphs/staged-r8-float32/verify_tail_C4.json",
       "lm_head": "graphs/staged-r8-float32/verify_lm_head_C4.json",
+      "lm_head_input": "graphs/staged-r8-float32/verify_lm_head_input_C4.json",
       "block_groups": {
        "2": "graphs/staged-r8-float32/verify_block_x2_L128_C4.json"
       }
@@ -151,6 +152,7 @@
       "block": "graphs/staged-r8-float32/verify_block_L128_C8.json",
       "tail": "graphs/staged-r8-float32/verify_tail_C8.json",
       "lm_head": "graphs/staged-r8-float32/verify_lm_head_C8.json",
+      "lm_head_input": "graphs/staged-r8-float32/verify_lm_head_input_C8.json",
       "block_groups": {
        "2": "graphs/staged-r8-float32/verify_block_x2_L128_C8.json"
       }
@@ -198,6 +200,7 @@
       "block": "graphs/staged-r8-float16/verify_block_L128_C4.json",
       "tail": "graphs/staged-r8-float16/verify_tail_C4.json",
       "lm_head": "graphs/staged-r8-float16/verify_lm_head_C4.json",
+      "lm_head_input": "graphs/staged-r8-float16/verify_lm_head_input_C4.json",
       "block_groups": {
        "2": "graphs/staged-r8-float16/verify_block_x2_L128_C4.json"
       }
@@ -207,6 +210,7 @@
       "block": "graphs/staged-r8-float16/verify_block_L128_C8.json",
       "tail": "graphs/staged-r8-float16/verify_tail_C8.json",
       "lm_head": "graphs/staged-r8-float16/verify_lm_head_C8.json",
+      "lm_head_input": "graphs/staged-r8-float16/verify_lm_head_input_C8.json",
       "block_groups": {
        "2": "graphs/staged-r8-float16/verify_block_x2_L128_C8.json"
       }

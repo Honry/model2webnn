@@ -13,7 +13,7 @@ import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf, type Sampling } from './sampling.js';
 import { PromptCache } from './kv-reuse.js';
-import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, NgramIndex, pickVerifyRows, type SpeculativeOptions, type SpeculativeSupport } from './speculative.js';
+import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, NgramIndex, pickVerifyRows, type SpeculativeOptions, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeSupport } from './speculative.js';
 import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ModelPackage, type PackageSource, type Progress, type Variant, type VariantGraphs } from './package.js';
 import {
   cacheRows, decodeMasks, decodeMasksOnehot, decodeSelectors, decodeSelectorsOnehot, flushSelectors, layerTypesOf, newHalf, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables,
@@ -88,7 +88,7 @@ interface DecodeSet {
 
 /** The verify graphs of one row count C (speculative decoding) and what a verify pass needs on the device: activations of C rows, the staging selectors [R, C], the logits of C rows */
 interface VerifySet {
-  rows: number; groupSize: number; head: Built; block: Built; blocks: null; tail: Built; groups: Map<number, Built>; lmHead: Built;
+  rows: number; groupSize: number; head: Built; block: Built | null; blocks: null; tail: Built; groups: Map<number, Built>; lmHead: Built; lmWeights: Record<string, ML> | null; lmMode: 'constant' | 'input'; buildMs: number; graphs: { name: string; ms: number }[];
   act: Activations; sel: Selectors; logits: ML; host: Half;
 }
 
@@ -511,7 +511,7 @@ export class LLM {
     // TAIL: feed-forward half of the last layer + final norm; lm_head
     dispatch(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], ...this.pick(N - 1, w.ffn), final_norm_gamma: this.finalGamma },
       { final_hidden_states: a.finalHidden });
-    dispatch(verify ? verify.lmHead : this.lmHead, { final_hidden_states: a.finalHidden }, { logits: verify ? verify.logits : this.logitsTensor });
+    dispatch(verify ? verify.lmHead : this.lmHead, { final_hidden_states: a.finalHidden, ...(verify?.lmWeights ?? {}) }, { logits: verify ? verify.logits : this.logitsTensor });
   }
 
   private embedRow(token: number, out: Half, offset: number) {
@@ -659,62 +659,131 @@ export class LLM {
     return { supported: true, rows };
   }
 
-  /** The verify graphs of `rows` rows, built on first use (they cost build time and, for the lm_head of C rows, device memory: nothing is built unless the option is used) and kept until the session ends. */
-  private async ensureVerify(rows: number, progress?: Progress): Promise<VerifySet> {
-    const known = this.verifySets.get(rows);
-    if (known) return known;
+  /** The graphs a verify pass of `rows` rows dispatches, and nothing else: HEAD, TAIL, the lm_head of `rows` rows and the BLOCKs as the groups of this session's size (a package that lacks the group graphs, or grouped
+   *  false: the single block graph instead; with groups the single block graph is never dispatched and not built). A group size that does not divide the blocks needs the group of the remainder as well (Aion: 5 and 2). */
+  private verifyPlan(rows: number, o: { grouped?: boolean; lmHead?: 'constant' | 'input' }) {
     const files = (this.pkg.plan.graphs[this.variant.id].verify as NonNullable<VariantGraphs['verify']>)[String(this.maxLength)][String(rows)];
-    const source = this.pkg.source, bytes = this.embedBytes, started = performance.now();
+    const blocks = this.N - 1, size = o.grouped === false ? 1 : this.groupSize;
+    const counts = size > 1 ? [...new Set(Array.from({ length: Math.ceil(blocks / size) }, (_, k) => Math.min(size, blocks - k * size)))] : [];
+    const groupFiles = files.block_groups ?? {}, grouped = size > 1 && counts.every((c) => !!groupFiles[String(c)]);
+    const lmMode: 'constant' | 'input' = o.lmHead === 'input' && files.lm_head_input ? 'input' : 'constant';
+    const tasks: { name: string; path: string; key: string }[] = [{ name: `verify c${rows} head`, path: files.head, key: 'head' }];
+    if (grouped) for (const c of counts) tasks.push({ name: `verify c${rows} block x${c}`, path: groupFiles[String(c)], key: `group${c}` });
+    else tasks.push({ name: `verify c${rows} block`, path: files.block, key: 'block' });
+    tasks.push({ name: `verify c${rows} tail`, path: files.tail, key: 'tail' }, { name: `verify c${rows} lm_head${lmMode === 'input' ? ' (table as input)' : ''}`, path: lmMode === 'input' ? (files.lm_head_input as string) : files.lm_head, key: 'lm_head' });
+    return { tasks, grouped, groupSize: grouped ? size : 1, counts, lmMode };
+  }
+
+  /** Build the verify graphs of `rows` rows and allocate what a pass needs (activations, selectors, logits; with lmHead 'input' also the embedding table as device tensors). Every graph build is timed
+   *  (set.graphs: name + ms; the allocation / upload steps too); progress { stage: 'speculative', message, loaded, total } after every step. concurrency > 1 builds that many graphs at the same time (default 1:
+   *  concurrent session creation hung in the ONNX Runtime Web experiments, direct concurrent MLGraphBuilder.build() calls are untested on the NPU). A failed or aborted build leaves nothing behind. */
+  private async buildVerify(rows: number, o: { grouped?: boolean; lmHead?: 'constant' | 'input'; concurrency?: number; progress?: Progress; signal?: AbortSignal } = {}): Promise<VerifySet> {
+    const plan = this.verifyPlan(rows, o), source = this.pkg.source, bytes = this.embedBytes, started = performance.now();
+    const log: { name: string; ms: number }[] = [], created: ML[] = [], total = plan.tasks.length + 1 + (plan.lmMode === 'input' ? 1 : 0);
+    let done = 0;
+    const report = (message: string) => o.progress?.({ stage: 'speculative', message, loaded: done, total });
+    const aborted = () => { if (o.signal?.aborted) throw o.signal.reason ?? new Error('speculative decoding preparation was aborted'); };
     const external = (c: { external?: string }) => {
       if (c.external === 'lm_head_weight') return bytes.weight;
       if (c.external === 'lm_head_scale') return new Uint8Array(bytes.scale);
       if (c.external === 'lm_head_zero_point' && bytes.zeroPoint) return bytes.zeroPoint;
       throw new Error(`the verify lm_head graph wants the external tensor '${c.external}' which this package does not have`);
     };
-    const groupFiles = this.groupSize > 1 ? files.block_groups ?? {} : {}, total = 4 + Object.keys(groupFiles).length;
-    let done = 0;
-    const build = async (path: string, label: string, provider?: (c: any) => ArrayBufferView): Promise<Built> => {
-      progress?.({ stage: 'build', message: `speculative ${label}`, loaded: done++, total });
-      const doc: GraphDoc = JSON.parse(await source.text(path));
+    const built = new Map<string, { graph: Built; doc: GraphDoc }>();
+    const buildTask = async (task: { name: string; path: string; key: string }) => {
+      aborted();
+      const doc: GraphDoc = JSON.parse(await source.text(task.path));
       const builder = new (globalThis as any).MLGraphBuilder(this.ctx);
-      const { inputs, outputs } = loadGraph(builder, doc, provider);
-      const t = performance.now(), graph = await builder.build(outputs);
-      this.stats.graphBuilds.push({ label: `speculative ${label}`, ms: performance.now() - t });
-      this.builtGraphs.push(graph);
-      return { name: doc.name, graph, inputs: Object.keys(inputs), outputs: Object.keys(outputs) };
+      const { inputs, outputs } = loadGraph(builder, doc, task.key === 'lm_head' && plan.lmMode === 'constant' ? external : undefined);
+      const t = performance.now(), graph = await builder.build(outputs), ms = performance.now() - t;
+      created.push(graph);
+      log.push({ name: task.name, ms });
+      built.set(task.key, { graph: { name: doc.name, graph, inputs: Object.keys(inputs), outputs: Object.keys(outputs) }, doc });
+      done++; report(`built ${task.name} (${(ms / 1000).toFixed(1)} s)`);
     };
-    const head = await build(files.head, `verify c${rows} head`), block = await build(files.block, `verify c${rows} block`), tail = await build(files.tail, `verify c${rows} tail`);
-    const lmHead = await build(files.lm_head, `verify c${rows} lm_head`, external), groups = new Map<number, Built>();
-    for (const [count, path] of Object.entries(groupFiles)) groups.set(+count, await build(path, `verify c${rows} block x${count}`));
-    // a package whose verify graphs have no group of this session's size runs single blocks (more dispatches, same result)
-    const groupSize = this.groupSize > 1 && [...groups.keys()].some((c) => c === this.groupSize) ? this.groupSize : 1;
-    const s = this.pkg.model, { R } = this, C = rows, N = this.N;
-    const act: Activations = { hidden: await this.writable('float16', [1, C, s.hidden]), ropeCos: {}, ropeSin: {}, mask: {}, residuals: [], attentionOutputs: [], finalHidden: null };
-    for (const type of this.types) {
-      act.ropeCos[type] = await this.writable('float16', [1, 1, C, s.head_dim]);
-      act.ropeSin[type] = await this.writable('float16', [1, 1, C, s.head_dim]);
-      act.mask[type] = await this.writable('float16', [1, 1, C, this.rowsOfType(type) + R]);
+    const createdTensors = this.stateTensors.length;
+    try {
+      report(`building ${plan.tasks.length} verify graphs of ${rows} rows`);
+      let next = 0;
+      const worker = async () => { for (;;) { const task = plan.tasks[next++]; if (!task) return; await buildTask(task); } };
+      const settled = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(Math.floor(o.concurrency ?? 1), plan.tasks.length)) }, worker));
+      const failure = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+      if (failure) throw failure.reason;
+      aborted();
+      const s = this.pkg.model, { R } = this, C = rows, N = this.N, allocStart = performance.now();
+      const act: Activations = { hidden: await this.writable('float16', [1, C, s.hidden]), ropeCos: {}, ropeSin: {}, mask: {}, residuals: [], attentionOutputs: [], finalHidden: null };
+      for (const type of this.types) {
+        act.ropeCos[type] = await this.writable('float16', [1, 1, C, s.head_dim]);
+        act.ropeSin[type] = await this.writable('float16', [1, 1, C, s.head_dim]);
+        act.mask[type] = await this.writable('float16', [1, 1, C, this.rowsOfType(type) + R]);
+      }
+      for (let l = 0; l < N; l++) {
+        act.residuals.push(await this.createTensor('float16', [1, C, s.hidden]));
+        act.attentionOutputs.push(await this.createTensor('float16', [1, C, s.num_heads * s.head_dim]));
+      }
+      act.finalHidden = await this.createTensor('float16', [1, C, s.hidden]);
+      const sel = { keep: await this.writable('float16', [1, 1, R, 1]), select: await this.writable('float16', [1, 1, R, C]) };
+      const logits = await this.createTensor('float16', [1, C, s.vocab_padded], { readable: true });
+      log.push({ name: `verify c${rows} tensors`, ms: performance.now() - allocStart });
+      done++; report('allocated the activations of a verify pass');
+      let lmWeights: Record<string, ML> | null = null;
+      if (plan.lmMode === 'input') {   // EXPERIMENT: the embedding table as device tensors bound to the lm_head graph (instead of a copy baked into the graph)
+        aborted();
+        const t = performance.now(), doc = (built.get('lm_head') as { doc: GraphDoc }).doc, source = { lm_head_weight: bytes.weight, lm_head_scale: bytes.scale, lm_head_zero_point: bytes.zeroPoint } as Record<string, Uint8Array | null>;
+        lmWeights = {};
+        for (const spec of doc.inputs.filter((x: { name: string }) => x.name in source)) {
+          const data = source[spec.name];
+          if (!data) throw new Error(`the verify lm_head graph wants '${spec.name}' which this package does not have`);
+          lmWeights[spec.name] = await this.writable(spec.dataType, spec.shape);
+          this.ctx.writeTensor(lmWeights[spec.name], data);
+        }
+        log.push({ name: `verify c${rows} lm_head table upload`, ms: performance.now() - t });
+        done++; report('uploaded the embedding table for the verify lm_head');
+      }
+      const get = (key: string) => (built.get(key) as { graph: Built }).graph;
+      const groups = new Map<number, Built>(plan.counts.filter(() => plan.grouped).map((c) => [c, get(`group${c}`)] as [number, Built]));
+      const buildMs = performance.now() - started;
+      const set: VerifySet = { rows, groupSize: plan.groupSize, head: get('head'), block: plan.grouped ? null : get('block'), blocks: null, tail: get('tail'), groups, lmHead: get('lm_head'), lmWeights, lmMode: plan.lmMode,
+        act, sel, logits, host: newHalf(C * s.vocab_padded), buildMs, graphs: log };
+      this.builtGraphs.push(...created);
+      for (const entry of log) if (entry.name.includes('verify') && !/tensors|upload/.test(entry.name)) this.stats.graphBuilds.push({ label: `speculative ${entry.name}`, ms: entry.ms });
+      this.verifySets.set(rows, set);
+      this.stats.buildMs += buildMs;
+      report('ready');
+      return set;
+    } catch (error) {
+      for (const g of created) g.destroy?.();
+      for (const t of this.stateTensors.splice(createdTensors)) t.destroy?.();   // the tensors of an unfinished set (also those of the table upload)
+      throw error;
     }
-    for (let l = 0; l < N; l++) {
-      act.residuals.push(await this.createTensor('float16', [1, C, s.hidden]));
-      act.attentionOutputs.push(await this.createTensor('float16', [1, C, s.num_heads * s.head_dim]));
-    }
-    act.finalHidden = await this.createTensor('float16', [1, C, s.hidden]);
-    const sel = { keep: await this.writable('float16', [1, 1, R, 1]), select: await this.writable('float16', [1, 1, R, C]) };
-    const logits = await this.createTensor('float16', [1, C, s.vocab_padded], { readable: true });
-    const set: VerifySet = { rows, groupSize, head, block, blocks: null, tail, groups, lmHead, act, sel, logits, host: newHalf(C * s.vocab_padded) };
-    this.verifySets.set(rows, set);
-    this.stats.buildMs += performance.now() - started;
-    return set;
   }
 
-  /** What generate() does with its `speculative` option: null = plain decoding was asked for, { note } = asked for but ignored (say why), else the verify set to use */
-  private async prepareSpeculative(option: SpeculativeOptions | undefined, progress?: Progress): Promise<{ set: VerifySet; ngram: number } | { note: string } | null> {
+  /** Build (once) the verify graphs that generate({ speculative }) will use, so the first answer does not wait for them: exactly the graphs a verify pass dispatches for the requested row count (nothing is built
+   *  unless this is called or the option is used). Idempotent: a set that exists is reused (cached: true, nothing built; grouped / lmHead of a set that exists are not changed). Not supported (no verify graphs, not the
+   *  staged protocol, a window package, another runtime): { supported: false, reason }, nothing happens. Progress: { stage: 'speculative', message, loaded, total } after every step. Rejects with the abort reason
+   *  when `signal` fires (nothing is left behind). The weights and the KV cache are not touched; reconfigure() releases the graphs. */
+  async prepareSpeculative(options: SpeculativePrepareOptions = {}): Promise<SpeculativePrepared> {
+    if (this.busy) throw new Error('a generation is running on this model');
+    const support = this.speculativeSupport();
+    if (!support.supported) return { supported: false, reason: support.reason, cached: false, buildMs: 0, graphs: [] };
+    const rows = pickVerifyRows(support.rows, options.rows ?? DEFAULT_SPECULATIVE_ROWS) as number, known = this.verifySets.get(rows);
+    if (known) return { supported: true, rows, grouped: known.groupSize > 1, lmHead: known.lmMode, cached: true, buildMs: 0, graphs: [] };
+    this.busy = true;   // the build allocates state tensors: not while a generation runs
+    try {
+      const started = performance.now(), set = await this.buildVerify(rows, { grouped: options.grouped, lmHead: options.lmHead, concurrency: options.concurrency, progress: options.onProgress, signal: options.signal });
+      return { supported: true, rows, grouped: set.groupSize > 1, lmHead: set.lmMode, cached: false, buildMs: performance.now() - started, graphs: set.graphs };
+    } finally { this.busy = false; }
+  }
+
+  /** What generate() does with its `speculative` option: null = plain decoding was asked for, { note } = asked for but ignored (say why), else the verify set to use (and what this generate had to build for it) */
+  private async resolveSpeculative(option: SpeculativeOptions | undefined, progress?: Progress, signal?: AbortSignal): Promise<{ set: VerifySet; ngram: number; built: { buildMs: number; graphs: { name: string; ms: number }[] } | null } | { note: string } | null> {
     if (!option) return null;
     const support = this.speculativeSupport();
     if (!support.supported) { console.info(`[speculative decoding] ignored: ${support.reason}`); return { note: support.reason as string }; }
-    const rows = pickVerifyRows(support.rows, option.rows ?? DEFAULT_SPECULATIVE_ROWS) as number;
-    return { set: await this.ensureVerify(rows, progress), ngram: Math.max(1, Math.floor(option.ngram ?? DEFAULT_SPECULATIVE_NGRAM)) };
+    const rows = pickVerifyRows(support.rows, option.rows ?? DEFAULT_SPECULATIVE_ROWS) as number, ngram = Math.max(1, Math.floor(option.ngram ?? DEFAULT_SPECULATIVE_NGRAM)), known = this.verifySets.get(rows);
+    if (known) return { set: known, ngram, built: null };
+    const set = await this.buildVerify(rows, { grouped: option.grouped, lmHead: option.lmHead, concurrency: option.buildConcurrency, progress, signal });
+    return { set, ngram, built: { buildMs: set.buildMs, graphs: set.graphs } };
   }
 
   /** One verify pass: the rows [token] + draft (the unused rows of the graph are padding that writes nothing) through the verify graphs in ONE chain over the main cache and the staging buffer; returns the logits of
@@ -814,14 +883,14 @@ export class LLM {
     this.busy = true;
     try {
       const stop = new Set(options.stopTokens ?? this.pkg.model.eos_token_ids), max = options.maxNewTokens ?? 128;
-      const speculative = await this.prepareSpeculative(options.speculative, options.onProgress);   // builds the verify graphs on first use (before the prefill is timed); null = plain decoding
+      const speculative = await this.resolveSpeculative(options.speculative, options.onProgress, options.signal);   // builds the verify graphs on first use (before the prefill is timed); null = plain decoding
       let t = performance.now();
       let logits = await this.prefill(tokens, options.signal, options.onProgress, options.reuse !== false);
       if (!logits) return;   // aborted during the prefill: nothing was yielded
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds,
         cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled,
-        ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
+        ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specPrepared: !speculative.built, specBuildMs: speculative.built?.buildMs ?? 0, specBuild: speculative.built?.graphs ?? [], specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       if (speculative && 'set' in speculative) { yield* this.speculativeLoop(speculative, tokens, logits, stop, max, sampling, seen, options.signal, t); return; }

@@ -20,7 +20,7 @@ import { imageKey, VisionTower, videoKeys, type PreparedImage, type PreparedVide
 import { PromptCache, visionRuns, type VisionRun } from './kv-reuse.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
-import type { SpeculativeSupport } from './speculative.js';
+import type { SpeculativePrepared, SpeculativePrepareOptions, SpeculativeSupport } from './speculative.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
 import { decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
 import { openPackage, type GemmaBlockGroup, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type QwenDecodeTable, type Variant } from './package.js';
@@ -699,6 +699,7 @@ export class Qwen35LLM {
 
   /** speculative decoding (generate option `speculative`) is only implemented for the Qwen3-like runtime (LLM): here it is ignored */
   speculativeSupport(): SpeculativeSupport { return { supported: false, rows: [], reason: SPECULATIVE_NOTE }; }
+  async prepareSpeculative(_options: SpeculativePrepareOptions = {}): Promise<SpeculativePrepared> { return { supported: false, reason: SPECULATIVE_NOTE, cached: false, buildMs: 0, graphs: [] }; }
 
   async *generate(tokens: number[], options: GenerateOptions = {}): AsyncGenerator<number> {
     if (this.busy) throw new Error('a generation is already running on this model');

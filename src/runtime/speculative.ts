@@ -1,9 +1,22 @@
 // Speculative decoding by prompt lookup (docs/models/speculative-decoding.md): the draft proposer and the options of the generate() loops.
 // The verify pass itself (graphs, staging rows, accept / rollback) is in llm.ts; the host protocol of it (masks, selectors, lookupDraft) is in protocol.ts and checked against python/m2w/reference/protocol.py.
 
+import type { Progress } from './package.js';
+
 /** generate() option: `false` / absent = plain decoding. method 'lookup': after every accepted token the last `ngram` tokens of prompt + answer are searched earlier in that history, the tokens that followed the MOST
  *  RECENT earlier occurrence are the draft (up to rows - 1 of them); one verify pass over [last token, draft] decides how many of them the model would have produced itself. */
-export type SpeculativeOptions = { method: 'lookup'; rows?: number; ngram?: number } | false;
+export type SpeculativeOptions = ({ method: 'lookup'; rows?: number; ngram?: number } & SpeculativeBuildOptions) | false;
+
+/** How the verify graphs are built when the option has to build them (prepareSpeculative takes the same): grouped false = the single block graph instead of the groups of blocks (fewer / cheaper graphs to build,
+ *  many more dispatches per pass); lmHead 'input' = EXPERIMENT: the embedding table is bound to the verify lm_head as device tensors instead of being baked into the graph as a second copy of the constants
+ *  (needs the plan's lm_head_input graph; may build or run differently on a device: compare); buildConcurrency = graphs built at the same time (default 1: concurrent session creation hung in the ORT-web experiments). */
+export interface SpeculativeBuildOptions { grouped?: boolean; lmHead?: 'constant' | 'input'; buildConcurrency?: number }
+
+/** llm.prepareSpeculative(): the same choices; onProgress gets { stage: 'speculative', message, loaded, total } after every step, `signal` aborts (the call rejects, nothing is left behind) */
+export interface SpeculativePrepareOptions { rows?: number; grouped?: boolean; lmHead?: 'constant' | 'input'; concurrency?: number; onProgress?: Progress; signal?: AbortSignal }
+/** What prepareSpeculative() did: supported false = nothing was built, `reason` says why; cached true = the graphs of these rows existed already (buildMs 0, graphs []); else buildMs = the wall time of the call and
+ *  graphs = every step with its time: each graph build ('verify c8 head', 'verify c8 block x5', 'verify c8 tail', 'verify c8 lm_head'), 'verify c8 tensors' (activations) and, with lmHead 'input', 'verify c8 lm_head table upload'. */
+export interface SpeculativePrepared { supported: boolean; reason?: string; rows?: number; grouped?: boolean; lmHead?: 'constant' | 'input'; cached: boolean; buildMs: number; graphs: { name: string; ms: number }[] }
 
 export const DEFAULT_SPECULATIVE_ROWS = 8;
 export const DEFAULT_SPECULATIVE_NGRAM = 3;

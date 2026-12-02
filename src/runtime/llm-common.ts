@@ -60,7 +60,9 @@ export interface Stats {
   /** Speculative decoding (generate option `speculative`; absent when it was not asked for): active false = ignored, specNote says why. Per generation: verify rounds, draft tokens proposed / accepted, plain decode steps
    *  (no draft found). decodeSteps / stepMs / steps then count PASSES' tokens as usual: decodeSteps = tokens produced by decode passes (every token but the first), tpotMs = decodeMs / decodeSteps, steps has one entry per
    *  pass (round or plain step) with its token count; tokensPerRound = decodeSteps / (specRounds + specPlainSteps). */
-  specActive?: boolean; specNote?: string; specRows?: number; specRounds?: number; specDrafted?: number; specAccepted?: number; specPlainSteps?: number; tokensPerRound?: number;
+  specActive?: boolean; specNote?: string; specRows?: number;
+  /** what generate() itself had to build for the option: specBuildMs (0 when the verify graphs were prepared before, specPrepared true) and specBuild = every step { name, ms } (graph builds, tensors, table upload) */
+  specPrepared?: boolean; specBuildMs?: number; specBuild?: { name: string; ms: number }[]; specRounds?: number; specDrafted?: number; specAccepted?: number; specPlainSteps?: number; tokensPerRound?: number;
   imageTokens?: number; visionMs?: number; visionBuildMs?: number;   // Qwen3.5 with images: image tokens in the prompt, time of the image tower (inside prefillMs), time spent building the graphs of a grid preset on its first use (inside prefillMs, not in visionMs)
 }
 export const emptyStats = (): Stats => ({ loadMs: 0, buildMs: 0, weightsMs: 0, prefillMs: 0, prefillChunks: 0, promptTokens: 0, decodeSteps: 0, decodeMs: 0, tpotMs: 0, stepMs: [], steps: [], flushes: 0, prefillPlan: [], graphBuilds: [] });

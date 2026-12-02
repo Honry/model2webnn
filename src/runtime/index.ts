@@ -3,7 +3,7 @@ export { LLM, resolveVariant, type LoadOptions, type SessionOptions, type Genera
 export { Gemma4LLM } from './llm-gemma4.js';
 export { Qwen35LLM } from './llm-qwen35.js';
 export { loadModel, type Model } from './model.js';
-export { NgramIndex, pickVerifyRows, DEFAULT_SPECULATIVE_ROWS, DEFAULT_SPECULATIVE_NGRAM, type SpeculativeOptions, type SpeculativeSupport } from './speculative.js';
+export { NgramIndex, pickVerifyRows, DEFAULT_SPECULATIVE_ROWS, DEFAULT_SPECULATIVE_NGRAM, type SpeculativeOptions, type SpeculativeSupport, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeBuildOptions } from './speculative.js';
 export { planPrefill, chooseGrid, describeGrid, expandImageTokens, imageTokenCount, videoTimestamps, videoPromptText, formatSeconds, DETAIL_PATCHES, type Detail, type Grid } from './protocol.js';
 export { VisionTower, prepareImage, prepareVideo, videoFromPixels, withoutPixels, imageKey, videoKeys, videoBudget, videoFramesFor, VIDEO_GROUP_TEXT_TOKENS, pixelsFromRGBA, type PreparedImage, type PreparedVideo } from './vision.js';
 export { buildPrompt, chat, Conversation, countPromptTokens, fillPlaceholders, strftime, tokenizerFromTransformersJs, type ChatOptions, type ConversationOptions, type Tokenizer, type Turn } from './chat.js';

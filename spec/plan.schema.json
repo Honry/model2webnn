@@ -109,6 +109,7 @@
                 "type": "object", "required": ["head", "block", "tail", "lm_head"],
                 "properties": {
                   "head": { "type": "string" }, "block": { "type": "string" }, "tail": { "type": "string" }, "lm_head": { "type": "string" },
+                  "lm_head_input": { "type": "string", "description": "experiment: the same lm_head of C rows with lm_head_weight / lm_head_scale (/ lm_head_zero_point) as graph INPUTS instead of baked constants (the runtime uploads the table once)" },
                   "block_groups": { "type": "object", "description": "number of blocks -> graph with that many verify blocks", "additionalProperties": { "type": "string" } }
                 }
               }

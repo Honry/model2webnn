@@ -299,6 +299,177 @@ describe('speculative decoding is ignored where it does not apply', () => {
   });
 });
 
+describe('prepareSpeculative: build exactly the verify graphs that are dispatched, once, and say what it cost', () => {
+  afterEach(() => vi.restoreAllMocks());
+  /** MLGraphBuilder.build() calls since the call: the mock builder, counted */
+  function countBuilds() {
+    const Base = (globalThis as any).MLGraphBuilder, counter = { builds: 0, concurrent: 0, peak: 0 };
+    (globalThis as any).MLGraphBuilder = class extends Base {
+      async build(outputs: any) { counter.builds++; counter.concurrent++; counter.peak = Math.max(counter.peak, counter.concurrent); await new Promise((r) => setTimeout(r, 2)); try { return await super.build(outputs); } finally { counter.concurrent--; } }
+    };
+    return counter;
+  }
+  const names = (r: { graphs: { name: string }[] }) => r.graphs.map((g) => g.name);
+
+  it('builds head, tail, lm_head and the single block (groups of 1), nothing for other row counts; the report lists every step with its time', async () => {
+    const { llm } = await load();
+    const counter = countBuilds(), events: any[] = [];
+    const result = await llm.prepareSpeculative({ onProgress: (e) => events.push(e) });
+    expect(result).toMatchObject({ supported: true, rows: 8, grouped: false, lmHead: 'constant', cached: false });
+    expect(names(result)).toEqual(['verify c8 head', 'verify c8 block', 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
+    expect(counter.builds).toBe(4);
+    expect(result.graphs.every((g) => g.ms >= 0)).toBe(true);
+    expect(result.buildMs).toBeGreaterThanOrEqual(result.graphs.reduce((a, g) => a + g.ms, 0) - 1);
+    expect([...internals(llm).verifySets.keys()]).toEqual([8]);
+    const progress = events.filter((e) => e.stage === 'speculative');
+    expect(progress.length).toBe(events.length);
+    expect(progress[0]).toMatchObject({ loaded: 0, total: 5 });
+    expect(progress.map((e) => e.loaded)).toEqual([...progress.map((e) => e.loaded)].sort((a, b) => a - b));
+    expect(progress[progress.length - 1]).toMatchObject({ message: 'ready', loaded: 5, total: 5 });
+    expect(progress.filter((e) => /^built /.test(e.message)).length).toBe(4);
+  });
+
+  it('with groups of 2 blocks: the group graph and not the single block', async () => {
+    const { llm } = await load({ blocksPerGraph: 2 });
+    const counter = countBuilds();
+    const result = await llm.prepareSpeculative({ rows: 4 });
+    expect(result).toMatchObject({ rows: 4, grouped: true });
+    expect(names(result)).toEqual(['verify c4 head', 'verify c4 block x2', 'verify c4 tail', 'verify c4 lm_head', 'verify c4 tensors']);
+    expect(counter.builds).toBe(4);
+    expect([...internals(llm).verifySets.keys()]).toEqual([4]);
+  });
+
+  it('is idempotent; generate after prepare builds nothing new and reports specPrepared; every graph that was built is dispatched', async () => {
+    const { llm, context } = await load({ blocksPerGraph: 2 });
+    install(llm, context, { n: prompt.length, at });
+    const first = await llm.prepareSpeculative();
+    const counter = countBuilds();
+    const again = await llm.prepareSpeculative({ rows: 8 });
+    expect(again).toMatchObject({ supported: true, rows: 8, cached: true, buildMs: 0, graphs: [] });
+    const out = await generate(llm, prompt, { maxNewTokens: answer.length, speculative: { method: 'lookup' } });
+    expect(counter.builds).toBe(0);
+    expect(out).toEqual(answer);
+    expect(llm.stats).toMatchObject({ specActive: true, specPrepared: true, specBuildMs: 0, specBuild: [] });
+    const set = internals(llm).verifySets.get(8), used = new Set(context.dispatches.map((d: any) => d.graph));
+    for (const graph of [set.head.graph, set.tail.graph, set.lmHead.graph, ...[...set.groups.values()].map((g: any) => g.graph)]) expect(used.has(graph)).toBe(true);
+    expect(set.block).toBeNull();
+    expect(first.graphs.length).toBe(5);
+  });
+
+  it('generate without prepare builds the same set itself and says so in the stats', async () => {
+    const { llm, context } = await load({ blocksPerGraph: 2 });
+    install(llm, context, { n: prompt.length, at });
+    const counter = countBuilds(), events: any[] = [];
+    await generate(llm, prompt, { maxNewTokens: 20, speculative: { method: 'lookup' }, onProgress: (e) => events.push(e) });
+    expect(counter.builds).toBe(4);
+    expect(llm.stats).toMatchObject({ specActive: true, specPrepared: false });
+    expect(llm.stats.specBuildMs).toBeGreaterThan(0);
+    expect((llm.stats.specBuild as any[]).map((g) => g.name)).toEqual(['verify c8 head', 'verify c8 block x2', 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
+    expect(events.some((e) => e.stage === 'speculative' && e.message === 'ready')).toBe(true);
+    expect(events.some((e) => e.stage === 'prefill')).toBe(true);
+    await generate(llm, prompt, { maxNewTokens: 20, speculative: { method: 'lookup' } });   // the second answer builds nothing
+    expect(counter.builds).toBe(4);
+    expect(llm.stats).toMatchObject({ specPrepared: true, specBuildMs: 0 });
+  });
+
+  it('grouped: false builds the single block instead of the groups and gives the same answer', async () => {
+    const grouped = await load({ blocksPerGraph: 2 }), single = await load({ blocksPerGraph: 2 });
+    install(grouped.llm, grouped.context, { n: prompt.length, at }); install(single.llm, single.context, { n: prompt.length, at });
+    const result = await single.llm.prepareSpeculative({ grouped: false });
+    expect(result.grouped).toBe(false);
+    expect(names(result)).toContain('verify c8 block');
+    expect(names(result)).not.toContain('verify c8 block x2');
+    const a = await generate(grouped.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup' } }), b = await generate(single.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup' } });
+    expect(b).toEqual(a);
+    expect(single.context.dispatches.some((d: any) => d.graph === internals(single.llm).verifySets.get(8).block.graph)).toBe(true);
+  });
+
+  it("lmHead 'input' (experiment): the embedding table goes to device tensors bound to the verify lm_head, same answer", async () => {
+    const baked = await load(), input = await load();
+    install(baked.llm, baked.context, { n: prompt.length, at }); install(input.llm, input.context, { n: prompt.length, at });
+    const result = await input.llm.prepareSpeculative({ lmHead: 'input' });
+    expect(result).toMatchObject({ lmHead: 'input' });
+    expect(names(result)).toEqual(['verify c8 head', 'verify c8 block', 'verify c8 tail', 'verify c8 lm_head (table as input)', 'verify c8 tensors', 'verify c8 lm_head table upload']);
+    const set = internals(input.llm).verifySets.get(8);
+    expect(Object.keys(set.lmWeights)).toEqual(['lm_head_weight', 'lm_head_scale']);
+    expect(set.lmWeights.lm_head_weight.dataType).toBe('int8');
+    expect(input.context.writes.some((w) => w.tensor === set.lmWeights.lm_head_weight)).toBe(true);
+    const a = await generate(baked.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup' } }), b = await generate(input.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup' } });
+    expect(b).toEqual(a);
+    expect(input.context.dispatches.some((d: any) => d.graph === set.lmHead.graph && d.inputs.lm_head_weight === set.lmWeights.lm_head_weight)).toBe(true);
+  });
+
+  it('concurrency: the same graphs, built several at a time; the default is one at a time', async () => {
+    const one = await load({ blocksPerGraph: 2 }), many = await load({ blocksPerGraph: 2 }), defaulted = await load({ blocksPerGraph: 2 });
+    const sequential = await one.llm.prepareSpeculative();
+    const counter = countBuilds();
+    const parallel = await many.llm.prepareSpeculative({ concurrency: 3 });
+    expect(counter.builds).toBe(4);
+    expect(counter.peak).toBeGreaterThan(1);
+    expect(names(parallel).sort()).toEqual(names(sequential).sort());
+    install(many.llm, many.context, { n: prompt.length, at });
+    expect(await generate(many.llm, prompt, { maxNewTokens: answer.length, speculative: { method: 'lookup' } })).toEqual(answer);
+    counter.peak = 0;
+    await defaulted.llm.prepareSpeculative();
+    expect(counter.peak).toBe(1);
+  });
+
+  it('abort and failure leave nothing behind; a later prepare works', async () => {
+    const { llm, context } = await load();
+    const state = internals(llm), tensors = () => state.stateTensors.length, graphs = () => state.builtGraphs.length, before = { tensors: tensors(), graphs: graphs(), created: context.tensors.length };
+    const aborted = new AbortController();
+    aborted.abort(new Error('stopped by the page'));
+    await expect(llm.prepareSpeculative({ signal: aborted.signal })).rejects.toThrow(/stopped by the page/);
+    const midway = new AbortController();
+    await expect(llm.prepareSpeculative({ signal: midway.signal, onProgress: (e) => { if (/^built verify c8 head/.test(e.message ?? '')) midway.abort(new Error('midway')); } })).rejects.toThrow(/midway/);
+    expect(state.verifySets.size).toBe(0);
+    expect([tensors(), graphs()]).toEqual([before.tensors, before.graphs]);
+    expect(context.tensors.slice(before.created).every((t) => t.destroyed)).toBe(true);
+    // a failure while the table is uploaded: the graphs and the tensors of the unfinished set are released
+    const write = context.writeTensor.bind(context);
+    context.writeTensor = (t: any, d: any) => { if (t.dataType === 'int8') throw new Error('upload failed'); write(t, d); };
+    const mark = context.tensors.length;
+    await expect(llm.prepareSpeculative({ lmHead: 'input' })).rejects.toThrow(/upload failed/);
+    expect([tensors(), graphs(), state.verifySets.size]).toEqual([before.tensors, before.graphs, 0]);
+    expect(context.tensors.slice(mark).every((t) => t.destroyed)).toBe(true);
+    context.writeTensor = write;
+    expect((await llm.prepareSpeculative()).cached).toBe(false);
+    expect(state.verifySets.size).toBe(1);
+  });
+
+  it('reconfigure() releases the verify graphs; they are built again when needed', async () => {
+    const { llm } = await load();
+    await llm.prepareSpeculative();
+    const set = internals(llm).verifySets.get(8);
+    await llm.reconfigure({ chunkSize: 16 });
+    expect(internals(llm).verifySets.size).toBe(0);
+    expect(set.head.graph.destroyed).toBe(true);
+    expect((await llm.prepareSpeculative()).cached).toBe(false);
+  });
+
+  it('where the option does not apply the result says so and nothing is built', async () => {
+    const onehot = await load({ variant: 'onehot-float32' });
+    const window = await LLM.load(sourceOf(new URL('../../tests/golden/tiny-window-package/', import.meta.url), 'w'), { context: new MockContext(), cache: false, chunkSize: 16 });
+    const qwen = await Qwen35LLM.load(sourceOf(new URL('../../tests/golden/tiny-qwen35-package/', import.meta.url), 'q'), { context: new MockContext(), cache: false, blocksPerGraph: 1 });
+    const gemma = await Gemma4LLM.load(sourceOf(new URL('../../tests/golden/tiny-gemma4-package/', import.meta.url), 'g'), { context: new MockContext(), cache: false, blocksPerGraph: 1 });
+    const counter = countBuilds();   // after the loads (every load installs a fresh mock builder)
+    expect(await onehot.llm.prepareSpeculative()).toEqual({ supported: false, reason: expect.stringMatching(/staged KV protocol/), cached: false, buildMs: 0, graphs: [] });
+    expect((await window.prepareSpeculative()).reason).toMatch(/no verify graphs/);
+    expect(await qwen.prepareSpeculative()).toMatchObject({ supported: false, reason: expect.stringMatching(/Qwen3.5/), buildMs: 0, graphs: [] });
+    expect((await gemma.prepareSpeculative()).supported).toBe(false);
+    expect(counter.builds).toBe(0);
+  });
+
+  it('is refused while a generation runs', async () => {
+    const { llm, context } = await load();
+    install(llm, context, { n: prompt.length, at });
+    const iterator = llm.generate(prompt, { maxNewTokens: 5, stopTokens: [], temperature: 0 });
+    await iterator.next();
+    await expect(llm.prepareSpeculative()).rejects.toThrow(/generation is running/);
+    for await (const _ of iterator) void _;
+  });
+});
+
 // REAL packages on the mock (all their graphs, 36 / 28 layers, the groups of 5 blocks, staging 32 rows): a few hundred steps with the option on and off. Skipped when a package or its verify graphs are missing.
 const root = path.resolve(__dirname, '../../python/_out');
 for (const name of ['qwen3-4b-pkg-i8', 'aion-2.3b-i8']) {
@@ -313,6 +484,8 @@ for (const name of ['qwen3-4b-pkg-i8', 'aion-2.3b-i8']) {
       const vocab = llm.pkg.model.vocab, Vp = llm.pkg.model.vocab_padded;
       expect(llm.speculativeSupport().supported).toBe(true);
       expect(llm.groupSize).toBeGreaterThan(1);
+      const prepared = await llm.prepareSpeculative();   // exactly what the chain dispatches: head, the groups of 5 blocks (Aion: and the group of the remaining 2), tail, lm_head of 8 rows; no single block
+      expect(prepared.graphs.map((g: { name: string }) => g.name)).toEqual(['verify c8 head', 'verify c8 block x5', ...(name.startsWith('aion') ? ['verify c8 block x2'] : []), 'verify c8 tail', 'verify c8 lm_head', 'verify c8 tensors']);
       let state = 7;
       const rand = () => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return state / 2 ** 32; };
       const prompt = Array.from({ length: 300 }, () => 100 + Math.floor(rand() * 5000));

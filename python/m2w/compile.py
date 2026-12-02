@@ -163,12 +163,13 @@ def verify_variants(variants, verify_rows) -> list:
 
 
 def write_verify_graphs(spec: arch.ModelSpec, vopt: D.GraphOptions, table: dict, emit, max_lengths, verify_rows, blocks_per_graph, per_block: bool) -> None:
-    """table["verify"][max length][C] = the verify graphs of C rows (speculative decoding, docs/models/speculative-decoding.md): head / block / tail (ALL C rows) / lm_head (C rows) / block_groups: the
+    """table["verify"][max length][C] = the verify graphs of C rows (speculative decoding, docs/models/speculative-decoding.md): head / block / tail (ALL C rows) / lm_head (C rows, the embedding table baked as constants) / lm_head_input (the same with the table as graph inputs: an experiment) / block_groups: the
     graphs of a decode step with S = C rows, a read-only main cache, the rows written into the staging buffer (GraphOptions.staged_verify)."""
     dims = spec.decoder_dims()
     counts = lambda k: sorted({k, (spec.num_layers - 1) % k} - {0})   # noqa: E731
     vopt = D.with_options(vopt, staged_verify=True)
     lm_heads = {C: emit(D.build_lm_head_graph(dims, vopt, rows=C, name=f"verify_lm_head_C{C}")) for C in verify_rows}
+    lm_heads_input = {C: emit(D.build_lm_head_graph(dims, vopt, rows=C, weight_mode="input", name=f"verify_lm_head_input_C{C}")) for C in verify_rows}   # EXPERIMENT: the table as graph inputs, not baked constants
     table["verify"] = {}
     for L in max_lengths:
         past = L - 1
@@ -176,7 +177,7 @@ def write_verify_graphs(spec: arch.ModelSpec, vopt: D.GraphOptions, table: dict,
         for C in verify_rows:
             entry = {"head": emit(D.build_head_graph(dims, vopt, seq=C, past_len=past, name=f"verify_head_L{L}_C{C}")),
                      "block": emit(D.build_block_graph(dims, vopt, seq=C, past_len=past, name=f"verify_block_L{L}_C{C}")),
-                     "tail": emit(D.build_tail_graph(dims, vopt, seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C], "block_groups": {}}
+                     "tail": emit(D.build_tail_graph(dims, vopt, seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C], "lm_head_input": lm_heads_input[C], "block_groups": {}}
             for k in blocks_per_graph:
                 if k > 1:
                     for count in counts(k):

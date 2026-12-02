@@ -72,7 +72,7 @@ def test_the_tiny_package_has_verify_graphs_for_its_staged_variants():
     for variant, table in PLAN["graphs"].items():
         assert ("verify" in table) == (variant in PLAN["speculative"]["variants"]), variant
     entry = PLAN["graphs"]["staged-r8-float32"]["verify"][str(MAX_LENGTH)]["8"]
-    assert set(entry) == {"head", "block", "tail", "lm_head", "block_groups"} and (GOLDEN / entry["tail"]).exists()
+    assert set(entry) == {"head", "block", "tail", "lm_head", "lm_head_input", "block_groups"} and (GOLDEN / entry["tail"]).exists()
 
 
 def test_verify_graph_shapes():
@@ -83,6 +83,8 @@ def test_verify_graph_shapes():
     assert block.inputs["staging_row_selector"].shape == (1, 1, 8, 4) and block.inputs["attention_mask"].shape == (1, 1, 4, MAX_LENGTH - 1 + 8)
     assert block.inputs["past_key"].shape[2] == MAX_LENGTH - 1 and block.values[block.outputs["updated_key"]].shape[2] == 8   # the staging buffer comes back, the main cache is read-only
     assert tail.values[tail.outputs["final_hidden_states"]].shape == (1, 4, SPEC.hidden)
+    table = serialize.load(GOLDEN / entry["lm_head_input"])   # the experiment: the embedding table as graph inputs instead of baked constants
+    assert {"lm_head_weight", "lm_head_scale"} <= set(table.inputs) and "lm_head_weight" not in lm.inputs
     assert lm.inputs["final_hidden_states"].shape == (1, 4, SPEC.hidden) and lm.values[lm.outputs["logits"]].shape == (1, 4, SPEC.vocab_padded)
 
 
