@@ -7,6 +7,7 @@ import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversat
 
 import { withTechnical, approxWords } from "./plain-text.js?v=6";
 import { alignGroups, usesConversation } from "./turn-script.js?v=7";
+import { specTurnText } from "./spec-text.js?v=1";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);
@@ -254,7 +255,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         let endedBy = null;
         for (let attempt = 0; ; attempt++) {
             try {
-                for await (const token of llm.generate(ids, { maxNewTokens, images, videos, ...(quiet || options.reuse === false ? { reuse: false } : {}), signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
+                for await (const token of llm.generate(ids, { maxNewTokens, images, videos, ...(quiet || options.reuse === false ? { reuse: false } : {}), ...(options.speculative ? { speculative: options.speculative } : {}), signal: options.signal, onProgress: quiet ? undefined : report, ...samplingFromUrl(), ...(options.sampling ?? {}) })) {
                     if (stop.has(token)) { endedBy = token; break; }
                     generated.push(token);
                     if (generated.length === 1) options.onFirstToken?.({ prefillMs: llm.stats.prefillMs, visionMs: llm.stats.visionMs ?? 0 });   // the runtime has set the prefill time (vision encode included) before it yields the first token
@@ -275,7 +276,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
             conversation.commit(ids, endedBy === null ? generated : [...generated, endedBy]);
             groups.push(continued ? [turns[turns.length - 1].id] : turns.map((turn) => turn.id));   // one Conversation turn: this page turn, or (rendered from text) the whole history with it
         }
-        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, reusedTokens: llm.stats.reusedTokens ?? 0, cachedTokens: llm.stats.cachedTokens ?? 0, prefillTokens: llm.stats.prefillTokens ?? total, reuse: !(quiet || options.reuse === false), continued, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
+        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, reusedTokens: llm.stats.reusedTokens ?? 0, cachedTokens: llm.stats.cachedTokens ?? 0, prefillTokens: llm.stats.prefillTokens ?? total, reuse: !(quiet || options.reuse === false), continued, spec: llm.stats.specActive === undefined ? undefined : { active: llm.stats.specActive, note: llm.stats.specNote, rows: llm.stats.specRows, rounds: llm.stats.specRounds, drafted: llm.stats.specDrafted, accepted: llm.stats.specAccepted, plainSteps: llm.stats.specPlainSteps, tokensPerRound: llm.stats.tokensPerRound }, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
         if (stopped && !generated.length) {   // stopped during the prefill: no tokens, nothing to report but the prompt
             log("generation_stopped", `Generation stopped during the prefill after ${seconds(performance.now() - start)}`, { max_length: session.maxLength, prompt_tokens: total });
             setStatus("ready");
@@ -283,26 +284,29 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         }
         const inferenceMs = performance.now() - start, s = llm.stats, steps = s.steps;
         const prefillPlan = s.prefillPlan?.length ? s.prefillPlan : plan, reusedNow = s.reusedTokens ?? 0, prefilledNow = s.prefillTokens ?? total, reuseText = reusedNow > 0 ? `, reused ${reusedNow} of ${total} prompt tokens (prefilled ${prefilledNow})` : options.reuse === false ? ", cache reuse off" : "";
-        const avg = (key) => (steps.length ? steps.reduce((sum, step) => sum + step[key], 0) / steps.length : 0);
-        const tpot = avg("totalMs"), tps = tpot ? 1000 / tpot : 0, prefillMs = s.prefillMs;
+        // per TOKEN: with speculative decoding a pass (a verify round) yields several tokens (steps[i].tokens), so the per-pass numbers are divided by the tokens, as the plain steps (1 token) always were
+        const tokensOfSteps = steps.reduce((sum, step) => sum + (step.tokens ?? 1), 0);
+        const avg = (key) => (tokensOfSteps ? steps.reduce((sum, step) => sum + step[key], 0) / tokensOfSteps : 0);
+        const tpot = summary.spec?.active ? s.tpotMs : avg("totalMs"), tps = tpot ? 1000 / tpot : 0, prefillMs = s.prefillMs;
         const dispatches = 1 + Math.ceil((pkg.model.num_layers - 1) / session.blocksPerGraph) + 2, kv = session.variant.kv_style === "staged" ? `KV staged ${session.variant.staging_rows}` : `KV ${session.variant.kv_style}`;
         setCell("sum-build", seconds(session.buildMs), "graph build of this session (all graphs of the package variant)");
         setCell("sum-prefill", seconds(prefillMs), `${total} prompt tokens${reusedNow > 0 ? `, ${reusedNow} reused, ${prefilledNow} prefilled in` : " in"} ${prefillPlan.length} chunk(s): ${prefillPlan.join("+")}${images.length || videos.length ? `; image tower ${seconds(llm.stats.visionMs ?? 0)}${llm.stats.visionBuildMs ? ` + graph build ${seconds(llm.stats.visionBuildMs)}` : ""} (inside)` : ""}`);
         setCell("sum-decode", `${rounded(tpot)} ms/token`, `${rounded(tps)} tokens/s over ${steps.length} decode steps`);
         setCell("sum-inference", seconds(inferenceMs));
         setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", `${total} prompt tokens · ${prefillPlan.length} chunk${prefillPlan.length > 1 ? "s" : ""}`);
-        setMetric("metric-tpot", rounded(tpot), "ms/token", `${steps.length} decode steps · ${dispatches} dispatches per step`);
+        setMetric("metric-tpot", rounded(tpot), "ms/token", summary.spec?.active ? `${steps.length} passes for ${tokensOfSteps} tokens · ${dispatches} dispatches per pass` : `${steps.length} decode steps · ${dispatches} dispatches per step`);
         setMetric("metric-tps", rounded(tps), "tokens/s", `${kv} · blocks/graph ${session.blocksPerGraph} · ${s.flushes} flushes`);
         byId("summaryLine").textContent = `max length ${session.maxLength} · prompt ${total} tokens · ${generated.length} generated · total inference ${seconds(inferenceMs)}${stopped ? " · stopped" : ""}`;
-        fillTimingTable([
+        const perToken = summary.spec?.active ? " With speculative decoding on, this is the average per token (one pass produces several)." : "", withSpecTip = (rows) => rows.map(([name, value, tip, kind]) => [name, value, tip + perToken, kind]);
+        fillTimingTable(withSpecTip([
             ["Host: inputs", rounded(avg("hostMs")), "JavaScript work before the dispatches: writing the step inputs (embedding row, RoPE tables, masks, selectors)", "host"],
             ["Enqueue", rounded(avg("enqueueMs")), `${dispatches} dispatches queued per step (a flush of the staging buffer counts here when due)`, "enqueue"],
             ["Device wait", rounded(avg("waitMs")), "read logits: time until the device finished the whole chain", "device"],
             ["Host: sampling", rounded(avg("samplingMs")), `${pkg.plan.recommended?.sampling ? "temperature / top-k / top-p sampling" : "argmax"} over ${pkg.model.vocab} logits`, "sample"],
             ["Total = TPOT", rounded(tpot), "time per generated token", "total"],
-        ]);
+        ]));
         const first = s.stepMs.slice(0, 4).map(rounded).join(", ");
-        log("generation_finished", `Generated ${generated.length} tokens: TTFT ${seconds(prefillMs)}, TPOT ${rounded(tpot)} ms/token (${rounded(tps)} tokens/s)${reuseText}; first decode steps ms: ${first}${stopped ? " (stopped)" : ""}`,
+        log("generation_finished", `Generated ${generated.length} tokens: TTFT ${seconds(prefillMs)}, TPOT ${rounded(tpot)} ms/token (${rounded(tps)} tokens/s)${reuseText}${summary.spec?.active ? `, ${specTurnText(summary.spec)}` : ""}; first decode steps ms: ${first}${stopped ? " (stopped)" : ""}`,
             { ...(images.length ? { image_tokens: llm.stats.imageTokens, vision_ms: Math.round(llm.stats.visionMs ?? 0), vision_build_ms: Math.round(llm.stats.visionBuildMs ?? 0), grid: imageInfos[0].grid, detail: imageInfos[0].detail, preprocess_ms: Math.round(imageInfos[0].preprocessMs) } : {}), max_length: session.maxLength, prefill_chunk_size: session.chunkSize, prefill_plan: prefillPlan, variant: session.variant.id, prompt_tokens: total, reused_tokens: reusedNow, prefilled_tokens: prefilledNow, cache_reuse: options.reuse !== false, prefill_chunks: prefillPlan.length, ttft_ms: Math.round(prefillMs), tpot_ms: rounded(tpot),
               tokens_per_second: rounded(tps), decode_steps: steps.length, inference_ms: Math.round(inferenceMs), generated_token_ids: generated, text: answer, kv_flushes: s.flushes, package: url, ...(stopped ? { stopped: true } : {}) });
         setStatus("ready");
@@ -312,6 +316,8 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
 
     return {
         getSession, currentSession: () => current, generate, sharedBuildMs: 0, pkg,
+        /** can the loaded session run speculative decoding? { supported, rows, reason? } (null before the first load) */
+        speculativeSupport: () => llm?.speculativeSupport?.() ?? null,
         /** a new chat, or anything that makes the cache useless: forget the conversation and the KV cache */
         resetConversation,
         /** the image tower of the loaded model (null before the first load or without one): grids, chooseGrid(w, h, detail), ensure(grid) builds the graphs of a preset ahead of its first use */

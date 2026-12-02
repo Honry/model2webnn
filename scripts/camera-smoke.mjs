@@ -1,7 +1,7 @@
 // Smoke scenarios of the camera and the live view of bench/raw/chat.html with a FAKE camera (headless Chrome: --use-fake-ui-for-media-stream --use-fake-device-for-media-stream), on the tiny Qwen3.5 package
 // with the mock WebNN context of scripts/page-smoke.mjs (answers are meaningless; what is checked is that the page logic runs: no exception, the right state after every step).
 //
-//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, placeholder, auto-armed, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
+//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, placeholder, spec-on, spec-unsupported, auto-armed, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
 // Every scenario runs in its own browser through page-smoke.mjs (--eval) and prints PASS / FAIL lines; the exit code is 1 when a check failed or the page reported a browser error.
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -35,6 +35,30 @@ const SCENARIOS = {
     check("the question with the frame is answered", document.querySelectorAll(".msg.assistant").length === 1 && document.querySelector(".msg.user .attached") !== null);
     g("camClose").click(); await sleep(300);
     check("the camera closes", g("camDock").hidden);
+    return finish();`,
+  // speculative decoding on a package that can do it (the tiny hybrid package has verify graphs): the control, the numbers under the answer, the Details rows
+  'spec-on': `
+    const group = () => g("specSelect").nextElementSibling;
+    check("the control is enabled and set to Prompt lookup by spec=lookup", !g("specSelect").disabled && g("specSelect").value === "lookup" && g("specNote").hidden, g("specNote").textContent);
+    g("prompt").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await sleep(500); await idle();
+    const line = document.querySelector(".msg.assistant .meta")?.innerText ?? "";
+    check("the line under the answer has the speculative numbers", line.includes("tokens per round"), line);
+    check("Details: speculative decoding on", g("sum-spec").textContent === "on", g("sum-spec").textContent);
+    check("Details: the rate rows are shown", !g("row-spec-rate").hidden && /^[0-9.]+$/.test(g("sum-spec-rate").textContent) && g("sum-spec-accept").textContent.includes("/") && !g("row-spec-plain").hidden, g("sum-spec-rate").textContent + " | " + g("sum-spec-accept").textContent + " | " + g("sum-spec-plain").textContent);
+    const rows = [...document.querySelectorAll("#timingTable tr")].slice(1).map((r) => r.cells[1].textContent);
+    check("the per-token breakdown table has numbers", rows.length === 5 && rows.every((v) => Number.isFinite(+v)), rows.join(","));
+    check("the log has the A/B line with spec", g("log").textContent.includes("turn 1/1") || g("log").textContent.includes("spec: "), "");
+    g("specSelect").value = "off"; g("specSelect").dispatchEvent(new Event("change"));
+    g("prompt").value = "again"; g("prompt").dispatchEvent(new Event("input")); g("runButton").click(); await sleep(500); await idle();
+    check("Off: no speculative numbers and the row says off", g("sum-spec").textContent === "off" && g("row-spec-rate").hidden, g("sum-spec").textContent);
+    return finish();`,
+  // a model that cannot do it: the control is greyed out with the plain reason, the option is not passed
+  'spec-unsupported': `
+    check("the control is disabled", g("specSelect").disabled);
+    check("the plain reason is shown", !g("specNote").hidden && g("specNote").textContent === "This model does not support it yet.", g("specNote").textContent);
+    g("prompt").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await sleep(500); await idle();
+    check("the answer has no speculative numbers", !/tokens per round/.test(document.querySelector(".msg.assistant .meta")?.innerText ?? ""));
+    check("Details: not used with the reason", g("sum-spec").textContent === "not used (This model does not support it yet.)", g("sum-spec").textContent);
     return finish();`,
   // the default prompt is the grey placeholder of the empty box; Send / Enter on the empty box sends it
   placeholder: `
@@ -160,7 +184,8 @@ const SCENARIOS = {
     check("the live view paused for the message", ["paused", "idle"].includes(loopState()), loopState());
     return finish();`,
 };
-const URLS = { 'live-url': `${BASE}&camera=live`, 'camera-url': `${BASE}&camera=1`, 'speed-url': `${BASE}&camera=live&liveSpeed=fast`, snapshot: BASE };
+const SPEC = 'bench/raw/chat.html?model=tiny-pkg&dev=1&maxLength=128&chunk=16&maxNewTokens=8&temperature=0&spec=lookup';
+const URLS = { 'spec-on': SPEC, 'spec-unsupported': `${BASE}&spec=lookup`, 'live-url': `${BASE}&camera=live`, 'camera-url': `${BASE}&camera=1`, 'speed-url': `${BASE}&camera=live&liveSpeed=fast`, snapshot: BASE };
 
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENARIOS);
 let failed = false;

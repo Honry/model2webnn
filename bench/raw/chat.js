@@ -27,6 +27,8 @@
 //   video=<url, relative to this page or absolute>   a video attached to the message (packages with video input: Qwen3.5 with an image tower; e.g. video=samples/sample-squares.webm)   videoFps=0.5|1|2   frames per second of the clip that are sampled (default 1)
 //   reuse=0   do not reuse the KV cache across turns (default: on; packages with a chat format: every turn prefills only what is new)   turns=<n>   with autoRun: after the first answer send n - 1 scripted follow-ups (one after the other)
 //   followups=<message 1>|<message 2>|...   the follow-up messages (default texts when only turns is given); every turn logs "turn i/n: TTFT .. · tokens/s · prompt .. (reused .., prefilled ..) + output .." in the result block
+//   promptInstruction=<text>   with promptFile: the instruction written after the file text (default: Summarize the text above in two sentences.)
+//   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; needs a package built with verify graphs and the staged KV update)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
 //   system=<text>   a system prompt for the whole conversation (packages with a chat format)   question=<text>   the message in the box   image=<url>   a picture attached to it (packages with an image tower)   detail=auto|low|high
 //   prompt=...  |  promptFile=long-prompt.txt&promptChars=N (the first N characters of a text file + an instruction)     autoRun|auto = 1 (load immediately, generate once, finish; otherwise the page waits for the "Load model" button)
 //   kvStyle=staged (default: decode updates a small staging buffer, flushed into the main cache every stagingRows=64 steps) | onehot (whole-cache update) | scatterND (in-graph KV update as scatterND, value cache in natural layout)   kvInPlace=1 (KV update writes into the tensor it reads, no second cache)   tag=<label for the result file>     parallelDownloads=6 (weight files downloaded at the same time into the OPFS cache)
@@ -35,7 +37,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=22";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=23";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -49,6 +51,7 @@ import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
+import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText } from "./spec-text.js?v=1";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=13";
@@ -1108,7 +1111,7 @@ async function run() {
                 lock: (width, height, detail) => { const grid = chooseGrid(attachments.presets, width, height, visionSpec.patch_size, detail); return { grid, tokens: imageTokenCount(grid, visionSpec.merge_size) }; },
                 prepare: (grid) => model.vision.ensure(grid),   // the vision graphs of the locked grid are built now, not at the first frame
                 ask: ({ frame, grid, detail, maxNewTokens, instruction, signal, onText }) => model.generate(model.currentSession(), instruction, maxNewTokens, { turns: [{ user: instruction, images: 1 }], images: [{ source: frame.image, name: "camera", detail, grid }],
-                    system, sampling: greedyBox.checked ? { temperature: 0 } : undefined, signal, onText: (text) => onText(text), quiet: true }),
+                    system, sampling: greedyBox.checked ? { temperature: 0 } : undefined, signal, onText: (text) => onText(text), quiet: true, speculative: specOption() }),
                 setStatus: (text) => setStatus(text),
                 notify: (text, warn) => { if (warn) setHint(text, true); else conversation.addNotice(text); },
                 addNote: (text, time) => { const note = conversation.addAssistant(); note.view.set(text); note.view.flush(); note.setMeta([{ label: `live caption ${time}`, kind: "tokens", tip: "A caption of the live view that you added to the chat. It is not part of the conversation the model reads." }]); },
@@ -1226,7 +1229,7 @@ async function run() {
         const text = await (await fetch(query.get("promptFile"))).text();
         promptBox.value = `${text.slice(0, +query.get("promptChars") || text.length)}
 
-Summarize the text above in two sentences.`; presetSelect.value = "custom";
+${query.get("promptInstruction") ?? "Summarize the text above in two sentences."}`; presetSelect.value = "custom";
     } else if (query.get("prompt")) { promptBox.value = query.get("prompt"); presetSelect.value = "custom"; }
     else { presetSelect.value = "custom"; }   // no text given: the default prompt is the grey placeholder of the empty box (Send / Enter on it sends the example), not text to delete
     if (query.get("question")) { promptBox.value = query.get("question"); presetSelect.value = "custom"; }   // question=<text> (the picture question of the old Vision tab) is the message
@@ -1248,6 +1251,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     let activeBubble = null;
     const onProgress = (p) => {   // the runtime's events: while a message is answered the prefill and the first use of a picture grid go to its bubble, everything else to the load bars
         if (p.stage === "begin") { progressUi.begin(p.fresh); return; }
+        if (p.stage === "build" && /^speculative verify/.test(p.message ?? "")) { activeBubble?.setProgress({ label: "Preparing speculative decoding…", fraction: null }); return; }   // the first use builds the verify graphs: say it in words, never as a load step
         const visionBuild = p.stage === "build" && /^build vision/.test(p.message ?? "");
         if (activeBubble && p.stage === "prefill") { activeBubble.setProgress(p.total > 1 ? { label: `Reading the prompt · ${p.loaded} / ${p.total}`, fraction: p.loaded / p.total } : { label: "Reading the prompt…", fraction: null }); return; }
         if (activeBubble && p.stage === "video") {   // the image tower runs once per temporal group: "video 1 of 2: group 3 of 8" (loaded = groups done of all videos)
@@ -1484,6 +1488,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         set("blocksPerGraph", options.blocksPerGraph, options.blocksPerGraph > 1); set("prefillBlocksPerGraph", options.prefillBlocksPerGraph, options.prefillBlocksPerGraph > 0);
         set("prefillChunkSizes", options.chunkSizes.join(","), options.chunkSizes.length > 1); set("computeType", options.computeType, options.computeType !== "float32");
         set("detail", attachments?.detail, attachments && attachments.detail !== "auto");
+        set("spec", query.get("spec") && byId("specSelect").disabled ? query.get("spec") : byId("specSelect").value, byId("specSelect").disabled ? !!query.get("spec") : byId("specSelect").value !== "off");   // an unsupported model keeps what the URL asked
         history.replaceState(null, "", url);
     };
     optionControls.forEach((control) => control.addEventListener("change", () => { updateOptionControls(); syncUrl(); }));
@@ -1502,6 +1507,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             if (!model) model = packageMode ? await loadPackageModel({ byId, log, setStatus, setCell, setMetric, fillTimingTable, seconds, rounded, progress: onProgress }, { url: packageEntry.url, deviceType, vision: attachments ? visionSetting() : null })
                 : await loadSharedModel();             // first time: tokenizer, weights, lm_head graph
             const session = await model.getSession(maxLength, chunkSize, options);   // builds the max-length / chunk-size / session-option specific graphs + KV cache
+            refreshSpec();
             if (!firstLoad && session !== previousSession) resetResults();   // another session: the numbers of the old one do not stay
             if (packageMode) updatePipelineSession(byId("pipelineBody"), packagePeek, { blocksPerGraph: session.blocksPerGraph, prefillBlocksPerGraph: session.prefillBlocksPerGraph, kvStyle: session.variant?.kv_style, stagingRows: session.variant?.staging_rows });
             else { byId("flushRow").style.display = stagedKv ? "" : "none"; byId("stagingRowsLabel").textContent = stagingRows; }   // the flush box of the pipeline exists for the staged KV cache only
@@ -1526,6 +1532,12 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         setCell("sum-tokens", `${result.promptTokens}${visualLabel(result)} + ${result.generated}`);
         lastTurn = { used, full, capacity, limit: session.maxLength }; showCache();
         lastResult = result;
+        {   // speculative decoding: the Details rows
+            const spec = result.spec, on = !!spec?.active;
+            byId("sum-spec").textContent = specStateText(spec ?? (specWanted === "lookup" && specState.reason ? { active: false, note: specState.reason } : undefined), specWanted);
+            for (const id of ["row-spec-rate", "row-spec-accept", "row-spec-plain"]) byId(id).hidden = !on;
+            if (on) { byId("sum-spec-rate").textContent = spec.tokensPerRound.toFixed(2); byId("sum-spec-accept").textContent = `${spec.accepted} / ${spec.drafted}`; byId("sum-spec-plain").textContent = `${spec.plainSteps} of ${spec.rounds + spec.plainSteps} passes`; }
+        }
         byId("sum-prompt").textContent = String(result.promptTokens);
         const split = result.split, first = !(result.reusedTokens > 0);   // the first prompt has nothing to reuse: no reuse wording, but its parts in the tooltip
         byId("sum-reused").textContent = first ? "–" : String(result.reusedTokens);
@@ -1554,6 +1566,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
         result.prefillMs > 0 && { value: seconds(result.prefillMs), label: "TTFT", kind: "ttft", level: perfLevel("ttft", result.prefillMs), tip: `Time to first token: how long the prompt took to process before the first token appeared.\n${perfLegend("ttft")}` },
         result.tps > 0 && { value: String(rounded(result.tps)), unit: "tokens/s", kind: "speed", level: perfLevel("tps", result.tps), tip: `Decode speed.\n${perfLegend("tps")}\nTechnical: TPOT ${rounded(result.tpotMs)} ms/token` },
         { value: `${result.promptTokens}${visualLabel(result)} + ${result.generated}`, unit: "tokens", kind: "tokens", tip: "Prompt tokens + generated tokens." },
+        result.spec?.active && { label: specLine(result.spec), kind: "spec", tip: specTip(result.spec) },
         result.split && result.reusedTokens > 0 && { label: reuseSummary(result.split, result.reuseReason), kind: "reuse", tip: reuseTipText(result.split) },
         full && { label: "context full: answer cut", warn: true, tip: "The answer stopped because the context (max length) was full." }].filter(Boolean);
 
@@ -1592,6 +1605,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             const { maxLength, chunkSize, maxNewTokens: explicit, options } = selected();
             const before = model.currentSession?.();
             const session = await model.getSession(maxLength, chunkSize, options);   // (rebuilds the graphs when the options changed since the last turn)
+            refreshSpec();
             loadedKey = selectionKey();
             if (before && session !== before) { resetResults(); reuseFlags.reset = true; }   // another session: the numbers of the old one do not stay
             showSession(`session: ${session.label}`);
@@ -1642,7 +1656,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             for (const old of omit) conversation.markCameraLeftOut(old.elements[0]);   // their thumbnails turn into a muted "camera view left out"
             const sources = [...plan.kept, turn].flatMap((item) => imagesOf(item, omit).map((image) => ({ source: image.bitmap, name: image.name, detail: image.detail, history: item !== turn })));   // the pictures of the history are encoded again with the prompt
             const videoSources = [...plan.kept, turn].flatMap((item) => (item.videos ?? []).map((video) => ({ frames: video.frames, runtime: video.plan.runtime, grid: video.grid, detail: video.detail, name: video.name, history: item !== turn })));   // the videos of the history are encoded again with the prompt, like pictures
-            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, videos: videoSources, reuse: byId("reuseToggle").checked, textRender: omit.size > 0, system,
+            const result = await model.generate(session, text, maxNewTokens, { turns: [...plan.kept.map((item) => runtimeTurn(item, true, omit)), runtimeTurn(turn, false, omit)], images: sources, videos: videoSources, reuse: byId("reuseToggle").checked, speculative: specOption(), textRender: omit.size > 0, system,
                 sampling: greedyBox.checked ? { temperature: 0 } : undefined, autoMax: explicit <= 0,
                 onFirstToken: ({ prefillMs }) => { live.ttftMs = prefillMs; setMetric("metric-ttft", (prefillMs / 1000).toFixed(2), "s", "", { live: true }); },
                 onText: (answer, count) => { if (answer) bubble.setProgress(null); bubble.view.set(answer); noteTokens(count); }, onPrefill: (n, m) => onProgress({ stage: "prefill", loaded: n, total: m }), signal: controller.signal });
@@ -1708,6 +1722,23 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
     }
     new MutationObserver(() => updateActions()).observe(byId("livePanel"), { attributes: true, attributeFilter: ["hidden"] });
     // the "Reuse earlier turns" switch (Advanced): applies from the next send; off and noted when the KV update never reuses (tensorScatter, window caches)
+    // speculative decoding (experimental, Advanced): the control, what the loaded session can do, and the generate option
+    const specParams = parseSpecParams((name) => query.get(name)), specSelect = byId("specSelect");
+    chipGroup(specSelect, { variant: "segmented", label: "Speculative decoding" });
+    specSelect.value = specParams.mode;
+    let specState = { supported: false, reason: "" }, specWanted = specParams.mode;   // specWanted: what the user chose (the control shows Off while the session cannot do it)
+    const refreshSpec = () => {   // after a load / reconfigure the session says; before the first load the package files and the KV style choose
+        const loaded = model?.speculativeSupport?.() ?? null;
+        const reason = loaded ? (loaded.supported ? "" : specReasonText(loaded.reason))
+            : packageMode ? specPreloadReason({ architecture: packagePeek?.model?.architecture ?? "", hasVerifyGraphs: !!packagePeek?.plan?.speculative, kvStyle: byId("kvStyleSelect").value, windowed: packagePeek?.plan?.profile?.sliding_cache === "window" }) : "This model does not support it yet.";
+        specState = { supported: !reason, reason };
+        specSelect.disabled = !!reason; specSelect.value = reason ? "off" : specWanted; byId("specNote").hidden = !reason; byId("specNote").textContent = reason;
+        specSelect.dispatchEvent(new Event("change"));   // the chips follow the disabled state and the value
+    };
+    const specSuffix = (result) => (result?.spec?.active ? ` · ${specTurnText(result.spec)}` : "");   // the A/B line of a scripted turn gets the speculative numbers
+    const specOption = () => specOptionOf({ mode: specWanted, supported: specState.supported, rows: specParams.rows, ngram: specParams.ngram });
+    byId("kvStyleSelect").addEventListener("change", () => refreshSpec()); specSelect.addEventListener("change", () => { if (!specSelect.disabled) specWanted = specSelect.value; syncUrl(); });
+    refreshSpec();
     const reuseToggle = byId("reuseToggle");
     reuseToggle.checked = reuseFromUrl;
     const showReuseAvailability = () => {
@@ -1738,7 +1769,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
             if (query.get("tab") === "vision" && !(attachments && attachments.items.length)) log("done", "tab=vision with autoRun needs image=<url>");
             else {
                 await send();
-                if (lastResult) log("turn_result", turnLine(1, 1 + followups.length, lastResult));
+                if (lastResult) log("turn_result", turnLine(1, 1 + followups.length, lastResult) + specSuffix(lastResult));
                 for (const [i, message] of followups.entries()) {   // turns=<n>&followups=a|b: the next scripted messages, each after the previous answer; @regen = regenerate the last answer, @edit:<text> = replace the last message
                     if (turns.at(-1)?.assistant === undefined) { log("warning", "A scripted turn got no answer: the script stops here."); break; }
                     const action = followupAction(message), previous = turns.at(-1).assistant;
@@ -1747,7 +1778,7 @@ Summarize the text above in two sentences.`; presetSelect.value = "custom";
                     if (action.kind === "send") { promptBox.value = action.text; await send(); }
                     else await redoLast(action.kind === "edit" ? action.text : null);
                     if (!lastResult) { log("warning", `Scripted turn ${i + 2} got no answer: the script stops here.`); break; }   // a failed send leaves the previous answer as the last turn: only a result counts
-                    log("turn_result", turnLine(i + 2, 1 + followups.length, lastResult, action.kind));
+                    log("turn_result", turnLine(i + 2, 1 + followups.length, lastResult, action.kind) + specSuffix(lastResult));
                     if (action.kind === "regen") log("turn_result", `turn ${i + 2}/${1 + followups.length} (regenerate): same as previous answer: ${turns.at(-1)?.assistant === previous ? "yes" : "no"}`);
                 }
             }
