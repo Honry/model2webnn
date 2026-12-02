@@ -1,7 +1,7 @@
 export declare const SPEC_TIP: string;
 export interface SpecStats { active?: boolean; note?: string; rows?: number; rounds?: number; drafted?: number; accepted?: number; plainSteps?: number; tokensPerRound?: number }
 export interface SpecBuildOptions { grouped?: boolean; lmHead?: 'constant' | 'input'; concurrency?: number }
-export declare function parseSpecParams(get: (name: string) => string | null | undefined): { mode: 'off' | 'lookup'; rows: number; ngram: number | undefined; grouped: boolean; lmHead: 'constant' | 'input'; concurrency: number };
+export declare function parseSpecParams(get: (name: string) => string | null | undefined): { mode: 'off' | 'lookup'; rows: number; ngram: number | undefined; grouped: boolean | undefined; lmHead: 'constant' | 'input'; concurrency: number };
 export declare const specOptionOf: (options?: { mode?: string; supported?: boolean; rows?: number; ngram?: number } & SpecBuildOptions) => { method: 'lookup'; rows: number; ngram?: number; grouped?: boolean; lmHead?: string; buildConcurrency?: number } | false;
 export declare const specPrepareOptions: (options?: { rows?: number } & SpecBuildOptions) => { rows: number; grouped?: boolean; lmHead?: string; concurrency?: number };
 export declare const specBuildOptionsText: (options?: SpecBuildOptions) => string;

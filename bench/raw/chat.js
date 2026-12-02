@@ -29,7 +29,7 @@
 //   followups=<message 1>|<message 2>|...   the follow-up messages (default texts when only turns is given); every turn logs "turn i/n: TTFT .. · tokens/s · prompt .. (reused .., prefilled ..) + output .." in the result block
 //   promptInstruction=<text>   with promptFile: the instruction written after the file text (default: Summarize the text above in two sentences.)
 //   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; needs a package built with verify graphs and the staged KV update)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
-//   (experiments, URL only; the set-up and the answers use the same options)   specGrouped=0|1 (default 1: verify blocks compiled in groups)   specLmHead=input|constant (default constant)   specConcurrency=<n> (default 1: graphs built at once; 2 may hang)
+//   (experiments, URL only; the set-up and the answers use the same options)   specGrouped=0|1 (not given: the runtime default, today 0; 1 = the verify blocks compiled in groups)   specLmHead=input|constant (default constant)
 //   system=<text>   a system prompt for the whole conversation (packages with a chat format)   question=<text>   the message in the box   image=<url>   a picture attached to it (packages with an image tower)   detail=auto|low|high
 //   prompt=...  |  promptFile=long-prompt.txt&promptChars=N (the first N characters of a text file + an instruction)     autoRun|auto = 1 (load immediately, generate once, finish; otherwise the page waits for the "Load model" button)
 //   kvStyle=staged (default: decode updates a small staging buffer, flushed into the main cache every stagingRows=64 steps) | onehot (whole-cache update) | scatterND (in-graph KV update as scatterND, value cache in natural layout)   kvInPlace=1 (KV update writes into the tensor it reads, no second cache)   tag=<label for the result file>     parallelDownloads=6 (weight files downloaded at the same time into the OPFS cache)
@@ -38,7 +38,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=25";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=26";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -52,7 +52,7 @@ import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=4";
+import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=5";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=13";

@@ -7,7 +7,7 @@ import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversat
 
 import { withTechnical, approxWords } from "./plain-text.js?v=6";
 import { alignGroups, usesConversation } from "./turn-script.js?v=7";
-import { specTurnText } from "./spec-text.js?v=4";
+import { specTurnText } from "./spec-text.js?v=5";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);

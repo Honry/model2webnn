@@ -17,8 +17,8 @@ export function parseSpecParams(get) {
     const mode = ["lookup", "on", "1", "true"].includes(String(get("spec") ?? "").toLowerCase()) ? "lookup" : "off";
     const rows = [4, 8].includes(Number(get("specRows"))) ? Number(get("specRows")) : 8;
     const n = Number(get("specNgram")), ngram = Number.isInteger(n) && n >= 1 && n <= 8 ? n : undefined;
-    // experiment options of the verify graphs (URL only): specGrouped=0|1 (default 1), specLmHead=input|constant (default constant), specConcurrency=<n> (default 1)
-    const grouped = !["0", "false", "off", "no"].includes(String(get("specGrouped") ?? "").toLowerCase()), lmHead = String(get("specLmHead") ?? "").toLowerCase() === "input" ? "input" : "constant";
+    // experiment options of the verify graphs (URL only): specGrouped=0|1 (absent: the runtime decides, today 0), specLmHead=input|constant (default constant), specConcurrency=<n> (default 1, dev only: no gain on this NPU)
+    const rawGrouped = String(get("specGrouped") ?? "").toLowerCase(), grouped = ["1", "true", "on", "yes"].includes(rawGrouped) ? true : ["0", "false", "off", "no"].includes(rawGrouped) ? false : undefined, lmHead = String(get("specLmHead") ?? "").toLowerCase() === "input" ? "input" : "constant";
     const c = Number(get("specConcurrency")), concurrency = Number.isInteger(c) && c >= 1 && c <= 16 ? c : 1;
     return { mode, rows, ngram, grouped, lmHead, concurrency };
 }
@@ -79,9 +79,10 @@ export function specPrepStep(event = {}) {
 }
 const seconds1 = (ms) => `${(ms / 1000).toFixed(1)} s`;
 export const specReadyText = (ms) => `Speculative decoding ready · ${seconds1(ms)}`;
-export const specSetupTip = (result, options) => `The graphs that check the guesses were built once for this session. Switching speculative decoding off and on again does not build them again.
-Technical: ${(result?.graphs ?? []).map((g) => `${g.name} ${seconds1(g.ms)}`).join(", ") || "no per-graph timings"}; total ${seconds1(result?.buildMs ?? 0)}${options && specBuildOptionsText(options) ? `; ${specBuildOptionsText(options)}` : ""}`;
+export const specSetupTip = (result, options) => { options = options && { ...options, grouped: options.grouped ?? result?.grouped, lmHead: options.lmHead ?? result?.lmHead }; return `The graphs that check the guesses were built once for this session. Switching speculative decoding off and on again does not build them again.
+Technical: ${(result?.graphs ?? []).map((g) => `${g.name} ${seconds1(g.ms)}`).join(", ") || "no per-graph timings"}; total ${seconds1(result?.buildMs ?? 0)}${options && specBuildOptionsText(options) ? `; ${specBuildOptionsText(options)}` : ""}`; };
 export const specPreparedLog = (result, options) => {
+    options = options && { ...options, grouped: options.grouped ?? result?.grouped, lmHead: options.lmHead ?? result?.lmHead };   // an option the URL did not set shows what the runtime chose
     const graphs = (result?.graphs ?? []).map((g) => `${g.name} ${Math.round(g.ms)} ms`).join(", "), build = options ? specBuildOptionsText(options) : "", parts = [graphs, build].filter(Boolean);
     return `Speculative decoding prepared in ${seconds1(result?.buildMs ?? 0)}${parts.length ? ` (${parts.join("; ")})` : ""}`;
 };
