@@ -316,6 +316,7 @@
   button.act:disabled, .answer-bar button:disabled { opacity: .4; cursor: default; }
   .msg.user { align-items: flex-end; gap: 4px; }   /* the Edit icon sits left of the last message, level with its bottom */
   .msg.user button.act { flex: none; }
+  #reuseLabel { margin-top: var(--gap-3); }   /* below the last chip row of Advanced */
   #reuseLabel.unavailable { opacity: .65; cursor: default; }   /* off, but the words stay readable */
   .answer-bar button.done { color: var(--green); }
 
@@ -769,11 +770,6 @@
     <details class="adv" id="advanced">
       <summary>Advanced<span id="advancedSummary"></span></summary>
       <div class="advbody">
-        <label class="opt" id="reuseLabel" data-tip="Keeps earlier turns in the model's memory so a follow-up only processes the new message. Turn off to compare, or if answers look odd.&#10;Technical: KV cache reuse across turns (tensorScatter and window caches never reuse)."><input type="checkbox" id="reuseToggle" checked> Reuse earlier turns</label>
-        <div class="fine" id="reuseNote" hidden>Not available with this KV update</div>
-        <div class="fl">Speculative decoding (experimental)<i class="tip" data-tip="Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it. Turning it off keeps the set-up for this session, so switching it on again is instant.&#10;Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling.">i</i></div>
-        <select id="specSelect" hidden aria-label="Speculative decoding"><option value="off">Off</option><option value="lookup">Prompt lookup</option></select>
-        <div class="fine" id="specNote" hidden></div>
         <div class="video-only" hidden>
           <div class="fl">Video frames per second<i class="tip" data-tip="How many frames of a video the model gets per second of the clip. 1 is a good start; 2 follows fast action but uses twice the context. A long clip gets fewer frames, spread over the whole clip, when the context is not large enough. It applies to the next video you attach.&#10;Technical: frames are decoded in the page and paired into temporal groups of 2; every group costs the vision tokens of its grid (Detail) plus about 12 text tokens.">i</i></div>
           <select id="videoFpsSelect" hidden aria-label="Video frames per second"><option value="0.5">0.5</option><option value="1" selected>1</option><option value="2">2</option></select>
@@ -791,6 +787,11 @@
         <select id="kvStyleSelect" hidden aria-label="KV update"></select>
         <div class="fl">Staging rows<i class="tip" data-tip="How many tokens are collected in the small buffer before they are copied into the main memory (staged only). Larger values copy less often.&#10;Technical: staging_rows of the staged KV protocol (a flush graph runs every N decode steps).">i</i></div>
         <select id="stagingRowsSelect" hidden aria-label="Staging rows"></select>
+        <label class="opt" id="reuseLabel" data-tip="Keeps earlier turns in the model's memory so a follow-up only processes the new message. Turn off to compare, or if answers look odd.&#10;Technical: KV cache reuse across turns (tensorScatter and window caches never reuse)."><input type="checkbox" id="reuseToggle" checked> Reuse earlier turns</label>
+        <div class="fine" id="reuseNote" hidden>Not available with this KV update</div>
+        <div class="fl">Speculative decoding (experimental)<i class="tip" data-tip="Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it. Turning it off keeps the set-up for this session, so switching it on again is instant.&#10;Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling.">i</i></div>
+        <select id="specSelect" hidden aria-label="Speculative decoding"><option value="off">Off</option><option value="lookup">Prompt lookup</option></select>
+        <div class="fine" id="specNote" hidden></div>
         <div class="fl" id="fixedLabel">Fixed at page load</div>
         <div id="fixedOptions"></div>
       </div>
@@ -1041,6 +1042,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261202e"></script>
+<script type="module" src="chat.js?v=20261202g"></script>
 </body>
 </html>
