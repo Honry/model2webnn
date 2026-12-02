@@ -1,9 +1,26 @@
 # Speculative decoding for the static-graph runtime: evaluation and design sketch
 
-> **Status (2026-12-01): an EVALUATION, nothing is built.** What exists: the cost model (a speed-up formula, below), a micro-benchmark that measures the one unknown (`bench/raw/specverify.html`, graphs from
-> `python/tools/spec_verify_bench_graphs.py`), an experimental builder option (`GraphOptions.staged_verify`, off by default, not in any package) with a test that the staged verify block equals
-> sequential decode steps (`python/tests/test_staged_verify.py`), and a CPU study of prompt-lookup acceptance (`python/tools/spec_lookup_study.py`). Measured numbers are not kept in tracked
-> files (they go to the git-ignored `docs/npu-local/spec-decoding-eval.md`).
+> **Status (2026-12-02): phase 1 is built, as an option that is OFF by default** (see [docs/models/speculative-decoding.md](../../models/speculative-decoding.md) for the user-facing description). What is real:
+> the verify graphs (`GraphOptions.staged_verify`, `m2w compile / rebuild-graphs --spec-verify 4 8`, `plan.speculative`, `graphs.<variant>.verify`), the host protocol (`protocol.verify_masks / verify_selectors /
+> verify_rope_tables`, partial `flush_selectors(count)`, `lookup_draft`; the TS twins checked by golden vectors), the Python reference loop (`PackageRunner.generate_speculative`) and the TS runtime
+> (`LLM`, generate option `speculative`, greedy and sampling, staged KV, Qwen3 and Aion). Not built: Gemma 4, Qwen3.5, other KV protocols, window caches (the option is ignored there), a draft model, device-side
+> argMax. The cost model below stays the guide for whether it pays; the evaluation tools are `bench/raw/specverify.html` (cost of a verify pass), `python/tools/spec_lookup_study.py` (acceptance on real answers)
+> and `python/tools/spec_speedup_tables.py`. Measured numbers are not kept in tracked files (they go to the git-ignored `docs/npu-local/spec-decoding-eval.md`).
+
+## What became real in phase 1
+
+* **Compiler:** `build_tail_graph(all_rows=True)` and `build_lm_head_graph(rows=C)` plus the staged verify block / head / block groups of C rows; per staged variant with `staging_rows >= C` and per max length, C in
+  `plan.speculative.verify_rows` (`m2w ... --spec-verify 4 8`; `rebuild-graphs` keeps them, an empty `--spec-verify` removes them). Gemma 4 / Qwen3.5 / window packages: refused at compile time.
+* **Runtime:** `generate(tokens, { speculative: { method: 'lookup', rows?: 8, ngram?: 3 } | false })`. The verify graphs of a row count are built on first use (the lm_head of C rows bakes its own copy of the
+  embedding table), the loop is `LLM.speculativeLoop`: index of prompt + answer (`NgramIndex`, O(1) per token), draft = up to `rows - 1` tokens after the most recent earlier occurrence of the last `ngram` tokens
+  (never more than `maxNewTokens` or the cache allow), one verify pass (`verifyPass`), rows drawn lazily with the normal sampler until the first mismatch, `commitVerify` keeps the accepted rows, a partial flush
+  makes room when `filled + rows > staging rows`. No draft: an ordinary `step()`.
+* **Sampling:** the point-mass rule of this note, implemented as "draw with the normal sampler at each row, compare with the draft": one draw per generated token in order, so a seeded sampler gives the same
+  sequence with and without speculation (tested), and the presence penalty set grows token by token.
+* **Stats:** `specActive / specNote / specRows / specRounds / specDrafted / specAccepted / specPlainSteps / tokensPerRound`; `decodeSteps` = tokens produced by decode passes, `steps[i].tokens`.
+* **Host cost of picking tokens:** a warm argmax over the float16 logits of one row is cheap in V8 (a plain loop over a `Float16Array`; reading the raw bits as integers was slower), so rows are drawn lazily
+  but no special fast path exists; the large per-row times seen in a benchmark page that runs the loop only a few times are a cold JIT.
+* **Device-side argMax** was not built: the IR has no `argMax` operator, the NPU backend may not build it (unknown), and with sampling as the default it would not remove the host work anyway.
 
 ## Why
 

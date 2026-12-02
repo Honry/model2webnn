@@ -43,7 +43,7 @@ Restrictions that apply in every family:
 
 `m2w rebuild-graphs <package>` keeps the variants, groups, max lengths and chunks the package has unless an option says otherwise (`--kv-style onehot` rebuilds only that style).
 
-Reuse of the KV cache across chat turns works for every style except tensorScatter: [docs/models/kv-reuse.md](kv-reuse.md).
+Reuse of the KV cache across chat turns works for every style except tensorScatter: [docs/models/kv-reuse.md](kv-reuse.md). Speculative decoding (verify graphs, optional) needs the staged style: [speculative-decoding.md](speculative-decoding.md).
 
 ## Checking a style
 
