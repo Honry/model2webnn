@@ -20,6 +20,7 @@ import { cosSinRowInto, invFreqFor } from './rope.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
 import { PromptCache } from './kv-reuse.js';
+import type { SpeculativeSupport } from './speculative.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
 import { chunkRows, decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
 import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type Variant } from './package.js';
@@ -44,6 +45,8 @@ class Ref { constructor(readonly source: number, readonly layer: number, readonl
 interface DecodeDispatch { built: Built; inputs: Record<string, ML>; outputs: Record<string, ML>; dynamic: { record: Record<string, ML>; name: string; ref: Ref }[]; swap: number[] }
 /** the buffers a decode step builds its inputs in (kept: writeTensor copies the bytes) and the constants of its rope rows */
 interface DecodeBuffers { hidden: Half; masks: Record<string, Half>; ropeCos: Record<string, Half>; ropeSin: Record<string, Half>; inv32: Record<string, number[]>; attentionFactor: Record<string, number> }
+
+const SPECULATIVE_NOTE = 'speculative decoding is not available for Gemma 4 packages (Qwen3-like models only)';
 
 export class Gemma4LLM {
   readonly pkg: ModelPackage;
@@ -683,6 +686,9 @@ export class Gemma4LLM {
     return logits;
   }
 
+  /** speculative decoding (generate option `speculative`) is only implemented for the Qwen3-like runtime (LLM): here it is ignored */
+  speculativeSupport(): SpeculativeSupport { return { supported: false, rows: [], reason: SPECULATIVE_NOTE }; }
+
   async *generate(tokens: number[], options: GenerateOptions = {}): AsyncGenerator<number> {
     if (this.busy) throw new Error('a generation is already running on this model');
     this.busy = true;
@@ -696,6 +702,10 @@ export class Gemma4LLM {
         cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled };
       this.pleCounts = { hits: 0, reads: 0 };
       t = performance.now();
+      if (options.speculative) {   // not available for this family (yet): ignored, said once
+        this.stats.specActive = false; this.stats.specNote = SPECULATIVE_NOTE;
+        console.info(`[speculative decoding] ignored: ${SPECULATIVE_NOTE}`);
+      }
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       for (let i = 0; i < max; i++) {
         const sampleStart = performance.now();

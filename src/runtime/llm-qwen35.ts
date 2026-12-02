@@ -20,6 +20,7 @@ import { imageKey, VisionTower, videoKeys, type PreparedImage, type PreparedVide
 import { PromptCache, visionRuns, type VisionRun } from './kv-reuse.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf } from './sampling.js';
+import type { SpeculativeSupport } from './speculative.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
 import { decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
 import { openPackage, type GemmaBlockGroup, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type QwenDecodeTable, type Variant } from './package.js';
@@ -37,6 +38,8 @@ interface PrefillSet { head: Built; blocks: Map<string, Built>; tail: Built; act
 type Cache = { key: ML; value: ML };
 type LinearState = { conv: ML; rec: ML };
 type Snapshot = Map<number, LinearState>;   // linear layer -> the state tensors frozen at a position
+
+const SPECULATIVE_NOTE = 'speculative decoding is not available for Qwen3.5 packages (Qwen3-like models only)';
 
 export class Qwen35LLM {
   /** debugging (bench/raw/qwen35check.html): create the per-layer residual tensors readable so that debugTrace() can read them back; set BEFORE load */
@@ -694,6 +697,9 @@ export class Qwen35LLM {
     return logits;
   }
 
+  /** speculative decoding (generate option `speculative`) is only implemented for the Qwen3-like runtime (LLM): here it is ignored */
+  speculativeSupport(): SpeculativeSupport { return { supported: false, rows: [], reason: SPECULATIVE_NOTE }; }
+
   async *generate(tokens: number[], options: GenerateOptions = {}): AsyncGenerator<number> {
     if (this.busy) throw new Error('a generation is already running on this model');
     this.busy = true;
@@ -708,6 +714,10 @@ export class Qwen35LLM {
         cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled,
         ...(options.images?.length || options.videos?.length ? { imageTokens: this.stats.imageTokens, videoTokens: this.stats.videoTokens, videoGroups: this.stats.videoGroups, visionMs: this.stats.visionMs, visionBuildMs: this.stats.visionBuildMs } : {}) };
       t = performance.now();
+      if (options.speculative) {   // not available for this family (yet): ignored, said once
+        this.stats.specActive = false; this.stats.specNote = SPECULATIVE_NOTE;
+        console.info(`[speculative decoding] ignored: ${SPECULATIVE_NOTE}`);
+      }
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       for (let i = 0; i < max; i++) {
         const sampleStart = performance.now();

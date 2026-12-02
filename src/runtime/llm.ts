@@ -11,12 +11,13 @@
 import type { PreparedImage, PreparedVideo } from './vision.js';
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
-import { pickToken, samplingOf } from './sampling.js';
+import { pickToken, samplingOf, type Sampling } from './sampling.js';
 import { PromptCache } from './kv-reuse.js';
-import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ModelPackage, type PackageSource, type Progress, type Variant } from './package.js';
+import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, NgramIndex, pickVerifyRows, type SpeculativeOptions, type SpeculativeSupport } from './speculative.js';
+import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ModelPackage, type PackageSource, type Progress, type Variant, type VariantGraphs } from './package.js';
 import {
   cacheRows, decodeMasks, decodeMasksOnehot, decodeSelectors, decodeSelectorsOnehot, flushSelectors, layerTypesOf, newHalf, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables,
-  scatterDecodeMasks, scatterNDDecodeIndices, scatterNDDecodeMasks, scatterNDPrefillIndices, scatterNDPrefillMasks, scatterPrefillMasks, scatterPrefillRope, type Half,
+  scatterDecodeMasks, scatterNDDecodeIndices, scatterNDDecodeMasks, scatterNDPrefillIndices, scatterNDPrefillMasks, scatterPrefillMasks, scatterPrefillRope, verifyMasks, verifyRopeTables, verifySelectors, type Half,
 } from './protocol.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -63,6 +64,10 @@ export interface GenerateOptions {
   topP?: number;                   // nucleus: the smallest set of the top-k candidates whose probability adds up to topP
   presencePenalty?: number;        // subtracted from the logit of every token already generated
   signal?: AbortSignal;
+  /** Speculative decoding by prompt lookup (default off; docs/models/speculative-decoding.md): { method: 'lookup', rows?: 8, ngram?: 3 } drafts up to rows - 1 tokens from the earlier text and verifies them in one pass.
+   *  The answer is the same as without it (greedy), or has the same distribution (sampling). Needs a package with verify graphs (plan.speculative), the staged KV protocol and the Qwen3-like runtime (LLM);
+   *  otherwise it is ignored (stats.specActive = false, stats.specNote says why; speculativeSupport() tells beforehand). */
+  speculative?: SpeculativeOptions;
   /** prefill progress: { stage: 'prefill', loaded: chunks done, total: chunks } after every chunk (with a signal the device has finished the chunk) */
   onProgress?: Progress;
 }
@@ -79,6 +84,12 @@ interface PrefillSet { head: Built; block: Built; blocks: Map<string, Built> | n
 /** window packages: blocks / flushes per layer type (instead of block / flush) and the decode groups as a schedule */
 interface DecodeSet {
   head: Built; block: Built; blocks: Map<string, Built> | null; tail: Built; flush: Built | null; flushes: Map<string, Built> | null; groups: Map<number, Built>; schedule: { first: number; blocks: number; built: Built }[] | null;
+}
+
+/** The verify graphs of one row count C (speculative decoding) and what a verify pass needs on the device: activations of C rows, the staging selectors [R, C], the logits of C rows */
+interface VerifySet {
+  rows: number; groupSize: number; head: Built; block: Built; blocks: null; tail: Built; groups: Map<number, Built>; lmHead: Built;
+  act: Activations; sel: Selectors; logits: ML; host: Half;
 }
 
 /** The variant of the package that matches the options (the default variant when none is asked for; the same for every model family). Not chosen by the caller: the KV style the family recommends
@@ -117,6 +128,7 @@ export class LLM {
   private lmHead!: Built;
   private decodeSet!: DecodeSet;
   private prefillSets = new Map<number, PrefillSet>();
+  private verifySets = new Map<number, VerifySet>();   // speculative decoding: built on first use (ensureVerify), released with the session
   private kv: { key: ML; value: ML }[] = []; private kvSpare: { key: ML; value: ML }[] = [];
   private stg: { key: ML; value: ML }[] = []; private stgSpare: { key: ML; value: ML }[] = [];
   private dec!: Activations;
@@ -347,7 +359,7 @@ export class LLM {
   private releaseSession() {
     for (const t of this.stateTensors) t.destroy?.();
     for (const g of this.builtGraphs) g.destroy?.();
-    this.stateTensors = []; this.builtGraphs = [];
+    this.stateTensors = []; this.builtGraphs = []; this.verifySets = new Map();
     this.kv = []; this.kvSpare = []; this.stg = []; this.stgSpare = [];
     this.base = this.filled = this.position = this.pad = 0;
     this.cache.reset();
@@ -438,15 +450,15 @@ export class LLM {
   }
 
   /** One forward pass: HEAD, the BLOCKs and (last chunk / decode) TAIL + lm_head. All host inputs of the phase are already written. */
-  private enqueue(size: number, lastChunk: boolean) {   // size 0 = decode, else the chunk size of the prefill set
-    const decode = size === 0, set = (decode ? this.decodeSet : this.prefillSets.get(size)) as DecodeSet | PrefillSet, a = decode ? this.dec : (set as PrefillSet).act;
+  private enqueue(size: number, lastChunk: boolean, verify?: VerifySet) {   // size 0 = decode, else the chunk size of the prefill set; `verify`: a verify pass (speculative decoding) = a decode step of several rows
+    const decode = size === 0, set = (verify ?? (decode ? this.decodeSet : this.prefillSets.get(size))) as DecodeSet | PrefillSet, a = verify ? verify.act : decode ? this.dec : (set as PrefillSet).act;
     const w = this.pkg.plan.weights as { attention: string[]; ffn: string[] }, types = this.pkg.model.layer_types, N = this.N, stagedDecode = decode && this.style === 'staged';
     const caches = stagedDecode ? this.stg : this.kv, spare = stagedDecode ? this.stgSpare : this.kvSpare;
     // the one-hot selectors of a prefill chunk write the cache of the layer: one pair per distinct row count (a ring and the full cache differ); every other protocol has one set for all layers
     const selectorsOf = (layer: number): Record<string, ML> => {
       if (this.style === 'tensorScatter') return { kv_write_index: this.writeIndexTensor };
       if (this.style === 'scatterND') return { kv_indices: decode ? this.decodeIndices : (set as PrefillSet).indices };
-      if (stagedDecode) return { staging_rows_to_keep: (this.decodeSel as Selectors).keep, staging_row_selector: (this.decodeSel as Selectors).select };
+      if (stagedDecode) { const pair = (verify ? verify.sel : this.decodeSel) as Selectors; return { staging_rows_to_keep: pair.keep, staging_row_selector: pair.select }; }
       if (decode) return { rows_to_keep: (this.decodeSel as Selectors).keep, row_selector: (this.decodeSel as Selectors).select };
       const pair = ((set as PrefillSet).sel as Map<number, Selectors>).get(this.rowsOfType(types[layer])) as Selectors;
       return { rows_to_keep: pair.keep, row_selector: pair.select };
@@ -467,7 +479,7 @@ export class LLM {
     this.swap(caches, spare, 0);
 
     // BLOCK i: feed-forward half of layer i + attention half of layer i+1
-    const groupSize = decode ? this.groupSize : this.prefillGroupSize, groups = groupSize > 1 ? set.groups : null;
+    const groupSize = verify ? verify.groupSize : decode ? this.groupSize : this.prefillGroupSize, groups = groupSize > 1 ? set.groups : null;
     const windowSchedule = decode && groupSize > 1 ? this.decodeSet.schedule : null;   // window package: the graph of a group depends on the layer types of its blocks
     if (groups) {
       for (let start = 0; start < N - 1; start += groupSize) {
@@ -499,7 +511,7 @@ export class LLM {
     // TAIL: feed-forward half of the last layer + final norm; lm_head
     dispatch(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], ...this.pick(N - 1, w.ffn), final_norm_gamma: this.finalGamma },
       { final_hidden_states: a.finalHidden });
-    dispatch(this.lmHead, { final_hidden_states: a.finalHidden }, { logits: this.logitsTensor });
+    dispatch(verify ? verify.lmHead : this.lmHead, { final_hidden_states: a.finalHidden }, { logits: verify ? verify.logits : this.logitsTensor });
   }
 
   private embedRow(token: number, out: Half, offset: number) {
@@ -578,9 +590,10 @@ export class LLM {
     return this.readLogits();
   }
 
-  private flush() {
+  /** move the staging rows into the main cache: all R of them, or (speculative decoding) only the first `count` valid ones */
+  private flush(count = this.R) {
     for (const [rows, sel] of this.flushSel as Map<number, Selectors>) {   // one selector pair per cache size; a ring takes the staging rows at slots (base + i) mod ring
-      const { rowsToKeep, rowSelector } = flushSelectors(rows, this.R, this.base, rows < this.P);
+      const { rowsToKeep, rowSelector } = flushSelectors(rows, this.R, this.base, rows < this.P, count);
       this.ctx.writeTensor(sel.keep, rowsToKeep); this.ctx.writeTensor(sel.select, rowSelector);
     }
     for (let l = 0; l < this.N; l++) {
@@ -591,7 +604,7 @@ export class LLM {
       this.bind(g, { updated_key: this.kvSpare[l].key, updated_value: this.kvSpare[l].value }, true));
       this.swap(this.kv, this.kvSpare, l);
     }
-    this.base += this.R; this.filled = 0;
+    this.base += count; this.filled = 0;
   }
 
   /** Feed one token at the current position; returns the logits for the next one. */
@@ -633,20 +646,185 @@ export class LLM {
     return logits;
   }
 
+  // ------------------------------------------------------------------------------------------------------------------------------- speculative decoding
+  /** Can this session run speculative decoding (generate option `speculative`)? rows = the verify row counts it can use; reason says why not (a page greys the option out with it). */
+  speculativeSupport(): SpeculativeSupport {
+    const plan = this.pkg.plan;
+    if (!plan.speculative) return { supported: false, rows: [], reason: 'this package has no verify graphs (m2w rebuild-graphs --spec-verify 4 8)' };
+    if (this.style !== 'staged') return { supported: false, rows: [], reason: `speculative decoding needs the staged KV protocol (this session runs ${this.style})` };
+    if (this.ring > 0) return { supported: false, rows: [], reason: 'speculative decoding is not available with sliding window caches' };
+    const table = plan.graphs[this.variant.id].verify?.[String(this.maxLength)] ?? {};
+    const rows = Object.keys(table).map(Number).filter((r) => r <= this.R).sort((a, b) => a - b);
+    if (!rows.length) return { supported: false, rows: [], reason: `variant ${this.variant.id} has no verify graphs at max length ${this.maxLength} (they exist for staged variants with at least ${Math.max(...plan.speculative.verify_rows)} staging rows)` };
+    return { supported: true, rows };
+  }
+
+  /** The verify graphs of `rows` rows, built on first use (they cost build time and, for the lm_head of C rows, device memory: nothing is built unless the option is used) and kept until the session ends. */
+  private async ensureVerify(rows: number, progress?: Progress): Promise<VerifySet> {
+    const known = this.verifySets.get(rows);
+    if (known) return known;
+    const files = (this.pkg.plan.graphs[this.variant.id].verify as NonNullable<VariantGraphs['verify']>)[String(this.maxLength)][String(rows)];
+    const source = this.pkg.source, bytes = this.embedBytes, started = performance.now();
+    const external = (c: { external?: string }) => {
+      if (c.external === 'lm_head_weight') return bytes.weight;
+      if (c.external === 'lm_head_scale') return new Uint8Array(bytes.scale);
+      if (c.external === 'lm_head_zero_point' && bytes.zeroPoint) return bytes.zeroPoint;
+      throw new Error(`the verify lm_head graph wants the external tensor '${c.external}' which this package does not have`);
+    };
+    const groupFiles = this.groupSize > 1 ? files.block_groups ?? {} : {}, total = 4 + Object.keys(groupFiles).length;
+    let done = 0;
+    const build = async (path: string, label: string, provider?: (c: any) => ArrayBufferView): Promise<Built> => {
+      progress?.({ stage: 'build', message: `speculative ${label}`, loaded: done++, total });
+      const doc: GraphDoc = JSON.parse(await source.text(path));
+      const builder = new (globalThis as any).MLGraphBuilder(this.ctx);
+      const { inputs, outputs } = loadGraph(builder, doc, provider);
+      const t = performance.now(), graph = await builder.build(outputs);
+      this.stats.graphBuilds.push({ label: `speculative ${label}`, ms: performance.now() - t });
+      this.builtGraphs.push(graph);
+      return { name: doc.name, graph, inputs: Object.keys(inputs), outputs: Object.keys(outputs) };
+    };
+    const head = await build(files.head, `verify c${rows} head`), block = await build(files.block, `verify c${rows} block`), tail = await build(files.tail, `verify c${rows} tail`);
+    const lmHead = await build(files.lm_head, `verify c${rows} lm_head`, external), groups = new Map<number, Built>();
+    for (const [count, path] of Object.entries(groupFiles)) groups.set(+count, await build(path, `verify c${rows} block x${count}`));
+    // a package whose verify graphs have no group of this session's size runs single blocks (more dispatches, same result)
+    const groupSize = this.groupSize > 1 && [...groups.keys()].some((c) => c === this.groupSize) ? this.groupSize : 1;
+    const s = this.pkg.model, { R } = this, C = rows, N = this.N;
+    const act: Activations = { hidden: await this.writable('float16', [1, C, s.hidden]), ropeCos: {}, ropeSin: {}, mask: {}, residuals: [], attentionOutputs: [], finalHidden: null };
+    for (const type of this.types) {
+      act.ropeCos[type] = await this.writable('float16', [1, 1, C, s.head_dim]);
+      act.ropeSin[type] = await this.writable('float16', [1, 1, C, s.head_dim]);
+      act.mask[type] = await this.writable('float16', [1, 1, C, this.rowsOfType(type) + R]);
+    }
+    for (let l = 0; l < N; l++) {
+      act.residuals.push(await this.createTensor('float16', [1, C, s.hidden]));
+      act.attentionOutputs.push(await this.createTensor('float16', [1, C, s.num_heads * s.head_dim]));
+    }
+    act.finalHidden = await this.createTensor('float16', [1, C, s.hidden]);
+    const sel = { keep: await this.writable('float16', [1, 1, R, 1]), select: await this.writable('float16', [1, 1, R, C]) };
+    const logits = await this.createTensor('float16', [1, C, s.vocab_padded], { readable: true });
+    const set: VerifySet = { rows, groupSize, head, block, blocks: null, tail, groups, lmHead, act, sel, logits, host: newHalf(C * s.vocab_padded) };
+    this.verifySets.set(rows, set);
+    this.stats.buildMs += performance.now() - started;
+    return set;
+  }
+
+  /** What generate() does with its `speculative` option: null = plain decoding was asked for, { note } = asked for but ignored (say why), else the verify set to use */
+  private async prepareSpeculative(option: SpeculativeOptions | undefined, progress?: Progress): Promise<{ set: VerifySet; ngram: number } | { note: string } | null> {
+    if (!option) return null;
+    const support = this.speculativeSupport();
+    if (!support.supported) { console.info(`[speculative decoding] ignored: ${support.reason}`); return { note: support.reason as string }; }
+    const rows = pickVerifyRows(support.rows, option.rows ?? DEFAULT_SPECULATIVE_ROWS) as number;
+    return { set: await this.ensureVerify(rows, progress), ngram: Math.max(1, Math.floor(option.ngram ?? DEFAULT_SPECULATIVE_NGRAM)) };
+  }
+
+  /** One verify pass: the rows [token] + draft (the unused rows of the graph are padding that writes nothing) through the verify graphs in ONE chain over the main cache and the staging buffer; returns the logits of
+   *  all rows (row i at i * vocab_padded: the distribution after the i-th row). The rows are in the staging buffer afterwards but NOTHING is committed: commitVerify() keeps the accepted ones; the others stay
+   *  hidden by the masks and are overwritten by the next pass / step. A staging buffer that has no room for the rows is flushed first, only its filled rows. */
+  private async verifyPass(set: VerifySet, token: number, draft: number[]): Promise<Half> {
+    const s = this.pkg.model, { P, R } = this, C = set.rows, a = set.act, valid = 1 + draft.length;
+    if (valid > C) throw new Error(`a verify pass of ${valid} rows does not fit the verify graphs of ${C} rows`);
+    if (this.position + valid > P) throw new Error('the KV cache has no room for the verify pass');
+    let flushMs = 0;
+    if (this.filled + valid > R) { const f = performance.now(); this.flush(this.filled); flushMs = performance.now() - f; this.stats.flushes++; }
+    const t0 = performance.now();
+    const hidden = newHalf(C * s.hidden);
+    this.embedRow(token, hidden, 0);
+    draft.forEach((d, i) => this.embedRow(d, hidden, (i + 1) * s.hidden));
+    this.ctx.writeTensor(a.hidden, hidden);
+    this.writeRope(verifyRopeTables(s, this.position, valid, C), a);
+    const masks = verifyMasks(s, P, R, C, this.base, this.filled, valid, this.ring);
+    for (const type of this.types) this.ctx.writeTensor(a.mask[type], masks[type]);
+    const { rowsToKeep, rowSelector } = verifySelectors(R, C, this.filled, valid);
+    this.ctx.writeTensor(set.sel.keep, rowsToKeep); this.ctx.writeTensor(set.sel.select, rowSelector);
+    const t1 = performance.now();
+    this.enqueue(0, true, set);
+    const t2 = performance.now();
+    await this.ctx.readTensor(set.logits, set.host);
+    this.lastStep = { hostMs: t1 - t0, enqueueMs: t2 - t1 + flushMs, waitMs: performance.now() - t2 };
+    return set.host;
+  }
+
+  /** after a verify pass: the first fed.length rows (the pending token and the accepted draft tokens) are really in the sequence; they stay in the staging buffer */
+  private commitVerify(fed: number[]) {
+    for (const t of fed) this.cache.feed(t);
+    this.filled += fed.length; this.position += fed.length;
+  }
+
+  /** The decode loop of speculative decoding. Every round: the draft of the n-gram index (up to rows - 1 tokens, never more than the answer may still grow or the cache can take), one verify pass, then the
+   *  tokens are drawn row by row with the normal sampler (greedy = argmax) and compared with the draft: a draw that equals the draft token is accepted and the next row is looked at, the first one that does not (or
+   *  the row after the whole draft) is the round's last token. That is exact speculative sampling for a draft that is a point mass (the draw IS the replacement token, accepted with the probability of the draft token),
+   *  and it consumes the sampler exactly like plain decoding: one draw per generated token, in order, with the presence-penalty set extended token by token. Rows are drawn lazily (up to the first mismatch).
+   *  No draft: an ordinary decode step. A stop token / maxNewTokens inside a run ends the answer at that token; the cache holds the tokens a plain loop would have fed (the last one never). */
+  private async *speculativeLoop(spec: { set: VerifySet; ngram: number }, tokens: number[], first: Half, stop: Set<number>, max: number, sampling: Sampling, seen: Set<number>, signal: AbortSignal | undefined, start: number): AsyncGenerator<number> {
+    if (max < 1) return;
+    const { set, ngram } = spec, vocab = this.pkg.model.vocab, stride = this.pkg.model.vocab_padded, index = new NgramIndex(ngram), stats = this.stats;
+    for (const t of tokens) index.push(t);
+    const record = (passMs: number, samplingMs: number, emitted: number) => {
+      stats.stepMs.push(passMs);
+      stats.steps.push({ ...this.lastStep, samplingMs, totalMs: passMs + samplingMs, tokens: emitted });
+      stats.decodeSteps += emitted;   // tokens produced by decode passes (the first token comes from the prefill)
+      stats.decodeMs = performance.now() - start;
+      stats.tpotMs = stats.decodeMs / stats.decodeSteps;
+      stats.tokensPerRound = stats.decodeSteps / ((stats.specRounds as number) + (stats.specPlainSteps as number));
+    };
+    let sampleStart = performance.now();
+    let token = pickToken(first, vocab, sampling, seen);
+    seen.add(token);
+    let samplingMs = performance.now() - sampleStart, generated = 1;
+    yield token;
+    index.push(token);
+    while (!(stop.has(token) || generated >= max || this.cacheFull || signal?.aborted)) {
+      const draft = index.propose(Math.min(set.rows - 1, max - generated - 1, this.P - this.position - 1));
+      const passStart = performance.now();
+      if (!draft.length) {   // nothing to copy: an ordinary decode step
+        const logits = await this.step(token);
+        const passMs = performance.now() - passStart;
+        sampleStart = performance.now();
+        token = pickToken(logits, vocab, sampling, seen);
+        seen.add(token);
+        samplingMs = performance.now() - sampleStart;
+        stats.specPlainSteps = (stats.specPlainSteps as number) + 1;
+        record(passMs, samplingMs, 1);
+        generated++; index.push(token);
+        yield token;
+        continue;
+      }
+      const rows = await this.verifyPass(set, token, draft), passMs = performance.now() - passStart;
+      sampleStart = performance.now();
+      const emitted: number[] = [];
+      let hits = 0;
+      for (let i = 0; i <= draft.length; i++) {
+        const t = pickToken(rows.subarray(i * stride, i * stride + vocab), vocab, sampling, seen);
+        seen.add(t); emitted.push(t);
+        if (i < draft.length && t === draft[i]) hits++;
+        if (stop.has(t) || generated + emitted.length >= max || i === draft.length || t !== draft[i]) break;
+      }
+      samplingMs = performance.now() - sampleStart;
+      this.commitVerify([token, ...emitted.slice(0, -1)]);   // the pending token and the emitted ones but the last (the next pending token; a stop token is never fed)
+      stats.specRounds = (stats.specRounds as number) + 1; stats.specDrafted = (stats.specDrafted as number) + draft.length; stats.specAccepted = (stats.specAccepted as number) + hits;
+      record(passMs, samplingMs, emitted.length);
+      for (const t of emitted) { generated++; index.push(t); yield t; }
+      token = emitted[emitted.length - 1];
+    }
+  }
+
   /** Greedy (or sampled) generation from prompt token ids; yields each new token id (the stop token is yielded too, then the loop ends). */
   async *generate(tokens: number[], options: GenerateOptions = {}): AsyncGenerator<number> {
     if (this.busy) throw new Error('a generation is already running on this model');
     this.busy = true;
     try {
       const stop = new Set(options.stopTokens ?? this.pkg.model.eos_token_ids), max = options.maxNewTokens ?? 128;
+      const speculative = await this.prepareSpeculative(options.speculative, options.onProgress);   // builds the verify graphs on first use (before the prefill is timed); null = plain decoding
       let t = performance.now();
       let logits = await this.prefill(tokens, options.signal, options.onProgress, options.reuse !== false);
       if (!logits) return;   // aborted during the prefill: nothing was yielded
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds,
-        cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled };
+        cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled,
+        ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
+      if (speculative && 'set' in speculative) { yield* this.speculativeLoop(speculative, tokens, logits, stop, max, sampling, seen, options.signal, t); return; }
       for (let i = 0; i < max; i++) {
         const sampleStart = performance.now();
         const token = pickToken(logits, this.pkg.model.vocab, sampling, seen);

@@ -130,14 +130,56 @@ export function decodeSelectors(R: number, filled: number): { rowsToKeep: Half; 
   return { rowsToKeep, rowSelector };
 }
 
-/** rowsToKeep [P], rowSelector [P * R]: staging row i -> main cache row base+i (rows beyond the cache are dropped); `wrap`: slot (base+i) mod P of a ring (R <= P: the slots of one flush differ); P = the rows of THIS cache */
-export function flushSelectors(P: number, R: number, base: number, wrap = false): { rowsToKeep: Half; rowSelector: Half } {
+/** rowsToKeep [P], rowSelector [P * R]: staging row i -> main cache row base+i (rows beyond the cache are dropped); `wrap`: slot (base+i) mod P of a ring (R <= P: the slots of one flush differ); P = the rows of THIS cache.
+ *  `count` (speculative decoding: a partial flush when the staging buffer holds fewer than R valid rows): only the first `count` staging rows are moved */
+export function flushSelectors(P: number, R: number, base: number, wrap = false, count = R): { rowsToKeep: Half; rowSelector: Half } {
   const rowsToKeep = newHalf(P).fill(1), rowSelector = newHalf(P * R);
-  for (let i = 0; i < R; i++) {
+  for (let i = 0; i < count; i++) {
     const slot = wrap ? (base + i) % P : base + i;
     if (slot < P) { rowsToKeep[slot] = 0; rowSelector[slot * R + i] = 1; }
   }
   return { rowsToKeep, rowSelector };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------- speculative decoding: the VERIFY pass (staged KV)
+// C rows [last token, draft ...] in one dispatch of the verify graphs: the main cache is read-only, row i (< valid) is written into staging row filled + i, the unused rows write nothing.
+/** layer type -> { cos, sin } [C * headDim]: the valid rows have the positions first .. first+valid-1, the unused rows after them repeat the last real position */
+export function verifyRopeTables(spec: LayoutSpec, first: number, valid: number, C: number): Record<string, { cos: Half; sin: Half }> {
+  return ropeTables(spec, Array.from({ length: C }, (_, i) => first + Math.min(i, valid - 1)), C, 0);
+}
+
+/** layer type -> mask float16 [C * (rows + R)]: row i (< valid) is the token at position base + filled + i: it sees the main cache like a decode step of that position and the staging rows 0 .. filled + i
+ *  (causal inside the chunk); the unused rows i >= valid copy the last valid row (finite; their output is ignored) */
+export function verifyMasks(spec: LayoutSpec, P: number, R: number, C: number, base: number, filled: number, valid: number, ring = 0): Record<string, Half> {
+  const out: Record<string, Half> = {};
+  for (const type of layerTypesOf(spec)) {
+    const width = cacheRows(type, P, ring) + R, mask = newHalf(C * width);
+    for (let i = 0; i < valid; i++) decodeMaskInto(spec, type, mask.subarray(i * width, (i + 1) * width), P, base + filled + i, base, filled + i, ring);
+    for (let i = valid; i < C; i++) mask.copyWithin(i * width, (valid - 1) * width, valid * width);
+    out[type] = mask;
+  }
+  return out;
+}
+
+/** stagingRowsToKeep [R], stagingRowSelector [R * C]: verify row i (< valid) is written into staging row filled + i; needs filled + valid <= R */
+export function verifySelectors(R: number, C: number, filled: number, valid: number): { rowsToKeep: Half; rowSelector: Half } {
+  if (filled + valid > R) throw new Error(`the staging buffer (${R} rows, ${filled} filled) has no room for ${valid} rows`);
+  const rowsToKeep = newHalf(R).fill(1), rowSelector = newHalf(R * C);
+  for (let i = 0; i < valid; i++) { rowsToKeep[filled + i] = 0; rowSelector[(filled + i) * C + i] = 1; }
+  return { rowsToKeep, rowSelector };
+}
+
+/** Prompt lookup: the up to `maxDraft` tokens that followed the MOST RECENT earlier occurrence of the last `ngram` tokens of `history` ([] when there is none). An occurrence is earlier when it starts before the suffix
+ *  itself and is followed by at least one token; the draft may run to the end of the history. (speculative.ts NgramIndex does the same with an index instead of a scan.) */
+export function lookupDraft(history: ArrayLike<number>, ngram: number, maxDraft: number): number[] {
+  const n = history.length;
+  if (maxDraft < 1 || n <= ngram) return [];
+  for (let start = n - ngram - 1; start >= 0; start--) {
+    let same = true;
+    for (let k = 0; k < ngram && same; k++) same = history[start + k] === history[n - ngram + k];
+    if (same) return Array.from({ length: Math.min(maxDraft, n - start - ngram) }, (_, k) => history[start + ngram + k]);
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------- prefill planning

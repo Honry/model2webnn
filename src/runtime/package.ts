@@ -40,7 +40,9 @@ export interface GemmaDecodeTable { head: string; blocks: Record<string, string>
 export interface QwenDecodeTable { head: string; blocks: Record<string, string>; tail: string; flush?: string; block_groups?: Record<string, GemmaBlockGroup[]> }
 /** One set of graphs of the package: a KV protocol x a compute type (x the staging rows of the staged protocol). Weights are shared by all variants. */
 export interface Variant { id: string; kv_style: 'staged' | 'onehot' | 'tensorScatter' | 'scatterND'; compute_type: 'float32' | 'float16'; staging_rows?: number; scatter_index_type?: 'int32' | 'int64'; value_layout?: 'natural' | 'transposed' }
-export interface VariantGraphs { lm_head: string; decode: Record<string, GraphTable>; prefill: Record<string, Record<string, GraphTable>> }
+/** The verify graphs of speculative decoding for one row count (plan.speculative): a decode step of C rows, tail with all rows, lm_head of C rows */
+export interface VerifyGraphs { head: string; block: string; tail: string; lm_head: string; block_groups?: Record<string, string> }
+export interface VariantGraphs { lm_head: string; decode: Record<string, GraphTable>; prefill: Record<string, Record<string, GraphTable>>; verify?: Record<string, Record<string, VerifyGraphs>> }   // verify: max length -> rows -> graphs (staged variants of a package built with --spec-verify)
 export interface Plan {
   max_lengths: number[]; prefill_chunks: number[]; blocks_per_graph: number[]; prefill_blocks_per_graph: number[];
   variants: Variant[]; default_variant: string;
@@ -49,6 +51,8 @@ export interface Plan {
   weights: { attention: string[] | Record<string, string[]>; ffn: string[]; final_norm: string[]; embedding: string[]; head_extra?: string[]; ple_table?: string[] };
   /** the session options the model family runs best with (families/*.json `recommended`): used when the caller does not choose; a group size the package does not contain is already 1 here */
   recommended?: { kv_style?: Variant['kv_style']; blocks_per_graph?: number; prefill_blocks_per_graph?: number; prefill_chunks?: number[]; sampling?: { temperature?: number; top_p?: number; top_k?: number; presence_penalty?: number } };
+  /** the package has verify graphs for speculative decoding by prompt lookup (m2w --spec-verify ROWS): the row counts, the variants that have them. OFF unless the caller asks (generate option `speculative`). */
+  speculative?: { method: 'lookup'; verify_rows: number[]; variants?: string[] };
   architecture_kind?: 'gemma4' | 'qwen35';
   vision?: VisionPlan;
   state?: { conv_channels: number; v_heads: number; k_dim: number; v_dim: number; layers: number[] };   // qwen35: the layers that carry a Gated DeltaNet state instead of a KV cache

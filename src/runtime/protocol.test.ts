@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { cosSin, invFreqFor } from './rope.js';
 import {
   cacheRows, decodeMasks, decodeMasksOnehot, decodeSelectors, decodeSelectorsOnehot, flushSelectors, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables, scatterDecodeMasks, scatterPrefillMasks, slotPositions,
-  incachePrefillMasks, scatterNDDecodeIndices, scatterNDDecodeMasks, scatterNDPrefillIndices, scatterNDPrefillMasks, scatterPrefillRope, type LayoutSpec,
+  incachePrefillMasks, lookupDraft, verifyMasks, verifyRopeTables, verifySelectors, scatterNDDecodeIndices, scatterNDDecodeMasks, scatterNDPrefillIndices, scatterNDPrefillMasks, scatterPrefillRope, type LayoutSpec,
   chooseGrid, expandImageTokens, formatSeconds, mropeAxes, mropePositions, orderedGrids, patchify, ropeTablesMrope, videoGroupTokens, videoPromptText, videoTimestamps, type Grid,
 } from './protocol.js';
 
@@ -69,6 +69,35 @@ describe('protocol', () => {
       expect(Array.from(rowsToKeep as ArrayLike<number>)).toEqual(v.rows_to_keep);
       expect(onesOf(rowSelector, R)).toEqual(v.row_selector_ones);
     }
+  });
+  it('speculative decoding: verify masks, selectors and RoPE rows of C rows (valid rows, causal inside the staging buffer, unused rows), like the reference', () => {
+    for (const v of g.verify) {
+      const masks = verifyMasks(spec, P, R, C, v.base, v.filled, v.valid);
+      for (const type of Object.keys(v.masks)) expect(visibleColumns(masks[type], C), `mask ${type} ${v.base}/${v.filled}/${v.valid}`).toEqual(v.masks[type]);
+      const { rowsToKeep, rowSelector } = verifySelectors(R, C, v.filled, v.valid);
+      expect(Array.from(rowsToKeep as ArrayLike<number>)).toEqual(v.selectors.rows_to_keep);
+      expect(onesOf(rowSelector, C)).toEqual(v.selectors.row_selector_ones);
+      const tables = verifyRopeTables(spec, v.base + v.filled, v.valid, C);
+      for (const type of Object.keys(v.rope)) { close(Array.from(tables[type].cos as ArrayLike<number>), v.rope[type].cos, 2e-3); close(Array.from(tables[type].sin as ArrayLike<number>), v.rope[type].sin, 2e-3); }
+    }
+    expect(() => verifySelectors(R, C, 3, 2)).toThrow(/no room/);
+  });
+  it('verify row i is the decode mask of its position', () => {
+    const masks = verifyMasks(spec, P, R, C, 21, 1, 3);
+    for (const type of Object.keys(masks)) {
+      const width = masks[type].length / C;
+      for (let i = 0; i < 3; i++) expect(Array.from(masks[type].subarray(i * width, (i + 1) * width))).toEqual(Array.from(decodeMasks(spec, P, R, 22 + i, 21, 1 + i)[type] as ArrayLike<number>));
+    }
+  });
+  it('partial flush selectors move only the first rows', () => {
+    for (const v of g.partial_flush) {
+      const { rowsToKeep, rowSelector } = flushSelectors(P, R, v.base, false, v.count);
+      expect(Array.from(rowsToKeep as ArrayLike<number>)).toEqual(v.rows_to_keep);
+      expect(onesOf(rowSelector, R)).toEqual(v.row_selector_ones);
+    }
+  });
+  it('prompt lookup: the draft is what followed the most recent earlier occurrence of the last n tokens', () => {
+    for (const v of g.lookup) expect(lookupDraft(v.history, v.ngram, v.max_draft), JSON.stringify(v)).toEqual(v.draft);
   });
   it('onehot KV: decode masks and selectors', () => {
     const v = g.onehot_decode, masks = decodeMasksOnehot(spec, P, v.pos);

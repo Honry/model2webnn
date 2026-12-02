@@ -48,7 +48,7 @@ export function downloadTracker(files: { file: string; bytes: number }[], progre
 }
 
 /** Per decode step: host = writing the step inputs, enqueue = queueing the dispatches (incl. a flush when due), wait = reading the logits (the device finishing the chain), sampling = picking the token. */
-export interface StepTiming { hostMs: number; enqueueMs: number; waitMs: number; samplingMs: number; totalMs: number; hostParts?: Record<string, number> }   // hostParts (Gemma 4): where hostMs went (embed, rope, masks, ple = waiting for the per-layer embedding row)
+export interface StepTiming { hostMs: number; enqueueMs: number; waitMs: number; samplingMs: number; totalMs: number; hostParts?: Record<string, number>; tokens?: number }   // tokens (speculative decoding only): the tokens this pass (verify round or plain step) produced; absent without speculative decoding (= 1)   // hostParts (Gemma 4): where hostMs went (embed, rope, masks, ple = waiting for the per-layer embedding row)
 export interface Stats {
   loadMs: number; buildMs: number; weightsMs: number; prefillMs: number; prefillChunks: number; promptTokens: number; decodeSteps: number; decodeMs: number; tpotMs: number;
   stepMs: number[]; steps: StepTiming[]; flushes: number; prefillPlan: number[];
@@ -57,6 +57,10 @@ export interface Stats {
   cachedTokens?: number; reusedTokens?: number; prefillTokens?: number;
   pleHits?: number; pleReads?: number;   // Gemma 4: decode steps whose per-layer embedding row was in memory / had to be read from the table file (so far in this generation)
   videoTokens?: number; videoGroups?: number;   // Qwen3.5 with a video: its tokens (all temporal groups) in the prompt, and the groups the tower ran on (their time is part of visionMs too)
+  /** Speculative decoding (generate option `speculative`; absent when it was not asked for): active false = ignored, specNote says why. Per generation: verify rounds, draft tokens proposed / accepted, plain decode steps
+   *  (no draft found). decodeSteps / stepMs / steps then count PASSES' tokens as usual: decodeSteps = tokens produced by decode passes (every token but the first), tpotMs = decodeMs / decodeSteps, steps has one entry per
+   *  pass (round or plain step) with its token count; tokensPerRound = decodeSteps / (specRounds + specPlainSteps). */
+  specActive?: boolean; specNote?: string; specRows?: number; specRounds?: number; specDrafted?: number; specAccepted?: number; specPlainSteps?: number; tokensPerRound?: number;
   imageTokens?: number; visionMs?: number; visionBuildMs?: number;   // Qwen3.5 with images: image tokens in the prompt, time of the image tower (inside prefillMs), time spent building the graphs of a grid preset on its first use (inside prefillMs, not in visionMs)
 }
 export const emptyStats = (): Stats => ({ loadMs: 0, buildMs: 0, weightsMs: 0, prefillMs: 0, prefillChunks: 0, promptTokens: 0, decodeSteps: 0, decodeMs: 0, tpotMs: 0, stepMs: [], steps: [], flushes: 0, prefillPlan: [], graphBuilds: [] });

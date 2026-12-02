@@ -5,6 +5,7 @@ import { Qwen35LLM } from './llm-qwen35.js';
 import type { Stats } from './llm-common.js';
 import { openPackage, type ModelPackage, type PackageSource, type Variant } from './package.js';
 import type { Half } from './protocol.js';
+import type { SpeculativeSupport } from './speculative.js';
 
 /** What the pages and apps use of a loaded model (implemented by LLM and Gemma4LLM). */
 export interface Model {
@@ -15,6 +16,8 @@ export interface Model {
   readonly chunkSize: number;
   stats: Stats;
   planFor(tokenCount: number): number[];
+  /** can the generate option `speculative` be used with this model and session? (only the Qwen3-like runtime with a package that has verify graphs; the others ignore the option) */
+  speculativeSupport(): SpeculativeSupport;
   generate(tokens: number[], options?: GenerateOptions): AsyncGenerator<number>;
   reconfigure(options: SessionOptions): Promise<void>;
   destroy(): void;
