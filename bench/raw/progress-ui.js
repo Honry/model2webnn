@@ -36,7 +36,7 @@ const STEP_TIPS = {
 };
 
 export function createLoadProgress({ roots, topBar, device = "" }) {
-    let steps = [], caption = "", cacheNote = "", mode = "idle", fresh = true, downloadStart = 0, downloadBase = 0, hideTimer = null;   // mode: idle | running | error | done
+    let steps = [], caption = "", doneText = "Model loaded", cacheNote = "", mode = "idle", fresh = true, downloadStart = 0, downloadBase = 0, hideTimer = null;   // mode: idle | running | error | done
     const views = roots.map((root) => { root.replaceChildren(); const list = el("div", "lp-steps"), text = el("div", "lp-caption"), note = el("div", "lp-note"); root.append(list, text, note); return { root, list, text, note }; });
     const fill = (value) => `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
     const overall = () => {
@@ -68,7 +68,7 @@ export function createLoadProgress({ roots, topBar, device = "" }) {
             root.dataset.state = mode;
             note.hidden = !cacheNote || mode === "idle";
             if (!note.hidden) { note.replaceChildren(svgIcon("alert"), el("span", "long", "Could not save the files on this device (storage full?)"), el("span", "short", "Not saved (storage full?)")); note.dataset.tip = cacheNote; }   // the tooltip has the whole sentence
-            if (mode === "done") { const row = el("div", "lp-done"); row.append(svgIcon("check"), "Model loaded"); list.replaceChildren(row); text.textContent = ""; continue; }   // one green check and one message
+            if (mode === "done") { const row = el("div", "lp-done"); row.append(svgIcon("check"), doneText); list.replaceChildren(row); text.textContent = ""; continue; }   // one green check and one message
             list.replaceChildren(...steps.map((step) => {
                 const state = mode === "error" && step === active ? "error" : step.cached ? "cached" : step.frac >= 1 ? "done" : step.frac > 0 || step === active ? "running" : "waiting";
                 const node = el("div", "lp-row"), bar = el("span", "lp-bar"), inner = el("i");
@@ -94,7 +94,7 @@ export function createLoadProgress({ roots, topBar, device = "" }) {
     const ensure = (key, label, weight = 0) => step(key) ?? (steps.push({ key, label, weight, frac: 0, numbers: { text: "–" } }), step(key));   // an extra step after the three
     const api = {
         begin(isFresh = true) {
-            clearTimeout(hideTimer); fresh = isFresh; mode = "running"; caption = "Starting…"; cacheNote = ""; downloadStart = 0;
+            clearTimeout(hideTimer); fresh = isFresh; mode = "running"; caption = "Starting…"; cacheNote = ""; downloadStart = 0; doneText = "Model loaded";
             steps = STEPS.map((s) => ({ ...s, frac: 0, numbers: { text: "–" }, kept: !isFresh && s.key !== "build" }));
             for (const s of steps) if (s.kept) s.frac = 1;
             render();
@@ -150,6 +150,25 @@ export function createLoadProgress({ roots, topBar, device = "" }) {
             clearTimeout(hideTimer); hideTimer = setTimeout(() => api.hide(), cacheNote ? 15000 : 3500);   // the warning about the cache stays longer
         },
         hide() { mode = "idle"; render(); },
+        /** a step of its own after the load (the speculative decoding set-up): one row with its bar, "k of n" and a caption; update(loaded, total, caption, numbers) / finish(readyText) / close().
+         *  Used while the page is idle it shows the block by itself and ends with the ready text (a few seconds); used during a load it is one more row of the load. */
+        extra(label) {
+            clearTimeout(hideTimer);
+            const joined = mode === "running";
+            if (!joined) { mode = "running"; steps = []; caption = "Starting…"; cacheNote = ""; }
+            const row = ensure(`extra-${label}`, label, 0); row.frac = 0; row.numbers = { text: "…" };
+            render();
+            return {
+                update(loaded, total, text, numbers) { row.frac = total ? Math.min(1, loaded / total) : 0; row.indeterminate = !total; row.numbers = numbers ?? { text: "…" }; caption = text; render(); },
+                finish(readyText) {
+                    row.frac = 1; row.indeterminate = false;
+                    if (joined) { caption = readyText; render(); return; }
+                    mode = "done"; doneText = readyText; caption = readyText; render();
+                    clearTimeout(hideTimer); hideTimer = setTimeout(() => api.hide(), 5000);
+                },
+                close() { steps = steps.filter((s) => s !== row); if (!joined) api.hide(); else render(); },
+            };
+        },
     };
     return api;
 }

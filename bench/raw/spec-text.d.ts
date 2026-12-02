@@ -9,3 +9,8 @@ export declare function specLine(spec: SpecStats | null | undefined): string;
 export declare const specTip: (spec: SpecStats | null | undefined) => string;
 export declare function specTurnText(spec: SpecStats | null | undefined): string;
 export declare function specStateText(spec: SpecStats | null | undefined, mode?: string): string;
+export declare function specPrepStep(event?: { stage?: string; loaded?: number; total?: number }): { loaded: number; total: number; numbers: { main?: string; of?: string; text?: string }; caption: string };
+export declare const specReadyText: (ms: number) => string;
+export declare const specSetupTip: (result: { buildMs?: number; graphs?: { name: string; ms: number }[] } | null | undefined) => string;
+export declare const specPreparedLog: (result: { buildMs?: number; graphs?: { name: string; ms: number }[] } | null | undefined) => string;
+export declare function runSpecPrep(options?: { prepare?: (options: { signal?: AbortSignal; onProgress: (event: any) => void }) => Promise<unknown>; signal?: AbortSignal; onStep?: (step: ReturnType<typeof specPrepStep>) => void }): Promise<{ status: 'ready' | 'cancelled' | 'unavailable'; result?: any }>;

@@ -37,7 +37,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=23";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=24";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -51,12 +51,12 @@ import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText } from "./spec-text.js?v=1";
+import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog } from "./spec-text.js?v=3";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=13";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
-import { createLoadProgress } from "./progress-ui.js?v=12";
+import { createLoadProgress } from "./progress-ui.js?v=13";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
 import { renderPipeline, updatePipelineSession } from "./pipeline.js?v=1";
 import { setRawOutput, rawOutputOn } from "./answer-view.js?v=6";
@@ -1519,6 +1519,7 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
             byId("loadedLabel").title = packageMode ? session.label : `max length ${maxLength}, chunk ${session.chunkSizes.join("+")}, kv ${kvStyle}${stagedKv ? ` (${stagingRows} rows)` : ""}, ${computeType}, blocks/graph ${blocksPerGraph}${prefillBlocksPerGraph !== blocksPerGraph ? ` (prefill ${prefillBlocksPerGraph})` : ""}`;
             loadedKey = selectionKey(); fileAttach?.refreshTokens();   // the Load button turns into a quiet "Apply options"; the file chips count with the tokenizer now (renderLoadButton, from setBusy)
             setStatus("ready"); progressUi.done(); videoAttach?.refresh();
+            if (specOption() !== false) { try { await prepareSpecStopable(); } catch (error) { log("fatal", "Speculative decoding setup failed: " + error); setHint(`Speculative decoding could not be prepared: ${error?.message ?? error}`, true); } }   // spec=lookup (or the option) with a load: the set-up is part of it, before the first answer
             if (pendingPreset !== null && presetCache.get(pendingPreset)?.text === promptBox.value) { promptBox.value = presetText(pendingPreset); pendingPreset = null; scheduleContext(); }   // a long preset chosen before the load: counted again with the real tokenizer
             refreshPresets();
         } catch (error) { log("fatal", "Load failed: " + String(error && error.stack ? error.stack : error).slice(0, 1500)); setStatus("FAILED: " + error); showError(error, "load"); offerSmaller(error, +maxLengthSelect.value); }
@@ -1606,6 +1607,7 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
             const before = model.currentSession?.();
             const session = await model.getSession(maxLength, chunkSize, options);   // (rebuilds the graphs when the options changed since the last turn)
             refreshSpec();
+            if (await prepareSpecIfWanted(controller.signal) === "cancelled") return;   // (a changed session needs its verify graphs again; Stop cancels and turns the option off)
             loadedKey = selectionKey();
             if (before && session !== before) { resetResults(); reuseFlags.reset = true; }   // another session: the numbers of the old one do not stay
             showSession(`session: ${session.label}`);
@@ -1735,9 +1737,47 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
         specSelect.disabled = !!reason; specSelect.value = reason ? "off" : specWanted; byId("specNote").hidden = !reason; byId("specNote").textContent = reason;
         specSelect.dispatchEvent(new Event("change"));   // the chips follow the disabled state and the value
     };
+    // the set-up of the verify graphs: done as soon as the option is on and the model is loaded (not inside the first answer), as a row "Speculative decoding" of the load block; Send waits, Stop cancels and turns the option off
+    let specPreparedFor = null, specSetup = null, specCancelled = false;
+    const showSpecSetup = (result) => {
+        byId("row-spec-setup").hidden = !result;
+        if (result) { byId("sum-spec-setup").textContent = `${(result.buildMs / 1000).toFixed(1)} s`; byId("row-spec-setup").firstElementChild.dataset.tip = specSetupTip(result); }
+    };
+    async function prepareSpecIfWanted(signal) {
+        const session = model?.currentSession?.();
+        if (!model || !session || specOption() === false || specPreparedFor === session) return "ready";
+        const row = progressUi.extra("Speculative decoding");
+        const run = await runSpecPrep({ prepare: model.prepareSpeculative, signal, onStep: (step) => row.update(step.loaded, step.total, step.caption, step.numbers) });
+        if (run.status === "unavailable") { row.close(); return "unavailable"; }   // the runtime has no such call: the first answer builds the graphs (its bubble says so)
+        if (run.status === "cancelled") {
+            row.close(); specWanted = "off"; specSelect.value = "off"; specSelect.dispatchEvent(new Event("change"));
+            specCancelled = true; setHint("Speculative decoding setup was cancelled; it is off.", true); setTimeout(() => setHint(baseHint()), 5000);
+            return "cancelled";
+        }
+        specPreparedFor = session;
+        if (run.result.cached) { row.close(); return "ready"; }   // built earlier in this session: nothing to show (the first set-up time stays in Details)
+        specSetup = run.result;
+        row.finish(specReadyText(run.result.buildMs)); showSpecSetup(run.result);
+        log("speculative_prepared", specPreparedLog(run.result), { build_ms: Math.round(run.result.buildMs), graphs: run.result.graphs });
+        return "ready";
+    }
+    // switching the option on with a loaded model: prepare now, as a pseudo generation (the Send button becomes Stop and cancels; Enter waits)
+    async function prepareSpecStopable() {   // the Send button is Stop while it runs
+        generating = true; controller = new AbortController(); renderRunButton();
+        try { return await prepareSpecIfWanted(controller.signal); }
+        finally { generating = false; stopping = false; controller = null; renderRunButton(); }
+    }
+    async function prepareSpecStandalone() {
+        if (busy || sending || !model || specOption() === false || specPreparedFor === model.currentSession?.()) return;
+        setBusy(true);
+        setHint("Finishing speculative decoding setup…");
+        try { await prepareSpecStopable(); }
+        catch (error) { log("fatal", "Speculative decoding setup failed: " + error); setHint(`Speculative decoding could not be prepared: ${error?.message ?? error}`, true); }
+        finally { setBusy(false); controller = null; if (specCancelled) specCancelled = false; else setHint(baseHint()); setStatus("ready"); }
+    }
     const specSuffix = (result) => (result?.spec?.active ? ` · ${specTurnText(result.spec)}` : "");   // the A/B line of a scripted turn gets the speculative numbers
     const specOption = () => specOptionOf({ mode: specWanted, supported: specState.supported, rows: specParams.rows, ngram: specParams.ngram });
-    byId("kvStyleSelect").addEventListener("change", () => refreshSpec()); specSelect.addEventListener("change", () => { if (!specSelect.disabled) specWanted = specSelect.value; syncUrl(); });
+    byId("kvStyleSelect").addEventListener("change", () => refreshSpec()); specSelect.addEventListener("change", () => { const before = specWanted; if (!specSelect.disabled) specWanted = specSelect.value; syncUrl(); if (specWanted === "lookup" && before !== "lookup") prepareSpecStandalone(); });
     refreshSpec();
     const reuseToggle = byId("reuseToggle");
     reuseToggle.checked = reuseFromUrl;

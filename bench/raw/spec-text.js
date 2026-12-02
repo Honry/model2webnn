@@ -6,8 +6,10 @@
 //   specPreloadReason({ architecture, hasVerifyGraphs, kvStyle, windowed })   the same decision before the model is loaded, from the package files
 //   specRates(spec) / specLine(spec) / specTip(spec) / specTurnText(spec)   the numbers of a generation that used it: tokens per round, draft hit rate, share of plain steps
 //   specStateText(spec, mode)     "on" / "off" / "not used (<why>)" for the Details row
+//   specPrepStep(event)           a runtime progress event { stage: "speculative", loaded, total } -> { loaded, total, numbers: { main, of }, caption }   specReadyText(ms)   specSetupTip(result)   specPreparedLog(result)
+//   runSpecPrep({ prepare, signal, onStep })   run the set-up with progress; -> { status: "ready" | "cancelled" | "unavailable", result? }   (result.cached: the graphs existed already, nothing was built)
 export const SPEC_TIP = [
-    "Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it.",
+    "Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it. Turning it off keeps the set-up for this session, so switching it on again is instant.",
     "Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling.",
 ].join("\n");
 
@@ -61,4 +63,27 @@ export function specStateText(spec, mode = "off") {
     if (spec?.active) return "on";
     if (spec && mode === "lookup") return `not used (${specReasonText(spec.note)})`;
     return "off";
+}
+
+/** the set-up of the verify graphs (llm.prepareSpeculative): one row of the load-progress block, "k of n" and the plain caption */
+export function specPrepStep(event = {}) {
+    const total = Math.max(0, Number(event.total) || 0), loaded = Math.max(0, Math.min(Number(event.loaded) || 0, total || Infinity)), k = total ? Math.min(loaded + 1, total) : 0;
+    return { loaded, total, numbers: total ? { main: String(k), of: String(total) } : { text: "…" }, caption: total ? `Preparing speculative decoding · building graph ${k} of ${total}` : "Preparing speculative decoding…" };
+}
+const seconds1 = (ms) => `${(ms / 1000).toFixed(1)} s`;
+export const specReadyText = (ms) => `Speculative decoding ready · ${seconds1(ms)}`;
+export const specSetupTip = (result) => `The graphs that check the guesses were built once for this session. Switching speculative decoding off and on again does not build them again.
+Technical: ${(result?.graphs ?? []).map((g) => `${g.name} ${seconds1(g.ms)}`).join(", ") || "no per-graph timings"}; total ${seconds1(result?.buildMs ?? 0)}`;
+export const specPreparedLog = (result) => `Speculative decoding prepared in ${seconds1(result?.buildMs ?? 0)}${result?.graphs?.length ? ` (${result.graphs.map((g) => `${g.name} ${Math.round(g.ms)} ms`).join(", ")})` : ""}`;
+
+export async function runSpecPrep({ prepare, signal, onStep = () => {} } = {}) {
+    if (typeof prepare !== "function") return { status: "unavailable" };
+    try {
+        const result = await prepare({ signal, onProgress: (event) => onStep(specPrepStep(event)) });
+        if (result == null || result.supported === false) return { status: "unavailable", reason: result?.reason };   // the runtime cannot (or has no such call): nothing was built
+        return { status: "ready", result };
+    } catch (error) {
+        if (signal?.aborted || error?.name === "AbortError") return { status: "cancelled" };
+        throw error;
+    }
 }

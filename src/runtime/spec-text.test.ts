@@ -1,6 +1,6 @@
 // bench/raw/spec-text.js: the speculative decoding option of the chat page (URL, generate option, reasons, numbers).
 import { describe, expect, it } from 'vitest';
-import { SPEC_TIP, parseSpecParams, specLine, specOptionOf, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
+import { SPEC_TIP, parseSpecParams, runSpecPrep, specLine, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
 
 const get = (params: Record<string, string>) => (name: string) => params[name] ?? null;
 const spec = { active: true, rounds: 20, plainSteps: 12, drafted: 100, accepted: 71, tokensPerRound: 2.4 };
@@ -66,5 +66,37 @@ describe('the numbers', () => {
     expect(specStateText(spec, 'lookup')).toBe('on');
     expect(specStateText(undefined, 'off')).toBe('off');
     expect(specStateText({ active: false, note: 'speculative decoding needs the staged KV protocol' }, 'lookup')).toBe('not used (Needs the staged KV update.)');
+  });
+});
+
+describe('the set-up of the verify graphs', () => {
+  it('maps a progress event to a row: "k of n" and the plain caption', () => {
+    expect(specPrepStep({ stage: 'speculative', loaded: 0, total: 6 })).toEqual({ loaded: 0, total: 6, numbers: { main: '1', of: '6' }, caption: 'Preparing speculative decoding · building graph 1 of 6' });
+    expect(specPrepStep({ loaded: 5, total: 6 }).numbers).toEqual({ main: '6', of: '6' });
+    expect(specPrepStep({ loaded: 9, total: 6 }).numbers).toEqual({ main: '6', of: '6' });
+    expect(specPrepStep({}).caption).toBe('Preparing speculative decoding…');
+  });
+  it('the ready line, the tooltip with the per-graph list, the log line', () => {
+    const result = { buildMs: 7400, graphs: [{ name: 'head', ms: 400 }, { name: 'block', ms: 6100 }, { name: 'lm_head', ms: 900 }] };
+    expect(specReadyText(7400)).toBe('Speculative decoding ready · 7.4 s');
+    const [plain, technical] = specSetupTip(result).split(String.fromCharCode(10));
+    expect(plain).toMatch(/^The graphs that check the guesses were built once for this session/);
+    expect(technical).toBe('Technical: head 0.4 s, block 6.1 s, lm_head 0.9 s; total 7.4 s');
+    expect(specPreparedLog(result)).toBe('Speculative decoding prepared in 7.4 s (head 400 ms, block 6100 ms, lm_head 900 ms)');
+    expect(SPEC_TIP).toContain('switching it on again is instant');
+  });
+  it('runs the set-up with progress; ready, cancelled and unavailable are told apart', async () => {
+    const steps: number[] = [];
+    const ready = await runSpecPrep({ prepare: async ({ onProgress }) => { onProgress({ loaded: 0, total: 2 }); onProgress({ loaded: 1, total: 2 }); return { buildMs: 10, graphs: [] }; }, onStep: (s) => steps.push(s.loaded) });
+    expect(ready).toEqual({ status: 'ready', result: { buildMs: 10, graphs: [] } });
+    expect(steps).toEqual([0, 1]);
+    const controller = new AbortController();
+    const cancelled = await runSpecPrep({ prepare: async ({ signal }) => { controller.abort(); if (signal?.aborted) throw Object.assign(new Error('stopped'), { name: 'AbortError' }); return {}; }, signal: controller.signal });
+    expect(cancelled).toEqual({ status: 'cancelled' });
+    expect(await runSpecPrep({})).toEqual({ status: 'unavailable' });
+    expect(await runSpecPrep({ prepare: async () => null })).toEqual({ status: 'unavailable' });
+    expect(await runSpecPrep({ prepare: async () => ({ supported: false, reason: 'no verify graphs' }) })).toEqual({ status: 'unavailable', reason: 'no verify graphs' });
+    expect((await runSpecPrep({ prepare: async () => ({ supported: true, cached: true, buildMs: 0, graphs: [] }) })).status).toBe('ready');
+    await expect(runSpecPrep({ prepare: async () => { throw new Error('boom'); } })).rejects.toThrow('boom');
   });
 });

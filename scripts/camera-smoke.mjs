@@ -1,7 +1,7 @@
 // Smoke scenarios of the camera and the live view of bench/raw/chat.html with a FAKE camera (headless Chrome: --use-fake-ui-for-media-stream --use-fake-device-for-media-stream), on the tiny Qwen3.5 package
 // with the mock WebNN context of scripts/page-smoke.mjs (answers are meaningless; what is checked is that the page logic runs: no exception, the right state after every step).
 //
-//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, placeholder, spec-on, spec-unsupported, auto-armed, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
+//   node scripts/camera-smoke.mjs [scenario ...]        (no argument: all)   scenarios: snapshot, placeholder, spec-on, spec-unsupported, spec-prepare, spec-prepare-real, spec-prepare-url, spec-prepare-cancel, auto-armed, snapshots-kept, auto-left-out, live-switch, live-url, camera-url, speed-url, pause-resume, close-during-start, double-switch, speeds, send-while-live
 // Every scenario runs in its own browser through page-smoke.mjs (--eval) and prints PASS / FAIL lines; the exit code is 1 when a check failed or the page reported a browser error.
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -51,6 +51,58 @@ const SCENARIOS = {
     g("specSelect").value = "off"; g("specSelect").dispatchEvent(new Event("change"));
     g("prompt").value = "again"; g("prompt").dispatchEvent(new Event("input")); g("runButton").click(); await sleep(500); await idle();
     check("Off: no speculative numbers and the row says off", g("sum-spec").textContent === "off" && g("row-spec-rate").hidden, g("sum-spec").textContent);
+    return finish();`,
+  // the set-up of the verify graphs when the option is switched on with a loaded model (the runtime call is replaced by a fake with ?dev=1: 3 graphs, 400 ms each)
+  'spec-prepare': `
+    const fake = (ms) => (window.__m2wSpecPrepare = async ({ onProgress, signal }) => { for (let k = 0; k < 3; k++) { onProgress({ stage: "speculative", loaded: k, total: 3 }); await sleep(ms); if (signal?.aborted) throw Object.assign(new Error("stopped"), { name: "AbortError" }); } return { buildMs: 1200, graphs: [{ name: "head", ms: 300 }, { name: "block", ms: 700 }, { name: "lm_head", ms: 200 }] }; });
+    fake(400);
+    g("loadButton").click(); await until(() => /^ready/i.test(g("status").textContent.trim()), 30000); await sleep(500);
+    const chip = [...g("specSelect").nextElementSibling.querySelectorAll("button")].find((b) => b.textContent.includes("Prompt lookup"));
+    chip.click();
+    await until(() => [...document.querySelectorAll("#loadProgress .lp-row")].some((r) => r.querySelector(".lp-label")?.textContent === "Speculative decoding"), 5000);
+    const row = [...document.querySelectorAll("#loadProgress .lp-row")].find((r) => r.querySelector(".lp-label")?.textContent === "Speculative decoding");
+    check("a row Speculative decoding appears in the load block", !!row);
+    check("its numbers say k / n", (row?.querySelector(".lp-num")?.textContent ?? "").includes("/"), row?.querySelector(".lp-num")?.textContent);
+    check("the caption is plain", g("loadProgress").querySelector(".lp-caption")?.textContent.startsWith("Preparing speculative decoding · building graph"), g("loadProgress").querySelector(".lp-caption")?.textContent);
+    check("Send is Stop while it prepares", g("runButton").getAttribute("aria-label") === "Stop");
+    await until(() => g("runButton").getAttribute("aria-label") === "Send", 10000);
+    check("Send is back afterwards", g("runButton").getAttribute("aria-label") === "Send" && !g("runButton").disabled);
+    check("the ready text shows the time", g("loadProgress").textContent.includes("Speculative decoding ready · 1.2 s"), g("loadProgress").textContent.slice(0, 80));
+    check("Details has the set-up time row with the per-graph tooltip", !g("row-spec-setup").hidden && g("sum-spec-setup").textContent === "1.2 s" && g("row-spec-setup").firstElementChild.dataset.tip.includes("block 0.7 s"), g("sum-spec-setup").textContent);
+    check("the log has the prepared line", g("log").textContent.includes("Speculative decoding prepared in 1.2 s"));
+    return finish();`,
+  // spec=lookup in the URL with autoRun: the set-up is part of the load, before the first answer
+  'spec-prepare-url': `
+    window.__m2wSpecPrepare = async ({ onProgress }) => { for (let k = 0; k < 2; k++) { onProgress({ stage: "speculative", loaded: k, total: 2 }); await sleep(200); } return { buildMs: 400, graphs: [{ name: "block", ms: 400 }] }; };
+    g("loadButton").click(); await until(() => /^ready/i.test(g("status").textContent.trim()), 30000); await sleep(800);
+    g("prompt").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await sleep(500); await idle();
+    const log = g("log").textContent, at = (text) => log.indexOf(text);
+    check("spec=lookup: the set-up was part of the load, before the first generation", at("Speculative decoding prepared in") > 0 && at("Speculative decoding prepared in") < at("Generation started"), at("Speculative decoding prepared in") + " vs " + at("Generation started"));
+    check("the answer is there", document.querySelectorAll(".msg.assistant").length === 1);
+    return finish();`,
+  // the REAL runtime call (llm.prepareSpeculative) on the tiny hybrid package: the row appears (or the set-up is instant), the option is usable afterwards, the numbers come
+  'spec-prepare-real': `
+    delete window.__m2wSpecPrepare;
+    g("loadButton").click(); await until(() => /^ready/i.test(g("status").textContent.trim()), 30000); await sleep(500);
+    [...g("specSelect").nextElementSibling.querySelectorAll("button")].find((b) => b.textContent.includes("Prompt lookup")).click();
+    await until(() => !g("row-spec-setup").hidden, 20000);
+    check("the real set-up finished and Details has its time", !g("row-spec-setup").hidden, g("sum-spec-setup").textContent);
+    check("Send is available", g("runButton").getAttribute("aria-label") === "Send" && !g("runButton").disabled);
+    g("prompt").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); await sleep(500); await idle();
+    check("the first answer used speculative decoding", g("sum-spec").textContent === "on", g("sum-spec").textContent);
+    check("no build happened inside the answer (the log says prepared before generation)", g("log").textContent.indexOf("Speculative decoding prepared in") < g("log").textContent.indexOf("Generation started"));
+    return finish();`,
+  // Stop while it prepares: cancelled, the option is Off again with a plain notice
+  'spec-prepare-cancel': `
+    window.__m2wSpecPrepare = async ({ onProgress, signal }) => { for (let k = 0; k < 20; k++) { onProgress({ stage: "speculative", loaded: k, total: 20 }); await sleep(200); if (signal?.aborted) throw Object.assign(new Error("stopped"), { name: "AbortError" }); } return { buildMs: 4000, graphs: [] }; };
+    g("loadButton").click(); await until(() => /^ready/i.test(g("status").textContent.trim()), 30000); await sleep(500);
+    [...g("specSelect").nextElementSibling.querySelectorAll("button")].find((b) => b.textContent.includes("Prompt lookup")).click();
+    await until(() => g("runButton").getAttribute("aria-label") === "Stop", 5000); await sleep(600);
+    g("runButton").click();
+    await until(() => g("runButton").getAttribute("aria-label") === "Send", 10000); await sleep(300);
+    check("the option is Off again", g("specSelect").value === "off");
+    check("a plain notice says so", (g("runHint")?.textContent ?? document.body.textContent).includes("Speculative decoding setup was cancelled; it is off."));
+    check("Details has no set-up time", g("row-spec-setup").hidden);
     return finish();`,
   // a model that cannot do it: the control is greyed out with the plain reason, the option is not passed
   'spec-unsupported': `
@@ -185,7 +237,8 @@ const SCENARIOS = {
     return finish();`,
 };
 const SPEC = 'bench/raw/chat.html?model=tiny-pkg&dev=1&maxLength=128&chunk=16&maxNewTokens=8&temperature=0&spec=lookup';
-const URLS = { 'spec-on': SPEC, 'spec-unsupported': `${BASE}&spec=lookup`, 'live-url': `${BASE}&camera=live`, 'camera-url': `${BASE}&camera=1`, 'speed-url': `${BASE}&camera=live&liveSpeed=fast`, snapshot: BASE };
+const SPEC_URL = 'bench/raw/chat.html?model=tiny-pkg&dev=1&maxLength=128&chunk=16&maxNewTokens=8&temperature=0';
+const URLS = { 'spec-prepare': SPEC_URL, 'spec-prepare-real': SPEC_URL, 'spec-prepare-cancel': SPEC_URL, 'spec-prepare-url': `${SPEC_URL}&spec=lookup`, 'spec-on': SPEC, 'spec-unsupported': `${BASE}&spec=lookup`, 'live-url': `${BASE}&camera=live`, 'camera-url': `${BASE}&camera=1`, 'speed-url': `${BASE}&camera=live&liveSpeed=fast`, snapshot: BASE };
 
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENARIOS);
 let failed = false;
