@@ -9,4 +9,4 @@ export { VisionTower, prepareImage, prepareVideo, videoFromPixels, withoutPixels
 export { buildPrompt, chat, Conversation, countPromptTokens, fillPlaceholders, strftime, tokenizerFromTransformersJs, type ChatOptions, type ConversationOptions, type Tokenizer, type Turn } from './chat.js';
 export { CachedSource, DirectorySource, UrlSource, openPackage, sourceFrom, type ModelPackage, type PackageSource, type Progress, type Plan, type UrlSourceOptions, type Variant } from './package.js';
 export { buildGraph, loadGraph, parseGraphDoc, type GraphDoc } from './ir-loader.js';
-export { FIXED_OVERHEAD_BYTES, deviceWeightBytes, kvRowsFor, kvBytes, expectedMemory, formatBytes, looksLikeMemoryError, nextSmallerLength, type MemoryNeed } from './memory.js';
+export { FIXED_OVERHEAD_BYTES, deviceWeightBytes, kvRowsFor, kvBytes, expectedMemory, speculativeExtraBytes, formatBytes, looksLikeMemoryError, nextSmallerLength, type MemoryNeed } from './memory.js';

@@ -25,13 +25,14 @@ export const clearPackageCache = (url) => new CachedSource(new UrlSource(url)).c
 
 const kvCacheMegabytes = (model, plan, maxLength) => kvBytes(model, plan, maxLength) / 2 ** 20;   // the runtime's formula (src/runtime/memory.ts): K + V, f16, double buffered, the layers that own a cache
 
-/** Mark every max length option with the memory it is expected to need (data-memory: "~5.1 GB") and a tooltip with the breakdown. An estimate, not a measurement: the browser hides the real RAM. `vision`: the image tower is loaded. */
-export function annotateMaxLengths(select, pkg, vision) {
+/** Mark every max length option with the memory it is expected to need (data-memory: "~5.1 GB") and a tooltip with the breakdown. An estimate, not a measurement: the browser hides the real RAM. `vision`: the image tower is loaded. `speculative`: speculative decoding is on and supported (adds the extra copy of the output table its checking pass keeps). */
+export function annotateMaxLengths(select, pkg, vision, speculative = false) {
     for (const option of select.options) {
-        const need = expectedMemory({ model: pkg.model, plan: pkg.plan, manifest: pkg.manifest, maxLength: +option.value, vision: !!vision && !!pkg.plan.vision });
+        const need = expectedMemory({ model: pkg.model, plan: pkg.plan, manifest: pkg.manifest, maxLength: +option.value, vision: !!vision && !!pkg.plan.vision, speculative: !!speculative });
+        const extra = need.speculativeBytes > 0;
         option.dataset.memory = `~${formatBytes(need.totalBytes)}`;
-        option.title = withTechnical(`A max length of ${need.maxLength} tokens (about ${approxWords(need.maxLength)} words) needs about ${formatBytes(need.totalBytes)} of memory in total. This is an estimate, not a measurement of your machine: pick what it can hold.`,
-            `device weights ${formatBytes(need.weightBytes)} + KV cache ${formatBytes(need.kvBytes)} + fixed overhead ${formatBytes(need.overheadBytes)} (browser, graph compiler, activations); calibrated on measurements of one model, the browser hides the real RAM`);
+        option.title = withTechnical(`A max length of ${need.maxLength} tokens (about ${approxWords(need.maxLength)} words) needs about ${formatBytes(need.totalBytes)} of memory in total${extra ? `, including ${formatBytes(need.speculativeBytes)} for speculative decoding (a second copy of the model's output table)` : ""}. This is an estimate, not a measurement of your machine: pick what it can hold.`,
+            `device weights ${formatBytes(need.weightBytes)} + KV cache ${formatBytes(need.kvBytes)} + fixed overhead ${formatBytes(need.overheadBytes)} (browser, graph compiler, activations)${extra ? ` + speculative decoding: extra copy of the output table ${formatBytes(need.speculativeBytes)} (the verify pass bakes its own lm_head table)` : ""}; calibrated on measurements of one model, the browser hides the real RAM`);
     }
 }
 

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { deviceWeightBytes, expectedMemory, FIXED_OVERHEAD_BYTES, formatBytes, kvBytes, kvRowsFor, looksLikeMemoryError, nextSmallerLength } from './memory.js';
+import { deviceWeightBytes, expectedMemory, FIXED_OVERHEAD_BYTES, formatBytes, kvBytes, kvRowsFor, looksLikeMemoryError, nextSmallerLength, speculativeExtraBytes } from './memory.js';
 import type { ModelSpecJson, Plan, WeightsManifest } from './package.js';
 
 const MB = 2 ** 20, GB = 2 ** 30;
@@ -47,6 +47,36 @@ describe('expectedMemory', () => {
   });
   it('formats GB with one decimal below 10, rounded above, MB below 1 GB', () => {
     expect(formatBytes(5.14 * GB)).toBe('5.1 GB'); expect(formatBytes(12.4 * GB)).toBe('12 GB'); expect(formatBytes(640 * MB)).toBe('640 MB');
+  });
+});
+
+describe('speculative decoding memory', () => {
+  const spec = (): Plan => ({ ...plan(), speculative: { method: 'lookup', verify_rows: [4, 8] } }) as Plan;
+  const files = manifest(['layer', 2 * GB], ['final_norm', 100], ['embedding', 600 * MB], ['embedding', 1 * MB], ['ple_table', 3 * GB]);
+  it('adds the extra copy of the output table (the embedding files of the manifest) as its own line, only when asked', () => {
+    const off = expectedMemory({ model: model(), plan: spec(), manifest: files, maxLength: 1024 });
+    const on = expectedMemory({ model: model(), plan: spec(), manifest: files, maxLength: 1024, speculative: true });
+    expect(off.speculativeBytes).toBe(0);
+    expect(on.speculativeBytes).toBe(601 * MB);
+    expect(speculativeExtraBytes(spec(), files)).toBe(601 * MB);
+    expect(on.totalBytes - off.totalBytes).toBe(601 * MB);
+    expect(on.weightBytes).toBe(off.weightBytes);   // the table of the decode lm_head is counted once in the weights, the copy is separate
+  });
+  it('is ignored when it cannot be derived: no verify graphs in the plan, or no embedding files', () => {
+    const base = expectedMemory({ model: model(), plan: plan(), manifest: files, maxLength: 1024 });
+    expect(expectedMemory({ model: model(), plan: plan(), manifest: files, maxLength: 1024, speculative: true })).toEqual(base);
+    const noTable = manifest(['layer', 2 * GB]);
+    const without = expectedMemory({ model: model(), plan: spec(), manifest: noTable, maxLength: 1024 });
+    expect(expectedMemory({ model: model(), plan: spec(), manifest: noTable, maxLength: 1024, speculative: true })).toEqual(without);
+    expect(without.speculativeBytes).toBe(0);
+  });
+  it('the committed tiny packages with verify graphs (if any) get a positive extra that is the size of their embedding files', () => {
+    const root = new URL('../../tests/golden/tiny-package/', import.meta.url);
+    const m = JSON.parse(readFileSync(new URL('model.json', root), 'utf8')), p = JSON.parse(readFileSync(new URL('plan.json', root), 'utf8')), w = JSON.parse(readFileSync(new URL('weights/manifest.json', root), 'utf8'));
+    const forced = { ...p, speculative: { method: 'lookup', verify_rows: [4] } } as Plan;
+    const table = (w as WeightsManifest).files.filter((f) => f.role === 'embedding').reduce((n, f) => n + f.bytes, 0);
+    expect(table).toBeGreaterThan(0);
+    expect(expectedMemory({ model: m, plan: forced, manifest: w, maxLength: 64, speculative: true }).speculativeBytes).toBe(table);
   });
 });
 

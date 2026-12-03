@@ -38,7 +38,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=29";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=30";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -1051,7 +1051,7 @@ async function run() {
     computeTypeSelect.value = computeType;
     kvStyleSelect.value = kvStyle; stagingRowsSelect.value = urlSessionOptions.stagingRows; blocksSelect.value = urlSessionOptions.blocksPerGraph;
     prefillBlocksSelect.value = urlSessionOptions.prefillBlocksPerGraph || 0; chunkSizesInput.value = urlSessionOptions.chunkSizes.join(",");
-    let chunkGroup = null, cameraUi = null, liveUi = null, fileAttach = null, closeCamOptions = () => {}, offerSmaller = () => {}, packageControls = null, attachments = null, videoAttach = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {};
+    let chunkGroup = null, cameraUi = null, liveUi = null, fileAttach = null, closeCamOptions = () => {}, offerSmaller = () => {}, packageControls = null, attachments = null, videoAttach = null, busy = false, packageInfo = "", packagePeek = null, packageChatFormat = false, attachmentsChanged = () => {}, annotateLengths = () => {}, specMemoryOn = () => false;
     // the image tower (a package that has one): loaded with the model, a picture attached to a message gets the grid preset the runtime chooses from its size and the Detail level; graphs of a preset are built on first use.
     // URL: visionGrids=24x24,16x24 (advanced: only these presets may be chosen)   vision=0 | visionGrids=none (load no image tower)   detail=auto|low|high   image=<url> (attached to the first message)   question=<text> (the message; with autoRun it is sent)   tab=vision (kept: autoRun then needs image=)
     const visionSetting = () => {   // true: every preset of the package | [[h, w], ...] the override | null: no image tower
@@ -1068,7 +1068,8 @@ async function run() {
               chunkGiven: !!(query.get("prefillChunkSize") ?? query.get("chunk")), chunkSizes: urlSessionOptions.chunkSizes });
         const want = (select, value) => { if (value && [...select.options].some((option) => option.value === String(value))) select.value = value; };
         // every max length chip shows the memory it is expected to need (an estimate); the default is what the plan recommends (plan.recommended.max_length), else the first length; the URL maxLength wins
-        annotateMaxLengths(maxLengthSelect, peek, peek.plan.vision && visionSetting() !== null);
+        annotateLengths = () => annotateMaxLengths(maxLengthSelect, peek, peek.plan.vision && visionSetting() !== null, specMemoryOn());   // again whenever the speculative decoding switch / support changes
+        annotateLengths();
         want(maxLengthSelect, query.get("maxLength") ?? peek.plan.recommended?.max_length); maxLengthSelect.dispatchEvent(new Event("change"));
         if (query.get("maxLength") && maxLengthSelect.value !== query.get("maxLength")) {   // the package only has the lengths it was compiled with: say so instead of silently using another one
             const have = [...maxLengthSelect.options].map((option) => option.value).join(", ");
@@ -1780,8 +1781,9 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
     // the scripted turns of an A/B run (spec on / off, same prompt, temperature=0): one line with a fingerprint of the answer text (FNV-1a of the UTF-16 units), so the logs of two runs can be compared without copying the text
     const answerLine = (index, text) => { const t = String(text ?? ""); let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193) >>> 0; return `turn ${index} answer: ${t.length} characters · fingerprint ${h.toString(16).padStart(8, "0")} · starts: ${JSON.stringify(t.slice(0, 80))}`; };
     const specSuffix = (result) => (result?.spec?.active ? ` · ${specTurnText(result.spec)}` : "");   // the A/B line of a scripted turn gets the speculative numbers
+    specMemoryOn = () => specOption() !== false;   // the memory hint of every max length includes the extra output table of speculative decoding only while it is on AND the session / package supports it
     const specOption = () => specOptionOf({ mode: specWanted, supported: specState.supported, rows: specParams.rows, ngram: specParams.ngram, grouped: specParams.grouped, lmHead: specParams.lmHead, concurrency: specParams.concurrency });
-    byId("kvStyleSelect").addEventListener("change", () => refreshSpec()); specSelect.addEventListener("change", () => { const before = specWanted; if (!specSelect.disabled) specWanted = specSelect.value; syncUrl(); if (specWanted === "lookup" && before !== "lookup") prepareSpecStandalone(); });
+    byId("kvStyleSelect").addEventListener("change", () => refreshSpec()); specSelect.addEventListener("change", () => { const before = specWanted; if (!specSelect.disabled) specWanted = specSelect.value; syncUrl(); annotateLengths(); if (specWanted === "lookup" && before !== "lookup") prepareSpecStandalone(); });
     refreshSpec();
     const reuseToggle = byId("reuseToggle");
     reuseToggle.checked = reuseFromUrl;

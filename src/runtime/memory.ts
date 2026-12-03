@@ -42,11 +42,29 @@ export function kvBytes(model: ModelSpecJson, plan: Plan | undefined, maxLength:
   return bytes;
 }
 
-export interface MemoryNeed { maxLength: number; weightBytes: number; kvBytes: number; overheadBytes: number; /** weights + KV cache + FIXED_OVERHEAD_BYTES */ totalBytes: number }
-/** What a max length is expected to need: the device weights + the KV cache of that length + a fixed overhead. `vision`: the image tower is loaded. */
-export function expectedMemory(input: { model: ModelSpecJson; plan: Plan; manifest: WeightsManifest; maxLength: number; vision?: boolean }): MemoryNeed {
+/**
+ * Bytes of the extra copy of the output table (the lm_head) that speculative decoding keeps: the verify pass bakes its OWN copy of the table as constants (WebNN constants cannot be shared between graphs).
+ * Derived from the package: the 'embedding' files of the weights manifest are the lm_head table (and its scales; the tied embedding for tied models). 0 when the package has no verify graphs
+ * (plan.speculative) or no such files: the flag is then ignored and the old number stays.
+ */
+export function speculativeExtraBytes(plan: Plan, manifest: WeightsManifest): number {
+  if (!plan.speculative) return 0;
+  let bytes = 0;
+  for (const file of manifest.files) if (file.role === 'embedding') bytes += file.bytes;
+  return bytes;
+}
+
+export interface MemoryNeed {
+  maxLength: number; weightBytes: number; kvBytes: number; overheadBytes: number;
+  /** speculative decoding: the extra copy of the output table (0 when the option is off or the size cannot be derived) */
+  speculativeBytes: number;
+  /** weights + KV cache + FIXED_OVERHEAD_BYTES + speculativeBytes */ totalBytes: number;
+}
+/** What a max length is expected to need: the device weights + the KV cache of that length + a fixed overhead. `vision`: the image tower is loaded. `speculative`: speculative decoding is on (adds the extra output table copy of its verify pass). */
+export function expectedMemory(input: { model: ModelSpecJson; plan: Plan; manifest: WeightsManifest; maxLength: number; vision?: boolean; speculative?: boolean }): MemoryNeed {
   const weightBytes = deviceWeightBytes(input.manifest, { vision: input.vision }), kv = kvBytes(input.model, input.plan, input.maxLength);
-  return { maxLength: input.maxLength, weightBytes, kvBytes: kv, overheadBytes: FIXED_OVERHEAD_BYTES, totalBytes: weightBytes + kv + FIXED_OVERHEAD_BYTES };
+  const speculativeBytes = input.speculative ? speculativeExtraBytes(input.plan, input.manifest) : 0;
+  return { maxLength: input.maxLength, weightBytes, kvBytes: kv, overheadBytes: FIXED_OVERHEAD_BYTES, speculativeBytes, totalBytes: weightBytes + kv + FIXED_OVERHEAD_BYTES + speculativeBytes };
 }
 
 /** "5.1 GB" below 10 GB, "12 GB" above; "640 MB" below 1 GB. */
