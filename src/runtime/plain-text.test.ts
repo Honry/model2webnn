@@ -35,20 +35,15 @@ describe('plainError', () => {
     expect(e.summary).toMatch(/too long for the context length/);
     expect(e.detail).toBe('prompt has 3000 tokens but max length is 1024');
   });
-  it('tells a memory problem apart from the rest', () => {
-    expect(plainError('RangeError: Array buffer allocation failed', { phase: 'load' }).summary).toMatch(/needs more memory/);
-    expect(plainError('RangeError: Array buffer allocation failed').summary).toMatch(/ran out of memory/);
-    // a build failure must not be called a memory problem
-    const build = plainError('Failed to execute build: graph compilation failed', { phase: 'load', memory: true }).summary;
-    expect(build).not.toMatch(/needs more memory/); expect(build).toMatch(/could not be loaded/); expect(build).toMatch(/may be too little memory/);
-    expect(plainError('compile error', { phase: 'answer', memory: true }).summary).not.toMatch(/ran out of memory/);
-    expect(plainError('something odd', { phase: 'load' }).summary).toBe('The model could not be loaded. Try again.');
-    expect(plainError('something odd').summary).toBe('The answer could not be written. Try again.');
+  it('shows any other error as the browser reported it', () => {
+    expect(plainError('RangeError: Array buffer allocation failed', { phase: 'load' }).summary).toBe('Loading failed: RangeError: Array buffer allocation failed');
+    expect(plainError(new Error('Failed to execute build: graph compilation failed'), { phase: 'load', memory: true }).summary).toBe('Loading failed: Failed to execute build: graph compilation failed');
+    expect(plainError('something odd').summary).toBe('The answer failed: something odd');
+    expect(plainError('').summary).toBe('The answer failed.');
+    expect(plainError('x'.repeat(500)).summary.length).toBeLessThan(430);
   });
-  it('knows a missing image tower, a failed download and a browser without WebNN', () => {
+  it('knows a missing image tower', () => {
     expect(plainError(new Error('the image tower is not loaded (this package has none)')).summary).toBe('This model cannot read pictures.');
-    expect(plainError(new Error('failed to fetch http://x/weights.bin: 404')).summary).toMatch(/could not be downloaded/);
-    expect(plainError(new Error("Cannot read properties of undefined (reading 'createContext') navigator.ml")).summary).toMatch(/WebNN is needed/);
   });
   it('explains a max length that is too small for the prefill chunk', () => {
     expect(plainError(new Error('max length 128 is too small for prefill chunk size 256')).summary).toMatch(/too small for the selected prefill chunk/);

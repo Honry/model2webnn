@@ -38,11 +38,11 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=27";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=28";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
-import { plainStatus, plainError, withTechnical, approxWords, packageInfoText } from "./plain-text.js?v=7";
+import { plainStatus, plainError, withTechnical, approxWords, packageInfoText } from "./plain-text.js?v=8";
 import { createConversation, createAttachments, renderImageRows, icon, actionButton } from "./chat-ui.js?v=25";
 import { chipGroup, formats } from "./chips.js?v=8";
 import { chunksSummary, currentSelection, ignoredSizes } from "./chunk-select.js?v=1";
@@ -55,7 +55,7 @@ import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
 import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=5";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
-import { createLiveUi } from "./live-ui.js?v=14";
+import { createLiveUi } from "./live-ui.js?v=15";
 import { cameraOmissions, LEFT_OUT_NOTE, parseLiveParams } from "./camera-logic.js?v=1";
 import { createLoadProgress } from "./progress-ui.js?v=13";
 import { createOverlays, placePopover, createTooltips } from "./overlay.js?v=1";
@@ -1089,7 +1089,7 @@ async function run() {
             const smaller = nextSmallerLength([...maxLengthSelect.options].map((option) => +option.value), length);
             if (!smaller || !looksLikeMemoryError(error)) return;
             const button = document.createElement("button"); button.type = "button"; button.className = "btn"; button.textContent = `Try ${smaller}`;
-            fitBox.hidden = false; fitBox.replaceChildren(`Loading failed at max length ${length}. If memory is the cause, a shorter length may work. `, button);
+            fitBox.hidden = false; fitBox.replaceChildren(`Loading failed at max length ${length}. A shorter length uses less memory. `, button);
             button.onclick = () => { maxLengthSelect.value = String(smaller); maxLengthSelect.dispatchEvent(new Event("change")); loadModel(); };
         };
         if (peek.plan.vision && visionSetting() !== null) {   // Qwen3.5 with an image tower: Attach image in the composer
