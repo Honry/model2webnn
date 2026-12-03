@@ -36,7 +36,9 @@ describe('why it cannot run', () => {
   });
   it('the same decision before the model is loaded', () => {
     expect(specPreloadReason({ architecture: 'Qwen3ForCausalLM', hasVerifyGraphs: true, kvStyle: 'staged' })).toBe('');
-    expect(specPreloadReason({ architecture: 'Gemma4ForConditionalGeneration', hasVerifyGraphs: true })).toBe('This model does not support it yet.');
+    expect(specPreloadReason({ architecture: 'Gemma4ForConditionalGeneration', hasVerifyGraphs: true })).toBe('');   // Gemma 4 has it since phase 2
+    expect(specPreloadReason({ architecture: 'Gemma4ForConditionalGeneration', hasVerifyGraphs: false })).toBe('This package was built without it.');
+    expect(specPreloadReason({ architecture: 'Gemma4ForConditionalGeneration', hasVerifyGraphs: true, windowed: true })).toBe('Not available with window caches.');
     expect(specPreloadReason({ architecture: 'Qwen3_5ForConditionalGeneration', hasVerifyGraphs: true })).toBe('This model does not support it yet.');
     expect(specPreloadReason({ architecture: 'Qwen3ForCausalLM', hasVerifyGraphs: false })).toBe('This package was built without it.');
     expect(specPreloadReason({ architecture: 'Qwen3ForCausalLM', hasVerifyGraphs: true, kvStyle: 'onehot' })).toBe('Needs the staged KV update.');

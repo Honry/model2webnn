@@ -4,7 +4,7 @@ Status: design, 2026-12-03. Builds on [the phase 1 design](2026-12-01-speculativ
 user documentation [docs/models/speculative-decoding.md](../../models/speculative-decoding.md). Everything that holds for Qwen3 / Aion holds here and is not repeated; this note is the difference.
 
 > **Status (2026-12-03): staged plan step 1 is built** (compiler: `check_spec_verify` accepts Gemma 4, `write_graphs_gemma4(spec_verify_rows=)`, `plan.speculative` + `graphs.<variant>.verify`, `m2w rebuild-graphs --spec-verify`;
-> Python reference: `Gemma4Runner.verify / commit / generate_speculative` and the partial flush, tests in `python/tests/test_speculative_gemma4.py`; the golden tiny Gemma package has the verify graphs). The runtime steps 2 to 4 are open.
+> Python reference: `Gemma4Runner.verify / commit / generate_speculative` and the partial flush, tests in `python/tests/test_speculative_gemma4.py`; the golden tiny Gemma package has the verify graphs). The loop extraction (step 2) and the Gemma 4 runtime (step 3: `llm-gemma4.ts` verify path, `flush(count)`, tests on the mock; step 4: the page option, the docs, the rebuilt real E4B package) are built; what only a device can say (speed, memory, preparation time, the floating point noise of the verify pass) is open.
 
 ## Go / no-go (done)
 

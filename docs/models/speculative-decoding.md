@@ -31,12 +31,22 @@ device depends on that cost ratio, which is why the option exists for A/B compar
 
 | | |
 |---|---|
-| Runtime | `LLM` (the Qwen3-like runtime: Qwen3, Aion). Gemma 4 and Qwen3.5 ignore the option (a plain `console.info` line, `stats.specActive = false`, `stats.specNote`) |
+| Runtime | `LLM` (the Qwen3-like runtime: Qwen3, Aion) and `Gemma4LLM` (Gemma 4: [phase 2 design](../superpowers/specs/2026-12-03-speculative-decoding-gemma4-design.md)). Qwen3.5 ignores the option (a plain `console.info` line, `stats.specActive = false`, `stats.specNote`) |
 | KV protocol | staged only (the default). onehot / scatterND / tensorScatter variants and sliding window caches ignore it |
 | Package | built with verify graphs: `m2w compile ... --spec-verify 4 8` or `m2w rebuild-graphs <package> --spec-verify 4 8` (weights are not touched). `plan.speculative` says which row counts and variants have them: the staged variants whose staging buffer holds a whole pass (`staging_rows >=` the largest row count). The compiler writes them for Qwen3-like packages and for **Gemma 4** packages (there `graphs.<variant>.verify.<max length>.<rows>` has `head`, `blocks` (attention kind -> graph: `sliding_attention_own` / `sliding_attention_shared` / `full_attention_own` / `full_attention_shared`), `tail` and `lm_head` instead of `block` / `block_groups`); it refuses Qwen3.5 and sliding window caches |
 | `plan.recommended` | does NOT turn it on: the caller asks |
 
-Note (phase 2 in progress): the compiler side for Gemma 4 exists (the row above); the Gemma 4 runtime (`Gemma4LLM`) does not dispatch the verify graphs yet, so the Runtime row still describes the state of the runtimes. The Gemma 4 design note says what is open.
+### Gemma 4
+
+Same option, same protocol, same stats. Differences: the verify pass dispatches HEAD, one block graph per attention kind (single blocks only: there are no block groups of verify blocks, so the `grouped` and `lmHead`
+options of the Qwen3-like runtime are ignored), the TAIL that keeps all rows and the lm_head of `rows` rows (HEAD + N - 1 blocks + TAIL + lm_head = 44 dispatches for the 42 layers of E4B, against 17 for a decode step with
+block groups of 3; plain steps keep using the groups). A layer that shares K / V reads the main cache of its producer and the producer's staging buffer after the producer's update in the same pass. The per-layer embedding
+rows of the draft tokens are asked for before the pass (`stats.pleHits` / `pleReads` count the distinct tokens of a pass) and the row of every sampled token as soon as it is drawn, so the pass does not wait for a byte-range read of the table file.
+Build the graphs for an existing Gemma 4 package without touching its weights (the staged variants of the package get them; the files are written next to the other graphs):
+
+    python -m m2w.cli rebuild-graphs <package> --spec-verify 4 8
+
+The memory cost is the extra lm_head: it bakes a private copy of the int8 embedding table (about the size of the decode lm_head's table, 0.7 GB for E4B) and is built on the first use of the option only. The page's memory estimate per max length does not include it.
 
 Everything that cannot run the option falls back to plain decoding without an error. `llm.speculativeSupport()` says beforehand whether the loaded session can use it and why not.
 
@@ -44,7 +54,7 @@ Everything that cannot run the option falls back to plain decoding without an er
 
 ```ts
 llm.generate(tokens, { speculative?: { method: 'lookup'; rows?: number; ngram?: number } | false, ... })   // default off
-llm.speculativeSupport(): { supported: boolean; rows: number[]; reason?: string }                         // also on Gemma4LLM / Qwen35LLM / Model (always unsupported there)
+llm.speculativeSupport(): { supported: boolean; rows: number[]; reason?: string }                         // also on Gemma4LLM, Qwen35LLM (always unsupported) and Model
 ```
 
 * `rows` (default 8): rows of the verify pass = the last token + up to `rows - 1` draft tokens. The package's graphs have fixed row counts (`plan.speculative.verify_rows`); the largest one not above `rows`
@@ -59,10 +69,10 @@ await llm.prepareSpeculative({ rows?: 8, grouped?: false, lmHead?: 'constant' | 
   : Promise<{ supported: boolean; reason?: string; rows?: number; grouped?: boolean; lmHead?: 'constant' | 'input'; cached: boolean; buildMs: number; graphs: { name: string; ms: number }[] }>
 ```
 
-* It builds exactly the graphs a verify pass dispatches, for ONE row count: head, tail, the lm_head of that many rows and the single block graph (the default, `grouped: false`). `grouped: true` builds the blocks as
+* It builds exactly the graphs a verify pass dispatches, for ONE row count: head, tail, the lm_head of that many rows and the single block graph (the default, `grouped: false`; Gemma 4: one block graph per attention kind, always). `grouped: true` builds the blocks as
   the groups of this session's size instead (`blocksPerGraph`; a size that does not divide the blocks also needs the group of the remainder, e.g. Aion 5 and 2; the single block is then not built). `generate({ speculative })`
   after it builds nothing (the generate option takes the same build choices, `buildConcurrency` instead of `concurrency`; a set that exists is reused as it is).
-* Idempotent: a second call returns `cached: true`, `buildMs: 0`, `graphs: []`. Not supported (no verify graphs, not staged, window package, Gemma 4 / Qwen3.5) returns `{ supported: false, reason }` and does
+* Idempotent: a second call returns `cached: true`, `buildMs: 0`, `graphs: []`. Not supported (no verify graphs, not staged, window package, Qwen3.5) returns `{ supported: false, reason }` and does
   nothing. It throws while a generation runs. An abort (`signal`) or a failure rejects and leaves nothing behind (graphs and tensors of the unfinished set are released).
 * `onProgress` gets `{ stage: 'speculative', message, loaded, total }`: once at the start (`loaded` 0), after every finished step (`message` = `built verify c8 head (1.2 s)` ...) and at the end (`ready`,
   `loaded == total`). Steps: one per graph, the activations of a pass, and with `lmHead: 'input'` the table upload.
@@ -94,6 +104,6 @@ cache (a partial flush: the flush graph is the same, the selector moves fewer ro
 
 Python reference (`python/m2w/reference/graph_runner.py`: `verify()`, `commit()`, `generate_speculative()`, tests in `python/tests/test_speculative.py` and `test_staged_verify.py`; Gemma 4: `Gemma4Runner` in `gemma4_runner.py` with the same methods and a partial flush, tests in `python/tests/test_speculative_gemma4.py` and `test_staged_verify_gemma4.py`; the loop is `reference/speculative.py`): the verify block equals
 sequential decode steps; speculative greedy decoding equals plain greedy decoding token for token on the tiny package with 8 / 32 / 64 staging rows, with drafts that hit and miss at every row, across flushes, with
-stop tokens and `maxNewTokens` inside a run, and the cache of the next turn. TypeScript (`src/runtime/llm.speculative.test.ts` on the validating mock, `protocol.test.ts` against the Python vectors): the same
-equalities for the runtime, sampling with a seeded generator consuming the random stream like plain decoding, abort, errors, the ignored cases, and the real Qwen3-4B / Aion packages (when built with verify graphs) over
-hundreds of steps. What no test can say is the speed on a device.
+stop tokens and `maxNewTokens` inside a run, and the cache of the next turn. TypeScript (`src/runtime/llm.speculative.test.ts` and, for Gemma 4, `src/runtime/llm-gemma4.speculative.test.ts` on the validating mock, `protocol.test.ts` against the Python vectors): the same
+equalities for the runtime, sampling with a seeded generator consuming the random stream like plain decoding, abort, errors, the ignored cases, and the real Qwen3-4B / Aion / Gemma 4 E4B packages (when built with verify graphs) over
+hundreds of steps; for Gemma 4 also the verify chain (dispatch order, the shared-KV bindings across a flush, every input of every verify graph), the inputs of every pass recomputed from the protocol functions and the weight files, and the per-layer embedding prefetch. What no test can say is the speed on a device.

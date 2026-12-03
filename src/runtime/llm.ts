@@ -65,7 +65,7 @@ export interface GenerateOptions {
   presencePenalty?: number;        // subtracted from the logit of every token already generated
   signal?: AbortSignal;
   /** Speculative decoding by prompt lookup (default off; docs/models/speculative-decoding.md): { method: 'lookup', rows?: 8, ngram?: 3 } drafts up to rows - 1 tokens from the earlier text and verifies them in one pass.
-   *  The answer is the same as without it (greedy), or has the same distribution (sampling). Needs a package with verify graphs (plan.speculative), the staged KV protocol and the Qwen3-like runtime (LLM);
+   *  The answer is the same as without it (greedy), or has the same distribution (sampling). Needs a package with verify graphs (plan.speculative), the staged KV protocol and the Qwen3-like runtime (LLM; Gemma4LLM has the same option);
    *  otherwise it is ignored (stats.specActive = false, stats.specNote says why; speculativeSupport() tells beforehand). */
   speculative?: SpeculativeOptions;
   /** prefill progress: { stage: 'prefill', loaded: chunks done, total: chunks } after every chunk (with a signal the device has finished the chunk) */

@@ -40,7 +40,7 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/__mock/mock-ml.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(mockSource); return; }
   if (url.pathname === '/log') { res.writeHead(204); res.end(); return; }
-  const tinyMatch = /^\/bench\/packages\/(tiny-qwen35-pkg|tiny-pkg)\/(.*)$/.exec(url.pathname), tinyName = tinyMatch?.[1], tiny = tinyMatch?.[2];   // tiny-pkg: the hybrid Qwen3-like test package (verify graphs for speculative decoding, no chat format)   // the committed tiny package has no tokenizer and no chat format: fake ones (the stub tokenizer ignores the json)
+  const tinyMatch = /^\/bench\/packages\/(tiny-qwen35-pkg|tiny-pkg|tiny-gemma4-pkg)\/(.*)$/.exec(url.pathname), tinyName = tinyMatch?.[1], tiny = tinyMatch?.[2];   // tiny-pkg: the hybrid Qwen3-like test package (verify graphs for speculative decoding, no chat format)   // the committed tiny package has no tokenizer and no chat format: fake ones (the stub tokenizer ignores the json)
   if (tiny === 'tokenizer/tokenizer.json' || tiny === 'tokenizer/tokenizer_config.json') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); return; }
   if (tinyName === 'tiny-qwen35-pkg' && tiny === 'chat_format.json') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(chatFormat)); return; }
   if (tinyName === 'tiny-qwen35-pkg' && tiny === 'm2w.json') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ...JSON.parse(readFileSync(join(root, 'tests/golden/tiny-qwen35-package/m2w.json'), 'utf8')), chat_format: 'chat_format.json' })); return; }

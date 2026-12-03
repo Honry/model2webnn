@@ -28,7 +28,7 @@
 //   reuse=0   do not reuse the KV cache across turns (default: on; packages with a chat format: every turn prefills only what is new)   turns=<n>   with autoRun: after the first answer send n - 1 scripted follow-ups (one after the other)
 //   followups=<message 1>|<message 2>|...   the follow-up messages (default texts when only turns is given); every turn logs "turn i/n: TTFT .. · tokens/s · prompt .. (reused .., prefilled ..) + output .." in the result block
 //   promptInstruction=<text>   with promptFile: the instruction written after the file text (default: Summarize the text above in two sentences.)
-//   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; needs a package built with verify graphs and the staged KV update)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
+//   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; Qwen3, Aion and Gemma 4 packages built with verify graphs, staged KV update, no window caches)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
 //   (experiments, URL only; the set-up and the answers use the same options)   specGrouped=0|1 (not given: the runtime default, today 0; 1 = the verify blocks compiled in groups)   specLmHead=input|constant (default constant)
 //   system=<text>   a system prompt for the whole conversation (packages with a chat format)   question=<text>   the message in the box   image=<url>   a picture attached to it (packages with an image tower)   detail=auto|low|high
 //   prompt=...  |  promptFile=long-prompt.txt&promptChars=N (the first N characters of a text file + an instruction)     autoRun|auto = 1 (load immediately, generate once, finish; otherwise the page waits for the "Load model" button)
@@ -38,7 +38,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=28";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=29";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -52,7 +52,7 @@ import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=5";
+import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=6";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=15";
@@ -1777,6 +1777,8 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
         catch (error) { log("fatal", "Speculative decoding setup failed: " + error); setHint(`Speculative decoding could not be prepared: ${error?.message ?? error}`, true); }
         finally { setBusy(false); controller = null; if (specCancelled) specCancelled = false; else setHint(baseHint()); setStatus("ready"); }
     }
+    // the scripted turns of an A/B run (spec on / off, same prompt, temperature=0): one line with a fingerprint of the answer text (FNV-1a of the UTF-16 units), so the logs of two runs can be compared without copying the text
+    const answerLine = (index, text) => { const t = String(text ?? ""); let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193) >>> 0; return `turn ${index} answer: ${t.length} characters · fingerprint ${h.toString(16).padStart(8, "0")} · starts: ${JSON.stringify(t.slice(0, 80))}`; };
     const specSuffix = (result) => (result?.spec?.active ? ` · ${specTurnText(result.spec)}` : "");   // the A/B line of a scripted turn gets the speculative numbers
     const specOption = () => specOptionOf({ mode: specWanted, supported: specState.supported, rows: specParams.rows, ngram: specParams.ngram, grouped: specParams.grouped, lmHead: specParams.lmHead, concurrency: specParams.concurrency });
     byId("kvStyleSelect").addEventListener("change", () => refreshSpec()); specSelect.addEventListener("change", () => { const before = specWanted; if (!specSelect.disabled) specWanted = specSelect.value; syncUrl(); if (specWanted === "lookup" && before !== "lookup") prepareSpecStandalone(); });
@@ -1812,6 +1814,7 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
             else {
                 await send();
                 if (lastResult) log("turn_result", turnLine(1, 1 + followups.length, lastResult) + specSuffix(lastResult));
+                if (lastResult) log("turn_answer", answerLine(1, turns.at(-1)?.assistant));
                 for (const [i, message] of followups.entries()) {   // turns=<n>&followups=a|b: the next scripted messages, each after the previous answer; @regen = regenerate the last answer, @edit:<text> = replace the last message
                     if (turns.at(-1)?.assistant === undefined) { log("warning", "A scripted turn got no answer: the script stops here."); break; }
                     const action = followupAction(message), previous = turns.at(-1).assistant;
@@ -1821,6 +1824,7 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
                     else await redoLast(action.kind === "edit" ? action.text : null);
                     if (!lastResult) { log("warning", `Scripted turn ${i + 2} got no answer: the script stops here.`); break; }   // a failed send leaves the previous answer as the last turn: only a result counts
                     log("turn_result", turnLine(i + 2, 1 + followups.length, lastResult, action.kind) + specSuffix(lastResult));
+                    log("turn_answer", answerLine(i + 2, turns.at(-1)?.assistant));
                     if (action.kind === "regen") log("turn_result", `turn ${i + 2}/${1 + followups.length} (regenerate): same as previous answer: ${turns.at(-1)?.assistant === previous ? "yes" : "no"}`);
                 }
             }

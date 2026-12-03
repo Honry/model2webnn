@@ -39,7 +39,7 @@ export function specReasonText(reason) {
 }
 
 export function specPreloadReason({ architecture = "", hasVerifyGraphs = false, kvStyle = "staged", windowed = false } = {}) {
-    if (/gemma|qwen3_?5/i.test(architecture)) return "This model does not support it yet.";
+    if (/qwen3_?5/i.test(architecture)) return "This model does not support it yet.";   // Qwen3, Aion and Gemma 4 have it (Gemma 4: the same verify graphs, single blocks)
     if (!hasVerifyGraphs) return "This package was built without it.";
     if (windowed) return "Not available with window caches.";
     if (kvStyle !== "staged") return "Needs the staged KV update.";

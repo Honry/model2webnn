@@ -39,7 +39,7 @@ type Cache = { key: ML; value: ML };
 type LinearState = { conv: ML; rec: ML };
 type Snapshot = Map<number, LinearState>;   // linear layer -> the state tensors frozen at a position
 
-const SPECULATIVE_NOTE = 'speculative decoding is not available for Qwen3.5 packages (Qwen3-like models only)';
+const SPECULATIVE_NOTE = 'speculative decoding is not available for Qwen3.5 packages (Qwen3, Aion and Gemma 4 only)';
 
 export class Qwen35LLM {
   /** debugging (bench/raw/qwen35check.html): create the per-layer residual tensors readable so that debugTrace() can read them back; set BEFORE load */
@@ -697,7 +697,7 @@ export class Qwen35LLM {
     return logits;
   }
 
-  /** speculative decoding (generate option `speculative`) is only implemented for the Qwen3-like runtime (LLM): here it is ignored */
+  /** speculative decoding (generate option `speculative`) is implemented by the Qwen3-like runtime (LLM) and the Gemma 4 runtime, not by this one: here it is ignored */
   speculativeSupport(): SpeculativeSupport { return { supported: false, rows: [], reason: SPECULATIVE_NOTE }; }
   async prepareSpeculative(_options: SpeculativePrepareOptions = {}): Promise<SpeculativePrepared> { return { supported: false, reason: SPECULATIVE_NOTE, cached: false, buildMs: 0, graphs: [] }; }
 
