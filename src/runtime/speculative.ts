@@ -2,6 +2,8 @@
 // The verify pass itself (graphs, staging rows, accept / rollback) is in llm.ts; the host protocol of it (masks, selectors, lookupDraft) is in protocol.ts and checked against python/m2w/reference/protocol.py.
 
 import type { Progress } from './package.js';
+import type { Half } from './protocol.js';
+import type { Stats, StepTiming } from './llm-common.js';
 
 /** generate() option: `false` / absent = plain decoding. method 'lookup': after every accepted token the last `ngram` tokens of prompt + answer are searched earlier in that history, the tokens that followed the MOST
  *  RECENT earlier occurrence are the draft (up to rows - 1 of them); one verify pass over [last token, draft] decides how many of them the model would have produced itself. */
@@ -61,5 +63,95 @@ export class NgramIndex {
     const start = this.last.get(this.key(n - this.ngram));
     if (start === undefined) return [];
     return this.tokens.slice(start + this.ngram, start + this.ngram + maxDraft);
+  }
+}
+
+/** What speculativeLoop() needs from a runtime (LLM implements it; the Gemma 4 runtime does the same). The members, and what each one must do:
+ *  - stats:      the Stats object of THIS generation (read once when the loop starts; it must already hold specRounds / specDrafted / specAccepted / specPlainSteps = 0). The loop updates stepMs, steps, decodeSteps,
+ *                decodeMs, tpotMs, tokensPerRound and the spec* counters; it never touches the other fields.
+ *  - vocab, stride: the number of logits of a row that belong to the vocabulary, and the distance between two rows of the verify logits (vocab_padded).
+ *  - cacheFull:  true when the next decode step would not fit into the main cache (the loop ends the answer then, as the plain loop does).
+ *  - room:       the positions of the main cache that are still free (maxLength - position); a draft is never longer than room - 1, so the pass and the token after it fit.
+ *  - lastStep:   the host / enqueue / wait times of the pass that ran last (step() or verifyPass()), copied into stats.steps.
+ *  - step(token): one ordinary decode step: feeds `token` into the cache, returns the logits (vocab entries at least) of the next token.
+ *  - verifyPass(token, draft): ONE pass over the rows [token, ...draft]; returns the logits of all of them (row i at i * stride: the distribution after the i-th row). Nothing is committed (commitVerify keeps
+ *                the accepted rows). Throws when the rows do not fit.
+ *  - commitVerify(fed): after a pass: the first fed.length rows (the pending token and the accepted draft tokens) are really in the sequence: advance the cache, the filled count and the position by them.
+ *  - beforeVerify(draft) (optional, default none): called with the draft right before verifyPass (not before a plain step), so that a runtime can prefetch what the draft tokens need (per-layer embeddings).
+ *  - sample(logits): picks the next token from the first `vocab` logits with the generation's sampler (greedy = argmax) AND records it for the presence penalty (the `seen` set): exactly one sampler draw per call.
+ *  The loop does not catch errors: a failing step / pass propagates out of the generator (the runtime's generate() resets its cache). */
+export interface SpeculativeHost {
+  readonly stats: Stats;
+  readonly vocab: number;
+  readonly stride: number;
+  readonly cacheFull: boolean;
+  readonly room: number;
+  readonly lastStep: Omit<StepTiming, 'samplingMs' | 'totalMs' | 'tokens'>;
+  step(token: number): Promise<Half>;
+  verifyPass(token: number, draft: number[]): Promise<Half>;
+  commitVerify(fed: number[]): void;
+  beforeVerify?(draft: number[]): void | Promise<void>;
+  sample(logits: Half): number;
+}
+
+/** What one generation hands to speculativeLoop(): rows = the row count of the verify graphs (a draft has up to rows - 1 tokens), ngram = the lookup length, tokens = the prompt, first = the logits of the prompt's last
+ *  token (from the prefill), stop = the stop tokens, max = maxNewTokens, signal = abort, start = performance.now() when the decode phase began (stats.decodeMs counts from it). */
+export interface SpeculativeRun { rows: number; ngram: number; tokens: number[]; first: Half; stop: Set<number>; max: number; signal?: AbortSignal; start: number }
+
+/** The decode loop of speculative decoding. Every round: the draft of the n-gram index (up to rows - 1 tokens, never more than the answer may still grow or the cache can take), one verify pass, then the
+ *  tokens are drawn row by row with the normal sampler (greedy = argmax) and compared with the draft: a draw that equals the draft token is accepted and the next row is looked at, the first one that does not (or
+ *  the row after the whole draft) is the round's last token. That is exact speculative sampling for a draft that is a point mass (the draw IS the replacement token, accepted with the probability of the draft token),
+ *  and it consumes the sampler exactly like plain decoding: one draw per generated token, in order, with the presence-penalty set extended token by token. Rows are drawn lazily (up to the first mismatch).
+ *  No draft: an ordinary decode step. A stop token / maxNewTokens inside a run ends the answer at that token; the cache holds the tokens a plain loop would have fed (the last one never). */
+export async function* speculativeLoop(host: SpeculativeHost, run: SpeculativeRun): AsyncGenerator<number> {
+  const { rows: verifyRows, ngram, tokens, first, stop, max, signal, start } = run;
+  if (max < 1) return;
+  const { vocab, stride, stats } = host, index = new NgramIndex(ngram);
+  for (const t of tokens) index.push(t);
+  const record = (passMs: number, samplingMs: number, emitted: number) => {
+    stats.stepMs.push(passMs);
+    stats.steps.push({ ...host.lastStep, samplingMs, totalMs: passMs + samplingMs, tokens: emitted });
+    stats.decodeSteps += emitted;   // tokens produced by decode passes (the first token comes from the prefill)
+    stats.decodeMs = performance.now() - start;
+    stats.tpotMs = stats.decodeMs / stats.decodeSteps;
+    stats.tokensPerRound = stats.decodeSteps / ((stats.specRounds as number) + (stats.specPlainSteps as number));
+  };
+  let sampleStart = performance.now();
+  let token = host.sample(first);
+  let samplingMs = performance.now() - sampleStart, generated = 1;
+  yield token;
+  index.push(token);
+  while (!(stop.has(token) || generated >= max || host.cacheFull || signal?.aborted)) {
+    const draft = index.propose(Math.min(verifyRows - 1, max - generated - 1, host.room - 1));
+    const passStart = performance.now();
+    if (!draft.length) {   // nothing to copy: an ordinary decode step
+      const logits = await host.step(token);
+      const passMs = performance.now() - passStart;
+      sampleStart = performance.now();
+      token = host.sample(logits);
+      samplingMs = performance.now() - sampleStart;
+      stats.specPlainSteps = (stats.specPlainSteps as number) + 1;
+      record(passMs, samplingMs, 1);
+      generated++; index.push(token);
+      yield token;
+      continue;
+    }
+    await host.beforeVerify?.(draft);
+    const rows = await host.verifyPass(token, draft), passMs = performance.now() - passStart;
+    sampleStart = performance.now();
+    const emitted: number[] = [];
+    let hits = 0;
+    for (let i = 0; i <= draft.length; i++) {
+      const t = host.sample(rows.subarray(i * stride, i * stride + vocab));
+      emitted.push(t);
+      if (i < draft.length && t === draft[i]) hits++;
+      if (stop.has(t) || generated + emitted.length >= max || i === draft.length || t !== draft[i]) break;
+    }
+    samplingMs = performance.now() - sampleStart;
+    host.commitVerify([token, ...emitted.slice(0, -1)]);   // the pending token and the emitted ones but the last (the next pending token; a stop token is never fed)
+    stats.specRounds = (stats.specRounds as number) + 1; stats.specDrafted = (stats.specDrafted as number) + draft.length; stats.specAccepted = (stats.specAccepted as number) + hits;
+    record(passMs, samplingMs, emitted.length);
+    for (const t of emitted) { generated++; index.push(t); yield t; }
+    token = emitted[emitted.length - 1];
   }
 }

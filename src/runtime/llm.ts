@@ -13,7 +13,7 @@ import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
 import { pickToken, samplingOf, type Sampling } from './sampling.js';
 import { PromptCache } from './kv-reuse.js';
-import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, NgramIndex, pickVerifyRows, type SpeculativeOptions, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeSupport } from './speculative.js';
+import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, pickVerifyRows, speculativeLoop, type SpeculativeHost, type SpeculativeOptions, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeSupport } from './speculative.js';
 import { openPackage, type GemmaBlockGroup, type GemmaDecodeTable, type GraphTable, type ModelPackage, type PackageSource, type Progress, type Variant, type VariantGraphs } from './package.js';
 import {
   cacheRows, decodeMasks, decodeMasksOnehot, decodeSelectors, decodeSelectorsOnehot, flushSelectors, layerTypesOf, newHalf, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables,
@@ -819,62 +819,19 @@ export class LLM {
     this.filled += fed.length; this.position += fed.length;
   }
 
-  /** The decode loop of speculative decoding. Every round: the draft of the n-gram index (up to rows - 1 tokens, never more than the answer may still grow or the cache can take), one verify pass, then the
-   *  tokens are drawn row by row with the normal sampler (greedy = argmax) and compared with the draft: a draw that equals the draft token is accepted and the next row is looked at, the first one that does not (or
-   *  the row after the whole draft) is the round's last token. That is exact speculative sampling for a draft that is a point mass (the draw IS the replacement token, accepted with the probability of the draft token),
-   *  and it consumes the sampler exactly like plain decoding: one draw per generated token, in order, with the presence-penalty set extended token by token. Rows are drawn lazily (up to the first mismatch).
-   *  No draft: an ordinary decode step. A stop token / maxNewTokens inside a run ends the answer at that token; the cache holds the tokens a plain loop would have fed (the last one never). */
-  private async *speculativeLoop(spec: { set: VerifySet; ngram: number }, tokens: number[], first: Half, stop: Set<number>, max: number, sampling: Sampling, seen: Set<number>, signal: AbortSignal | undefined, start: number): AsyncGenerator<number> {
-    if (max < 1) return;
-    const { set, ngram } = spec, vocab = this.pkg.model.vocab, stride = this.pkg.model.vocab_padded, index = new NgramIndex(ngram), stats = this.stats;
-    for (const t of tokens) index.push(t);
-    const record = (passMs: number, samplingMs: number, emitted: number) => {
-      stats.stepMs.push(passMs);
-      stats.steps.push({ ...this.lastStep, samplingMs, totalMs: passMs + samplingMs, tokens: emitted });
-      stats.decodeSteps += emitted;   // tokens produced by decode passes (the first token comes from the prefill)
-      stats.decodeMs = performance.now() - start;
-      stats.tpotMs = stats.decodeMs / stats.decodeSteps;
-      stats.tokensPerRound = stats.decodeSteps / ((stats.specRounds as number) + (stats.specPlainSteps as number));
+  /** The host of the shared decode loop of speculative decoding (speculative.ts speculativeLoop): this session with the verify set `set`, and the sampler of the running generation (every pick extends `seen`, the presence penalty set) */
+  private speculativeHost(set: VerifySet, sampling: Sampling, seen: Set<number>): SpeculativeHost {
+    const llm = this, vocab = this.pkg.model.vocab;
+    return {
+      stats: this.stats, vocab, stride: this.pkg.model.vocab_padded,
+      get cacheFull() { return llm.cacheFull; },
+      get room() { return llm.P - llm.position; },
+      get lastStep() { return llm.lastStep; },
+      step: (token) => this.step(token),
+      verifyPass: (token, draft) => this.verifyPass(set, token, draft),
+      commitVerify: (fed) => this.commitVerify(fed),
+      sample: (logits) => { const token = pickToken(logits, vocab, sampling, seen); seen.add(token); return token; },
     };
-    let sampleStart = performance.now();
-    let token = pickToken(first, vocab, sampling, seen);
-    seen.add(token);
-    let samplingMs = performance.now() - sampleStart, generated = 1;
-    yield token;
-    index.push(token);
-    while (!(stop.has(token) || generated >= max || this.cacheFull || signal?.aborted)) {
-      const draft = index.propose(Math.min(set.rows - 1, max - generated - 1, this.P - this.position - 1));
-      const passStart = performance.now();
-      if (!draft.length) {   // nothing to copy: an ordinary decode step
-        const logits = await this.step(token);
-        const passMs = performance.now() - passStart;
-        sampleStart = performance.now();
-        token = pickToken(logits, vocab, sampling, seen);
-        seen.add(token);
-        samplingMs = performance.now() - sampleStart;
-        stats.specPlainSteps = (stats.specPlainSteps as number) + 1;
-        record(passMs, samplingMs, 1);
-        generated++; index.push(token);
-        yield token;
-        continue;
-      }
-      const rows = await this.verifyPass(set, token, draft), passMs = performance.now() - passStart;
-      sampleStart = performance.now();
-      const emitted: number[] = [];
-      let hits = 0;
-      for (let i = 0; i <= draft.length; i++) {
-        const t = pickToken(rows.subarray(i * stride, i * stride + vocab), vocab, sampling, seen);
-        seen.add(t); emitted.push(t);
-        if (i < draft.length && t === draft[i]) hits++;
-        if (stop.has(t) || generated + emitted.length >= max || i === draft.length || t !== draft[i]) break;
-      }
-      samplingMs = performance.now() - sampleStart;
-      this.commitVerify([token, ...emitted.slice(0, -1)]);   // the pending token and the emitted ones but the last (the next pending token; a stop token is never fed)
-      stats.specRounds = (stats.specRounds as number) + 1; stats.specDrafted = (stats.specDrafted as number) + draft.length; stats.specAccepted = (stats.specAccepted as number) + hits;
-      record(passMs, samplingMs, emitted.length);
-      for (const t of emitted) { generated++; index.push(t); yield t; }
-      token = emitted[emitted.length - 1];
-    }
   }
 
   /** Greedy (or sampled) generation from prompt token ids; yields each new token id (the stop token is yielded too, then the loop ends). */
@@ -893,7 +850,7 @@ export class LLM {
         ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specPrepared: !speculative.built, specBuildMs: speculative.built?.buildMs ?? 0, specBuild: speculative.built?.graphs ?? [], specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
-      if (speculative && 'set' in speculative) { yield* this.speculativeLoop(speculative, tokens, logits, stop, max, sampling, seen, options.signal, t); return; }
+      if (speculative && 'set' in speculative) { yield* speculativeLoop(this.speculativeHost(speculative.set, sampling, seen), { rows: speculative.set.rows, ngram: speculative.ngram, tokens, first: logits, stop, max, signal: options.signal, start: t }); return; }
       for (let i = 0; i < max; i++) {
         const sampleStart = performance.now();
         const token = pickToken(logits, this.pkg.model.vocab, sampling, seen);
