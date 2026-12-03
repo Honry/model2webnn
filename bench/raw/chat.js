@@ -161,6 +161,16 @@ const modelName = (label) => String(label).split(/\s+·\s+/)[0];   // "Qwen3.5-4
 const pageStartTime = performance.now();
 const seconds = (milliseconds) => (milliseconds / 1000).toFixed(1) + " s";
 const rounded = (value) => Math.round(value * 10) / 10;
+{   // a copy button in the title row of the Log: the whole text of the log goes to the clipboard (a click must not fold the section)
+    const summary = byId("log").closest("details")?.querySelector("summary");
+    if (summary) {
+        const copyLog = actionButton("copy", "Copy the log", (event) => {
+            event.preventDefault(); event.stopPropagation();
+            navigator.clipboard?.writeText(byId("log").textContent).then(() => { copyLog.classList.add("done"); setTimeout(() => copyLog.classList.remove("done"), 1500); }, () => {});
+        });
+        copyLog.id = "logCopy"; summary.classList.add("logbar"); summary.append(copyLog);
+    }
+}
 function log(eventName, message, fields = {}) {
     const elapsed = ((performance.now() - pageStartTime) / 1000).toFixed(1).padStart(7);
     byId("log").textContent += `[${elapsed} s] ${message}\n`;
