@@ -91,7 +91,7 @@ def resolve_sliding_cache(spec: arch.ModelSpec, opt: D.GraphOptions, variants, c
 
 def profile_of(opt: D.GraphOptions, skip=()) -> dict:
     """plan.profile: the GraphOptions the weights and all variants share (what differs between variants is in `variants`); the sliding window cache keys only for a window package (absent = full)."""
-    skipped = {"kv_style", "staging_rows", "compute_type", "scatter_index_type", "staged_verify", *skip} | (set() if opt.sliding_cache == "window" else {"sliding_cache", "sliding_ring"})
+    skipped = {"kv_style", "staging_rows", "compute_type", "scatter_index_type", "staged_verify", "verify_linear", *skip} | (set() if opt.sliding_cache == "window" else {"sliding_cache", "sliding_ring"})
     return {k: v for k, v in asdict(opt).items() if k not in skipped}
 
 

@@ -12,6 +12,13 @@ What differs from decoder.py:
   * every RMSNorm weight is packed as (1 + w) (Qwen3.5 uses `x * (1 + w)`), except the gated norm inside the linear attention (plain w);
   * a linear attention layer keeps its state in two tensors that the graph reads and writes (`conv_state` -> `new_conv_state`, `recurrent_state` -> `new_recurrent_state`): no staging, no flush.
     Prefill chunks left-pad the last chunk; the pad rows are no-ops of the recurrence (valid_mask zeroes beta and g) and the conv state skips them (conv_perm moves the pad rows in front of the state rows).
+  * VERIFY graphs of speculative decoding (a spike, GraphOptions.staged_verify; docs/models/speculative-decoding.md): a block of C rows is the decode block with S = C rows. Full attention: the staged verify
+    block of the other families (main cache read-only, C rows into the staging buffer, causal mask inside it). Linear attention: the C rows run through the recurrence in ONE dispatch, the states go in
+    and out like in decode, and two controls make the pass REPEATABLE with fewer rows: `valid_mask` [1,1,C,1] (1 = the row is fed, 0 = the row does nothing to the states: beta = g = 0, the mechanism of the
+    pad rows of the last prefill chunk) and `conv_select` [1,3,C+3,1] (one-hot rows that pick the new conv state out of [3 state rows | C rows]: rows k .. k + 2 when k rows are valid). A pass with
+    k < C valid rows leaves the states as if only the first k rows had been fed, and the rows < k of its output are those of the full pass (causal): option (a) of the design note (keep the state
+    before the pass, run it again with the accepted rows valid). Two cores for the recurrence (GraphOptions.verify_linear): "unrolled" = C decode steps in the graph (gated_delta_step: the form of the decode
+    block, M = 1) and "chunk" = the sub-chunk core of the prefill blocks on SUB_CHUNK rows (the rows are padded in the graph; the activation x activation matmuls of a sub-chunk need dims >= 16 on the NPU).
 NPU compiler facts that shaped the graphs (bench/raw/gdn.html): activation x activation matmuls need every dim >= 16; a multiplication result must not feed a matmul AND an add (the decode step
 scales the prediction instead of the state); the triangular solve is a row-by-row substitution (the Neumann product explodes for nearly parallel keys).
 """
@@ -166,9 +173,36 @@ def attention_half_full(c: Ctx, spec, residual: Value, w: dict, seq: int, past_l
     return c.to_f16(projected), kv_out
 
 
+def select_conv_state(c: Ctx, sequence: Value, seq: int, cw: int) -> Value:
+    """The new conv state of a VERIFY block: rows k .. k + 2 of sequence [1, 3 + S, cw] = [3 state rows | S rows] for the k valid rows of the pass, picked by the one-hot control conv_select [1,3,S+3,1]
+    (k = S: the last three rows, what decode does). An elementwise product and a sum over the rows instead of a matmul: a matmul with M = 3 is an activation x activation product with a tiny dim
+    (the permutation matmul of the prefill graphs has dims >= 16 on the NPU). The one-hot weights make the sum exact."""
+    b, taps = c.b, CONV_TAPS - 1
+    select = c.to_compute(c.shared("conv_select", "float16", [1, taps, seq + taps, 1], "control"))
+    picked = b.mul(b.reshape(sequence, [1, 1, seq + taps, cw]), select)                    # [1, 3, S + 3, cw]
+    return b.reshape(b.reduce_sum(picked, axes=[2], keep_dimensions=True), [1, taps, cw])
+
+
+def verify_core(c: Ctx, q: Value, k: Value, v: Value, g: Value, beta: Value, state: Value, seq: int):
+    """The recurrence of a verify block: q, k [1,H,S,dk], v [1,H,S,dv], g, beta [1,H,S,1] (the rows that are not fed already zeroed) -> (out [1,H,S,dv], new state). opt.verify_linear:
+    "unrolled" = S decode steps in the graph (the form of the decode block, M = 1); "chunk" = the sub-chunk core of the prefill blocks on SUB_CHUNK rows (the rows are padded with zeros
+    in the graph, beta = g = 0 there: no-ops of the recurrence)."""
+    b, heads = c.b, q.shape[1]
+    if c.opt.verify_linear == "unrolled":
+        return gated_delta.gated_delta_unrolled(b, q, k, v, g, beta, state)
+    if c.opt.verify_linear != "chunk":
+        raise ValueError(f"verify_linear must be 'unrolled' or 'chunk', not {c.opt.verify_linear!r}")
+    pad = -seq % SUB_CHUNK
+    padded = lambda x: x if not pad else b.concat([x, b.constant(c.compute, [1, heads, pad, x.shape[3]], fill=0.0, cache_key=("zeros", heads, pad, x.shape[3], c.compute))], 2)  # noqa: E731
+    out, new_state = gated_delta.gated_delta_batched(b, padded(q), padded(k), padded(v), padded(g), padded(beta), state, SUB_CHUNK, c.compute, PREFILL_SOLVER, PREFILL_LOOP)
+    return (b.slice(out, [0, 0, 0, 0], [1, heads, seq, out.shape[3]]) if pad else out), new_state
+
+
 def attention_half_linear(c: Ctx, spec, residual: Value, w: dict, seq: int, probes: dict | None = None, prefix: str = ""):
-    """Gated DeltaNet. -> (attention_output f16 [1,S,hidden], {new_conv_state, new_recurrent_state})"""
+    """Gated DeltaNet. -> (attention_output f16 [1,S,hidden], {new_conv_state, new_recurrent_state}).
+    seq > 1 and opt.staged_verify: the VERIFY form (see the module doc): the controls are valid_mask and conv_select instead of the prefill's valid_mask and conv_perm."""
     b, h = c.b, spec.hidden
+    verify = seq > 1 and c.opt.staged_verify
     d = linear_dims(spec)
     hk, hv, dk, dv = d["k_heads"], d["v_heads"], d["k_dim"], d["v_dim"]
     cw, vw = d["conv_width"], d["value_width"]
@@ -186,16 +220,19 @@ def attention_half_linear(c: Ctx, spec, residual: Value, w: dict, seq: int, prob
 
     # causal depthwise conv over the time axis: y[t] = sum_j w[j] * x[t + j] on [state rows | x rows]; the output of row t uses the 3 rows before it
     sequence = b.concat([c.to_compute(conv_state), qkv], 1)                                 # [1, 3 + S, cw]
-    if seq > 1:   # prefill: the pad rows of the (left-padded) chunk move in front of the state rows, so that the first real row sees the state, not the pad rows
+    if verify:    # the rows that are fed are the first ones: the taps read the sequence as it is, the new state is picked by the control
+        new_conv_state = c.to_f16(select_conv_state(c, sequence, seq, cw))
+    elif seq > 1:   # prefill: the pad rows of the (left-padded) chunk move in front of the state rows, so that the first real row sees the state, not the pad rows
         sequence = b.matmul(c.to_compute(c.declare("conv_perm", "float16", [1, seq + CONV_TAPS - 1, seq + CONV_TAPS - 1], "control")), sequence)
-    new_conv_state = c.to_f16(b.slice(sequence, [0, seq, 0], [1, CONV_TAPS - 1, cw]))
+    if not verify:
+        new_conv_state = c.to_f16(b.slice(sequence, [0, seq, 0], [1, CONV_TAPS - 1, cw]))
     taps = [c.to_compute(b.slice(w["conv_weight"], [j, 0, 0], [1, 1, cw])) for j in range(CONV_TAPS)]
     conv = None
     for j in range(CONV_TAPS):
         term = b.mul(b.slice(sequence, [0, j, 0], [1, seq, cw]), taps[j])
         conv = term if conv is None else b.add(conv, term)
     conv = silu(c, conv)
-    if seq > 1:   # pad rows (valid_mask 0): conv, hence q and k, would be exactly 0 there: add a guard of 1 so that their normalization is finite (real rows get + 0)
+    if seq > 1 and not verify:   # pad rows (valid_mask 0): conv, hence q and k, would be exactly 0 there: add a guard of 1 so that their normalization is finite (real rows get + 0)
         conv = b.add(conv, b.reshape(b.sub(c.scalar(1.0, 4), c.to_compute(c.declare("valid_mask", "float16", [1, 1, seq, 1], "control"))), [1, seq, 1]))
 
     q = b.reshape(b.slice(conv, [0, 0, 0], [1, seq, hk * dk]), [1, seq, hk, dk])
@@ -210,7 +247,10 @@ def attention_half_linear(c: Ctx, spec, residual: Value, w: dict, seq: int, prob
     heads = lambda x: b.transpose(x, [0, 2, 1, 3])  # noqa: E731
     per_head = lambda x: b.reshape(b.transpose(x, [0, 2, 1]), [1, hv, seq, 1])  # noqa: E731    [1,S,hv] -> [1,hv,S,1]
     beta_h, g_h = per_head(beta), per_head(g)
-    if seq > 1:   # pad rows: beta = 0 and g = 0 leave the state untouched
+    if verify:    # rows that are not fed (valid_mask 0: a re-run with fewer rows): beta = 0 and g = 0 leave the states untouched; their q / k / v are real (finite) rows of the draft
+        valid = c.to_compute(c.shared("valid_mask", "float16", [1, 1, seq, 1], "control"))
+        out, new_state = verify_core(c, heads(q), heads(k), heads(v), b.mul(g_h, valid), b.mul(beta_h, valid), c.to_compute(state), seq)
+    elif seq > 1:   # pad rows: beta = 0 and g = 0 leave the state untouched
         valid = c.to_compute(c.b.graph.values["valid_mask"])
         beta_h, g_h = b.mul(beta_h, valid), b.mul(g_h, valid)
         out, new_state = gated_delta.gated_delta_batched(b, heads(q), heads(k), heads(v), g_h, beta_h, c.to_compute(state), SUB_CHUNK, c.compute, PREFILL_SOLVER, PREFILL_LOOP)
@@ -281,7 +321,7 @@ def build_block_graph(spec, opt: GraphOptions, kind: str, *, seq: int, past_len:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# block groups (decode only): several consecutive BLOCKs in one graph
+# block groups (decode; the staged verify blocks of C rows too): several consecutive BLOCKs in one graph
 # ---------------------------------------------------------------------------------------------------------------------
 KIND_CODES = {"linear_attention": "l", "full_attention": "f"}
 
@@ -302,12 +342,12 @@ def block_group_key(kinds: list) -> str:
 
 
 def build_block_group_graph(spec, opt: GraphOptions, kinds: list, *, seq: int = 1, past_len: int, name: str | None = None):
-    """len(kinds) consecutive BLOCKs in one graph (fewer dispatches); decode only. Inputs: residual, attention_output (of the first block); the controls of the full attention layers ONCE (rope_cos, rope_sin,
+    """len(kinds) consecutive BLOCKs in one graph (fewer dispatches); decode (seq = 1), or a verify block of seq = C rows (opt.staged_verify: the controls valid_mask / conv_select of the linear layers come ONCE too). Inputs: residual, attention_output (of the first block); the controls of the full attention layers ONCE (rope_cos, rope_sin,
     attention_mask, staging_rows_to_keep / staging_row_selector: every full attention layer has the same ones in decode); per block j with the prefix b<j>_: the weights of the feed-forward half of layer i
     and of the attention half of layer i + 1 and the state of that layer (conv_state / recurrent_state of a linear attention layer; past_key, past_value, staging_key, staging_value of a full attention one).
     Outputs: next_residual, next_attention_output and the new state of every block: b<j>_new_conv_state / b<j>_new_recurrent_state, b<j>_updated_key / b<j>_updated_value."""
-    if seq != 1:
-        raise ValueError("block groups of Qwen3.5 are built for decode only (seq = 1)")
+    if seq != 1 and not opt.staged_verify:
+        raise ValueError("block groups of Qwen3.5 are built for decode (seq = 1) and for the staged verify blocks (GraphOptions.staged_verify) only")
     b = GraphBuilder(name or f"block_x{len(kinds)}")
     c = _ctx(b, spec, opt)
     residual = c.to_compute(c.declare("residual", "float16", [1, seq, spec.hidden]))
@@ -329,7 +369,8 @@ def build_block_group_graph(spec, opt: GraphOptions, kinds: list, *, seq: int = 
     return b.build()
 
 
-def build_tail_graph(spec, opt: GraphOptions, *, seq: int, name: str = "tail"):
+def build_tail_graph(spec, opt: GraphOptions, *, seq: int, name: str = "tail", all_rows: bool = False):
+    """feed-forward half of the last layer + the final norm (the last row only when S > 1; `all_rows`, the verify graphs of speculative decoding: every row)."""
     b = GraphBuilder(name)
     c = _ctx(b, spec, opt)
     residual = c.declare("residual", "float16", [1, seq, spec.hidden])
@@ -337,10 +378,36 @@ def build_tail_graph(spec, opt: GraphOptions, *, seq: int, name: str = "tail"):
     weights = c.weights(feed_forward_weight_specs(spec) + final_norm_specs(spec))
     layer_output = feed_forward_half(c, spec, c.to_compute(residual), c.to_compute(attention_output), weights, seq)
     final = rms_norm(c, layer_output, weights["final_norm_gamma"], 3)
-    if seq > 1:
+    if seq > 1 and not all_rows:
         final = b.slice(final, [0, seq - 1, 0], [1, 1, spec.hidden])
     b.output("final_hidden_states", c.to_f16(final))
     return b.build()
+
+
+def prune_unreachable(graph):
+    """Drop the nodes that no output depends on, and the inputs / constants nothing reads any more (in place; returns the graph)."""
+    needed, keep = set(graph.outputs.values()), []
+    for node in reversed(graph.nodes):
+        if any(o in needed for o in node.outputs):
+            keep.append(node)
+            needed.update(i for i in node.inputs if i is not None)
+    graph.nodes = keep[::-1]
+    graph.inputs = {k: v for k, v in graph.inputs.items() if k in needed}
+    graph.constants = {k: v for k, v in graph.constants.items() if k in needed}
+    graph.values = {k: v for k, v in graph.values.items() if k in needed or k in graph.outputs.values()}
+    return graph
+
+
+def build_state_advance_graph(spec, opt: GraphOptions, *, seq: int, name: str = "state_advance"):
+    """EXPERIMENT (option (c) of the speculative decoding design note): ONLY the new states of a linear attention layer for `seq` rows: the input of the layer's attention half (hidden_states: the rows that the
+    first pass fed it, kept by the runtime) + the layer's attention weights + conv_state / recurrent_state + valid_mask / conv_select -> new_conv_state, new_recurrent_state. Nothing of the feed-forward half, the
+    gated output, the output projection or the other layers: the cost of re-running a pass with fewer rows for its side effect on the states only. opt.staged_verify must be set (seq > 1)."""
+    b = GraphBuilder(name)
+    c = _ctx(b, spec, opt)
+    x = c.to_compute(c.declare("hidden_states", "float16", [1, seq, spec.hidden]))
+    _, kv_out = attention_half_linear(c, spec, x, c.weights(attention_weight_specs(spec, "linear_attention")), seq)
+    _outputs(b, kv_out)
+    return prune_unreachable(b.build())
 
 
 def build_flush_graph(spec, *, staging_rows: int, past_len: int, name: str = "kv_flush"):

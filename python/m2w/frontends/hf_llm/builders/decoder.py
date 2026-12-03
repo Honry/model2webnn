@@ -72,6 +72,8 @@ class GraphOptions:
     sliding_ring: int = 0        # rows of the ring of a "window" package (sliding_ring_rows()); 0 = not used
     staged_verify: bool = False  # the VERIFY graphs of speculative decoding (docs/models/speculative-decoding.md): a STAGED block with seq > 1 behaves like the decode block: the main cache is read-only, the S rows
     #                              are written into the staging buffer (selector [R, S]) and the attention reads concat(main cache, staging buffer); mask [S, rows + R] with a causal part inside the staging rows
+    verify_linear: str = "unrolled"  # Qwen3.5 only, with staged_verify: the recurrence of a Gated DeltaNet verify block: "unrolled" (S decode steps in the graph) | "chunk" (the prefill core on one sub-chunk of 16 rows, padded);
+    #                                  see builders/qwen35.py. Not part of the plan profile (compile.profile_of skips it).
 
 
 def cache_rows(opt: GraphOptions, layer_type: str, past_len: int) -> int:
