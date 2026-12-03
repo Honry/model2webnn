@@ -237,9 +237,25 @@ def write_graphs(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants,
     return tables
 
 
-def write_graphs_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph=(1,)) -> dict:
+def write_verify_graphs_gemma4(spec: arch.ModelSpec, vopt: D.GraphOptions, table: dict, emit, max_lengths, verify_rows, block_kinds) -> None:
+    """table["verify"][max length][C] = the verify graphs of C rows of a Gemma 4 variant (speculative decoding, docs/models/speculative-decoding.md): head / blocks (attention kind -> graph, the kinds of the
+    decode plan: one per kind that occurs in layers 1..) / tail (ALL C rows) / lm_head (C rows, the 4 table parts of the decode lm_head as externals, independent of the cache length): the graphs of a decode
+    step with S = C rows, a read-only main cache and the rows written into the staging buffer (GraphOptions.staged_verify); a layer that shares K / V reads its producer's main cache and staging buffer."""
+    vopt = D.with_options(vopt, staged_verify=True)
+    lm_heads = {C: emit(G.build_lm_head_graph(spec, vopt, rows=C, name=f"verify_lm_head_C{C}")) for C in verify_rows}
+    table["verify"] = {}
+    for L in max_lengths:
+        past = L - 1
+        table["verify"][str(L)] = {str(C): {
+            "head": emit(G.build_head_graph(spec, vopt, seq=C, past_len=past, name=f"verify_head_L{L}_C{C}")),
+            "blocks": {k: emit(G.build_block_graph(spec, vopt, k, seq=C, past_len=past, name=f"verify_block_{k}_L{L}_C{C}")) for k in block_kinds},
+            "tail": emit(G.build_tail_graph(spec, vopt, seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C]} for C in verify_rows}
+
+
+def write_graphs_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph=(1,), spec_verify_rows=()) -> dict:
     """The graphs of a Gemma-4-style model, per variant: head, one block per attention kind of layers 1.., tail, flush per layer type (own K / V), lm_head;
-    decode only: for every K > 1 of blocks_per_graph the block groups (decode.block_groups[K] = the schedule of the N - 1 blocks, one graph per distinct sequence of kinds)."""
+    decode only: for every K > 1 of blocks_per_graph the block groups (decode.block_groups[K] = the schedule of the N - 1 blocks, one graph per distinct sequence of kinds);
+    `spec_verify_rows` (speculative decoding): also the verify graphs of C rows for the staged variants with staging_rows >= max(C) (table["verify"], write_verify_graphs_gemma4)."""
     block_kinds = sorted({spec.layer_kind(i) for i in range(1, spec.num_layers)})
     cache_types = sorted({spec.layer_types[i] for i in range(spec.num_layers) if not spec.kv_producer or spec.kv_producer[i] < 0})
     if any(v["kv_style"] == "scatterND" for v in variants) and len({spec.decoder_dims(t).num_kv_heads for t in cache_types}) > 1:
@@ -277,6 +293,8 @@ def write_graphs_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
                     "head": emit(G.build_head_graph(spec, vopt, seq=C, past_len=past, name=f"prefill_head_L{L}_C{C}")),
                     "blocks": {k: emit(G.build_block_graph(spec, vopt, k, seq=C, past_len=past, name=f"prefill_block_{k}_L{L}_C{C}")) for k in block_kinds},
                     "tail": emit(G.build_tail_graph(spec, vopt, seq=C, name=f"prefill_tail_C{C}"))}
+        if spec_verify_rows and variant["id"] in verify_variants(variants, spec_verify_rows):
+            write_verify_graphs_gemma4(spec, vopt, table, emit, max_lengths, spec_verify_rows, block_kinds)
         tables[variant["id"]] = table
     return tables
 
@@ -564,15 +582,15 @@ def _graphs_and_plan(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, varia
 
 
 def check_spec_verify(spec: arch.ModelSpec, opt: D.GraphOptions, variants, max_lengths, verify_rows) -> tuple:
-    """The verify row counts of a build (sorted, unique), or an error when this model / these variants cannot have them: only the Qwen3-like family (Qwen3, Aion) with a staged variant whose staging buffer has
-    at least as many rows as the largest verify pass; Gemma 4, Qwen3.5 and sliding window caches are not supported (yet)."""
+    """The verify row counts of a build (sorted, unique), or an error when this model / these variants cannot have them: the Qwen3-like family (Qwen3, Aion) and Gemma 4 with a staged variant whose staging buffer
+    has at least as many rows as the largest verify pass; Qwen3.5 (recurrent state) and sliding window caches are not supported (yet)."""
     rows = tuple(sorted({int(r) for r in verify_rows}))
     if not rows:
         return ()
     if min(rows) < 2:
         raise ValueError("verify graphs need at least 2 rows (the last token + one draft token)")
-    if spec.builder in ("qwen35", "gemma4"):
-        raise ValueError(f"speculative decoding verify graphs are not available for {spec.builder} packages (Qwen3-like models only)")
+    if spec.builder == "qwen35":
+        raise ValueError("speculative decoding verify graphs are not available for qwen35 packages (Qwen3-like and Gemma 4 models only: the Gated DeltaNet state cannot be rolled back)")
     if opt.sliding_cache == "window":
         raise ValueError("speculative decoding verify graphs are not available with sliding window caches")
     if not verify_variants(variants, rows):
@@ -582,11 +600,13 @@ def check_spec_verify(spec: arch.ModelSpec, opt: D.GraphOptions, variants, max_l
     return rows
 
 
-def speculative_doc(verify_rows, variants) -> dict:
-    """plan.speculative: what the package has for speculative decoding (docs/models/speculative-decoding.md). Not enabled by plan.recommended: the caller (page option) switches it on."""
+def speculative_doc(verify_rows, variants, per_kind: bool = False) -> dict:
+    """plan.speculative: what the package has for speculative decoding (docs/models/speculative-decoding.md). Not enabled by plan.recommended: the caller (page option) switches it on. `per_kind` (Gemma 4): the
+    verify graphs have `blocks` (attention kind -> graph) instead of `block` / `block_groups`."""
+    graphs = "head / blocks (attention kind -> graph, as in decode) / tail with ALL rows / lm_head of `rows` rows" if per_kind else "head / block / tail with ALL rows / lm_head of `rows` rows / block_groups"
     return {
         "description": "speculative decoding by prompt lookup: after each accepted token the runtime looks for the last n tokens earlier in prompt + answer and proposes the tokens that followed as a draft; one VERIFY "
-                       "pass over [last token, draft tokens] (graphs.<variant>.verify.<max length>.<rows>: head / block / tail with ALL rows / lm_head of `rows` rows / block_groups) gives the logits of every "
+                       f"pass over [last token, draft tokens] (graphs.<variant>.verify.<max length>.<rows>: {graphs}) gives the logits of every "
                        "position. Staged KV only: the main cache is read-only, the rows are written into the staging buffer (staging_row_selector [R, rows], rows beyond the real ones write nothing), mask "
                        "[rows, cache rows + R] with a causal part inside the staging rows (protocol.verify_masks / verify_selectors); rejected rows stay in the staging buffer, hidden by the mask until overwritten.",
         "method": "lookup", "verify_rows": list(verify_rows), "variants": list(variants),
@@ -604,8 +624,11 @@ def _graphs_and_plan_core(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, 
     if spec.builder == "gemma4":
         if any(k > 1 for k in prefill_blocks_per_graph):
             raise ValueError("block groups of Gemma 4 packages are for decode only: prefill blocks per graph must be 1 (prefill grouping gave no TTFT gain)")
-        graphs = write_graphs_gemma4(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph)
-        return graphs, build_plan_gemma4(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph)
+        graphs = write_graphs_gemma4(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, spec_verify_rows)
+        plan = build_plan_gemma4(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph)
+        if spec_verify_rows:
+            plan["speculative"] = speculative_doc(spec_verify_rows, verify_variants(variants, spec_verify_rows), per_kind=True)
+        return graphs, plan
     if opt.sliding_cache == "window":
         graphs = write_graphs_windowed(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph)
         return graphs, build_plan(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph)
@@ -746,7 +769,7 @@ def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=None, kv_s
     `sliding_cache` "window": the sliding-attention layers keep a ring of window + chunk rows instead of the whole max length (staged protocol only; see the design note).
     A Qwen3.5 checkpoint with a vision tower gets the image tower too (images only): `vision_weights` int8 | int8g128 | int4 | float16, `vision_grids` the (grid_h, grid_w) presets in patches
     (default vision.DEFAULT_GRIDS), `vision_compute_type` of its graphs; vision=False leaves it out.
-    `spec_verify_rows` (e.g. (4, 8)): also the verify graphs of speculative decoding for the staged variants (plan.speculative; Qwen3-like models only)."""
+    `spec_verify_rows` (e.g. (4, 8)): also the verify graphs of speculative decoding for the staged variants (plan.speculative; Qwen3-like models and Gemma 4, not Qwen3.5)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     for owned in ("graphs", "weights", "tokenizer"):   # directories the compiler owns: files of an earlier compile (another format, fewer layers ...) must not linger in the package

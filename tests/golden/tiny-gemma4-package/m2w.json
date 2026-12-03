@@ -698,6 +698,76 @@
    "sha256": "17b65751586631410236435fa4f452b00b612aa8efc6b3091dfa7af849b02b72"
   },
   {
+   "path": "graphs/staged-r8-float16/verify_block_full_attention_own_L128_C4.json",
+   "bytes": 16089,
+   "sha256": "e25cc502584a34b7591049d5b4ee10a7ed193b137f1d6151ca7184809f6dc0ad"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_full_attention_own_L128_C8.json",
+   "bytes": 16089,
+   "sha256": "18ce8f5ef02edd77257bf85de777f2e5643f4e1c8ebdb32cd9cae0ecae5af78f"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_full_attention_shared_L128_C4.json",
+   "bytes": 13304,
+   "sha256": "7083ae48007c1f635b795271f38ec0e2f514f2b4d0bafeb543b7b67ab62c102d"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_full_attention_shared_L128_C8.json",
+   "bytes": 13304,
+   "sha256": "3240dc56b0829476aef473be3ba9df9b17af19f38b324a099df8c8b6269f967c"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_sliding_attention_own_L128_C4.json",
+   "bytes": 16156,
+   "sha256": "1d1cc8b97c6c1a9ed5dab056e104c4b89011a98f545c88aa8ab95616878bb09f"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_sliding_attention_own_L128_C8.json",
+   "bytes": 16156,
+   "sha256": "f33c792f496f299a714dad4477d036cfb9500999f2368572648d2d0974eab844"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_sliding_attention_shared_L128_C4.json",
+   "bytes": 13241,
+   "sha256": "a95997bce5a85032edcf83fb8e82e105815510c4fdf8a611aa1e0ea9f9584d01"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 13241,
+   "sha256": "6869463cc029247a45085f78624746ed74bdf95443ae2277318514c10eded363"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_head_L128_C4.json",
+   "bytes": 13058,
+   "sha256": "4a78642c81704f740bdf14bdea1276c49d67e468d94c91e91e9545015123fc95"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_head_L128_C8.json",
+   "bytes": 13058,
+   "sha256": "a9f0decac3e61a2980cd8d0035a10da2398ca46593354b02ee7d95a3fa553c75"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_lm_head_C4.json",
+   "bytes": 1153,
+   "sha256": "2742b3a0bce1a822516fbeb851ac6a6bc4b780fa0e7fb62f97bd7f5328e40116"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_lm_head_C8.json",
+   "bytes": 1153,
+   "sha256": "2ea35200368f33c17804156b3649f1c421f0ff59cfec8608a72f6cab733ba509"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_tail_C4.json",
+   "bytes": 7776,
+   "sha256": "d169050299dbbb40196214f13fc28d3dd25fac33c82ab15b798231226f165307"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_tail_C8.json",
+   "bytes": 7776,
+   "sha256": "c70db508079ffd17b78afad411a8b440bb121e27f5b68c916fe6222809e59493"
+  },
+  {
    "path": "graphs/staged-r8-float32/decode_block_full_attention_own_L128.json",
    "bytes": 18439,
    "sha256": "a584db88bbf956a739ca4f4f8c9cdf06c0ddeca2b887b29ff5b107f6667124c8"
@@ -836,6 +906,76 @@
    "path": "graphs/staged-r8-float32/prefill_tail_C8.json",
    "bytes": 8869,
    "sha256": "82f555e6157d56345137823f7a3265c7f261e73bb35272c10c02d14f989d5938"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_full_attention_own_L128_C4.json",
+   "bytes": 18442,
+   "sha256": "18623be9cd559b1c5eec8772fd4995448cb392423b8fd5271ef5d10ea7c1d48c"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_full_attention_own_L128_C8.json",
+   "bytes": 18442,
+   "sha256": "30707c280cba4825d5c2552bf4fe54291f138c566c480e3a4720d5591333964a"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_full_attention_shared_L128_C4.json",
+   "bytes": 15261,
+   "sha256": "1a8aa26e274f1da1d24d443465ca4d5db9d20cf4f13050141fe2b01a36252fe4"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_full_attention_shared_L128_C8.json",
+   "bytes": 15261,
+   "sha256": "9bce0ccec0540420d22116098bdd410888bdbd8e50b8a71508536934825bbc1a"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_sliding_attention_own_L128_C4.json",
+   "bytes": 18509,
+   "sha256": "767e8933746539823ed6acab11767a941571dcc1280bfbb54c894af19e112545"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_sliding_attention_own_L128_C8.json",
+   "bytes": 18509,
+   "sha256": "13f4e82695c246c79349e6a169da89bc17146d95a645f8a9acb1b61703b7251f"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_sliding_attention_shared_L128_C4.json",
+   "bytes": 15198,
+   "sha256": "8b388aa06a646ca6fb30847b88677ca368153654b42c34618f8cbe29dfa356ce"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_sliding_attention_shared_L128_C8.json",
+   "bytes": 15198,
+   "sha256": "29a024f1717402610028e5619dcb2b3bb1226b27c46c61b71e3a27f8b4491d06"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_head_L128_C4.json",
+   "bytes": 15203,
+   "sha256": "95aa44aa464c285f872f6a59708110e962630e78dae476c5db58edefd1ae83cd"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_head_L128_C8.json",
+   "bytes": 15203,
+   "sha256": "7348ea25e748cf67fb694fc2234d072332a2d97f3baa5844b4891e247a1ff3a8"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_lm_head_C4.json",
+   "bytes": 1381,
+   "sha256": "c58ba53ce871c6116cc47691cbe0a0aad346f520c8a1411ba7daa32f119c70a9"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_lm_head_C8.json",
+   "bytes": 1381,
+   "sha256": "c74aecb2cb6480bb342c073b4b8f283b645bf2618993afc0359fee1b3962e01f"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_tail_C4.json",
+   "bytes": 8769,
+   "sha256": "c12b63e6897b871009f938170cac949066c446be137ac1a39425bac69fd743ea"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_tail_C8.json",
+   "bytes": 8769,
+   "sha256": "51b13a9f61585c531826376e9cffac940788632371d0c45b81bfdfd9949b6dbe"
   },
   {
    "path": "graphs/tensorScatter-float16/decode_block_full_attention_own_L128.json",
@@ -1104,8 +1244,8 @@
   },
   {
    "path": "plan.json",
-   "bytes": 36153,
-   "sha256": "081180764f6df9ff4fbcb6f677f25d3439b2a4c05210d318451e76840095ae89"
+   "bytes": 39866,
+   "sha256": "da39e0e64504cb2ef20868e2a8fb36340b85d450339adec4e414a2674fcdaaa0"
   },
   {
    "path": "weights/embed.safetensors",

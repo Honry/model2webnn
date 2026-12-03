@@ -6,6 +6,9 @@ attention half of layer i + 1); HEAD is the attention half of layer 0 plus the p
 of its producer layer: in a decode step the main cache and the staging buffer AFTER this step's update, in a prefill chunk the cache after the update of the chunk (mask columns = cache rows).
 KV protocols (opt.kv_style): staged (staging buffer + flush) as described above, onehot / scatterND / tensorScatter write the new rows into the main cache inside the graph; a layer that shares K / V
 then reads the UPDATED cache of its producer (protocol.prefill_host_inputs / decode_host_inputs say which masks and selectors). tensorScatter: every chunk is full, the prompt is padded in front.
+Speculative decoding (spec_rows > 0, staged protocol, no window caches; docs/models/speculative-decoding.md): verify() runs [pending token, draft ...] through the VERIFY graphs of spec_rows rows (the decode chain
+with C-row activations: head / one block per kind / all-rows tail / C-row lm_head; the main cache is read-only, the rows go to the staging buffer, a layer that shares K / V reads its producer's main cache and
+staging buffer after the producer's update in this pass), commit() keeps the accepted rows, a partial flush(count) makes room, generate_speculative() is the greedy loop (reference of the TS runtime).
 Sliding window caches (opt.sliding_cache = "window"): the caches of the sliding layers are rings of opt.sliding_ring rows (protocol.cache_rows); the masks and the selectors of a prefill chunk / flush
 are built for the rows of the cache of the layer type (the graphs already differ per kind, only their cache length changes).
 """
@@ -25,18 +28,22 @@ from ..ir import serialize
 from ..ir.interpreter import run
 from . import protocol
 from .kv_reuse import PromptCache
+from .speculative import generate_speculative
 from .gemma4_package import Gemma4PackageReader
 
 
 class Gemma4Runner:
     def __init__(self, spec: ModelSpec, weights_dir, *, max_length: int = 128, chunk_sizes=(16,), staging_rows: int = 8, opt: Optional[D.GraphOptions] = None,
-                 graphs: Optional[dict] = None, prefill_fixed_tokens: int = 200, blocks_per_graph: int = 1):
+                 graphs: Optional[dict] = None, prefill_fixed_tokens: int = 200, blocks_per_graph: int = 1, spec_rows: int = 0):
         self.spec = spec
         self.group = blocks_per_graph   # decode block groups (the prefill chain always runs one dispatch per block)
         self.opt = opt or D.GraphOptions(kv_style="staged", staging_rows=staging_rows)
         self.R, self.P = self.opt.staging_rows, max_length - 1
         self.ring = self.opt.sliding_ring if self.opt.sliding_cache == "window" else 0   # rows of the ring of the sliding layers (0: they hold all P rows)
         self.style = self.opt.kv_style
+        self.spec_rows = spec_rows   # speculative decoding: the verify graphs of this many rows (0 = none); staged protocol, no window caches
+        if spec_rows and (self.style != "staged" or self.ring or spec_rows > self.R):
+            raise ValueError("speculative decoding needs the staged KV protocol, no window caches and a staging buffer of at least `spec_rows` rows")
         self.sizes = sorted(set(chunk_sizes))
         self.fixed_tokens = prefill_fixed_tokens
         self.reader = Gemma4PackageReader(spec, weights_dir)
@@ -68,11 +75,16 @@ class Gemma4Runner:
                 decode["groups"].append((first, blocks, built[key]))
         prefill = {C: {"head": G.build_head_graph(s, opt, seq=C, past_len=P), "tail": G.build_tail_graph(s, opt, seq=C),
                        "blocks": {k: G.build_block_graph(s, opt, k, seq=C, past_len=P) for k in sorted(set(s.layer_kind(i) for i in range(s.num_layers)))}} for C in self.sizes}
-        return {"decode": decode, "prefill": prefill, "lm_head": G.build_lm_head_graph(s, opt)}
+        g = {"decode": decode, "prefill": prefill, "lm_head": G.build_lm_head_graph(s, opt)}
+        if self.spec_rows:
+            C, vopt = self.spec_rows, D.with_options(opt, staged_verify=True)
+            g["verify"] = {"head": G.build_head_graph(s, vopt, seq=C, past_len=P), "tail": G.build_tail_graph(s, vopt, seq=C, all_rows=True), "lm_head": G.build_lm_head_graph(s, vopt, rows=C),
+                           "blocks": {k: G.build_block_graph(s, vopt, k, seq=C, past_len=P) for k in sorted(set(s.layer_kind(i) for i in range(1, s.num_layers)))}}
+        return g
 
     @classmethod
     def from_package(cls, package, spec: ModelSpec, *, variant: Optional[str] = None, max_length: int = 0, chunk_sizes=None, prefill_fixed_tokens: int = 200,
-                     decode_group: int = 1) -> "Gemma4Runner":
+                     decode_group: int = 1, spec_rows: int = 0) -> "Gemma4Runner":
         package = Path(package)
         plan = json.loads((package / "plan.json").read_text(encoding="utf-8"))
         info = next(v for v in plan["variants"] if v["id"] == (variant or plan["default_variant"]))
@@ -91,10 +103,16 @@ class Gemma4Runner:
         for C in sizes:
             f = table["prefill"][str(L)][str(C)]
             prefill[C] = {"head": load(f["head"]), "tail": load(f["tail"]), "blocks": {k: load(p) for k, p in f["blocks"].items()}}
+        graphs = {"decode": decode, "prefill": prefill, "lm_head": load(table["lm_head"])}
+        if spec_rows:   # the verify graphs of speculative decoding (plan.speculative): the files of `spec_rows` rows
+            files = (table.get("verify") or {}).get(str(L), {}).get(str(spec_rows))
+            if not files:
+                raise ValueError(f"the package has no verify graphs of {spec_rows} rows for variant {info['id']} at max length {L} (plan.speculative)")
+            graphs["verify"] = {"head": load(files["head"]), "tail": load(files["tail"]), "lm_head": load(files["lm_head"]), "blocks": {k: load(p) for k, p in files["blocks"].items()}}
         opt = D.GraphOptions(**{**{k: v for k, v in plan["profile"].items() if k in D.GraphOptions.__dataclass_fields__}, "compute_type": info["compute_type"], "kv_style": info["kv_style"],
                                 "staging_rows": info.get("staging_rows", 64), "scatter_index_type": info.get("scatter_index_type", "int32")})
         return cls(spec, package / "weights", max_length=L, chunk_sizes=sizes, opt=opt, prefill_fixed_tokens=prefill_fixed_tokens, blocks_per_graph=decode_group,
-                   graphs={"decode": decode, "prefill": prefill, "lm_head": load(table["lm_head"])})
+                   graphs=graphs, spec_rows=spec_rows)
 
     def _lm_head_externals(self) -> dict:
         """The lm_head graph binds the embedding table as row blocks (lm_head_weight_<i> / lm_head_scale_<i>) when it is too big for one tensor: contiguous views of the table."""
@@ -138,7 +156,9 @@ class Gemma4Runner:
         return self.position + (self.pad if self.style == "tensorScatter" else 0) >= self.P
 
     # ----------------------------------------------------------------------------------------------- one forward pass
-    def _chain(self, graphs: dict, decode: bool, hidden, ple_token, rope, masks, selectors, last: bool):
+    def _chain(self, graphs: dict, decode: bool, hidden, ple_token, rope, masks, selectors, last: bool, lm_head=None):
+        """One forward pass over HEAD, the BLOCKs and (last chunk / decode) TAIL + lm_head. `lm_head`: the lm_head graph of a verify pass (C rows; `graphs` = the verify graphs: the decode chain with C-row
+        activations, single blocks, selectors with C columns): the result is the logits of every row [C, vocab]."""
         s, N = self.spec, self.spec.num_layers
         staged_decode = decode and self.style == "staged"
         per_type = not decode and self.style == "staged"   # the staged prefill selectors exist per layer type: selectors = {type: {name: array}} (a ring layer and a full layer write different numbers of rows)
@@ -166,7 +186,7 @@ class Gemma4Runner:
         store(0, out)
         residual, attention = out["residual"], out["attention_output"]
         ple = [out[f"ple_{i}"] for i in range(N)]
-        if decode and self.group > 1:
+        if decode and self.group > 1 and lm_head is None:
             for first, blocks, graph in graphs["groups"]:
                 out = run(graph, self._group_feeds(graph, first, residual, attention, ple, rope, masks, selectors))
                 for j in range(blocks):
@@ -181,6 +201,9 @@ class Gemma4Runner:
         if not last:
             return None
         tail = run(graphs["tail"], {"residual": residual, "attention_output": attention, "per_layer_input": ple[N - 1], **self._weights(N - 1, self.ffn_names), "final_norm_gamma": self.final_gamma})
+        if lm_head is not None:
+            rows = run(lm_head, {"final_hidden_states": tail["final_hidden_states"]}, externals=self.externals)["logits"]
+            return rows.reshape(rows.shape[1], -1)[:, : s.vocab].astype(np.float32)
         logits = run(self.g["lm_head"], {"final_hidden_states": tail["final_hidden_states"]}, externals=self.externals)["logits"]
         return logits.reshape(-1)[: s.vocab].astype(np.float32)
 
@@ -278,14 +301,15 @@ class Gemma4Runner:
         self.cache.commit(tokens)
         return logits
 
-    def _flush(self) -> None:
+    def _flush(self, count: Optional[int] = None) -> None:
+        """Move the staging rows into the main caches: all R rows, or (speculative decoding) only the first `count` valid ones."""
         for i in self.k:
             rows = self.rows_of(i)
-            keep, selector = protocol.flush_selectors(rows, self.R, self.base, wrap=rows < self.P)
+            keep, selector = protocol.flush_selectors(rows, self.R, self.base, wrap=rows < self.P, count=count)
             out = run(self.g["decode"]["flush"][self.types[i]], {"past_key": self.k[i], "past_value": self.v[i], "new_key": self.sk[i], "new_value": self.sv[i],
                                                                   "rows_to_keep": keep, "row_selector": selector})
             self.k[i], self.v[i] = out["updated_key"], out["updated_value"]
-        self.base += self.R
+        self.base += self.R if count is None else count
         self.filled = 0
 
     def step(self, token: int) -> np.ndarray:
@@ -303,6 +327,43 @@ class Gemma4Runner:
         self.filled += 1
         self.position += 1
         return logits
+
+    def verify(self, token: int, draft: list) -> np.ndarray:
+        """The VERIFY pass of speculative decoding: the rows [token] + draft (at most spec_rows) in ONE chain over the verify graphs; returns the logits of every real row [1 + len(draft), vocab] (row i = the
+        distribution after consuming row i). The rows are written into the staging buffer (it is flushed first, partially, when it has no room); NOTHING is committed: commit() keeps the accepted ones.
+        Padding rows (a short draft) repeat the last real row (finite, masked like it, they write nothing)."""
+        s, P, R, C = self.spec, self.P, self.R, self.spec_rows
+        valid = 1 + len(draft)
+        if not C or valid > C:
+            raise ValueError(f"a verify pass of {valid} rows needs verify graphs of at least that many rows (spec_rows = {C})")
+        if self.position + valid > P:
+            raise ValueError("the KV cache has no room for the verify pass")
+        if self.filled + valid > R:
+            self._flush(self.filled)   # only the real rows: the stale ones behind them stay out of the caches
+        tokens = [token, *draft]
+        hidden = np.zeros((1, C, s.hidden), np.float16)
+        ple_token = np.zeros((1, C, s.num_layers * s.ple_dim), np.float16)
+        for i in range(C):
+            t = tokens[min(i, valid - 1)]
+            hidden[0, i], ple_token[0, i] = self._embed(t), self._ple_row(t)
+        rope = protocol.verify_rope_tables(s, self.position, valid, C)
+        verify_masks = protocol.verify_masks(s, P, R, C, self.base, self.filled, valid, self.ring)
+        masks = {**{(t, "own"): m for t, m in verify_masks.items()}, **{(t, "shared"): m for t, m in verify_masks.items()}}   # staged: a shared layer reads main cache + staging buffer like an own one
+        keep, selector = protocol.verify_selectors(R, C, self.filled, valid)
+        rows = self._chain(self.g["verify"], True, hidden, ple_token, rope, masks, {"staging_rows_to_keep": keep, "staging_row_selector": selector}, True, lm_head=self.g["verify"]["lm_head"])
+        return rows[:valid]
+
+    def commit(self, fed: list) -> None:
+        """After verify(): the first len(fed) rows of the pass are really in the sequence (the pending token and the accepted draft tokens): they stay in the staging buffer, the rest is dropped (masked,
+        overwritten by the next pass / step)."""
+        for t in fed:
+            self.cache.feed(t)
+        self.filled += len(fed)
+        self.position += len(fed)
+
+    def generate_speculative(self, tokens: list, max_new_tokens: int, eos=(), rows: int = 0, ngram: int = 3, drafter=None) -> tuple:
+        """Greedy decoding with speculative decoding by prompt lookup (see reference.speculative): (generated token ids, stats); the tokens of generate() up to float noise."""
+        return generate_speculative(self, tokens, max_new_tokens, eos, rows, ngram, drafter)
 
     def generate(self, tokens: list, max_new_tokens: int, eos=()) -> tuple:
         logits = self.prefill(tokens)

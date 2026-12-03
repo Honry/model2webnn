@@ -10,7 +10,7 @@
 ## What became real in phase 1
 
 * **Compiler:** `build_tail_graph(all_rows=True)` and `build_lm_head_graph(rows=C)` plus the staged verify block / head / block groups of C rows; per staged variant with `staging_rows >= C` and per max length, C in
-  `plan.speculative.verify_rows` (`m2w ... --spec-verify 4 8`; `rebuild-graphs` keeps them, an empty `--spec-verify` removes them). Gemma 4 / Qwen3.5 / window packages: refused at compile time.
+  `plan.speculative.verify_rows` (`m2w ... --spec-verify 4 8`; `rebuild-graphs` keeps them, an empty `--spec-verify` removes them). Qwen3.5 / window packages: refused at compile time (Gemma 4: written since phase 2, see [the Gemma 4 note](2026-12-03-speculative-decoding-gemma4-design.md)).
 * **Runtime:** `generate(tokens, { speculative: { method: 'lookup', rows?: 8, ngram?: 3 } | false })`. The verify graphs of a row count are built on first use (the lm_head of C rows bakes its own copy of the
   embedding table), the loop is `LLM.speculativeLoop`: index of prompt + answer (`NgramIndex`, O(1) per token), draft = up to `rows - 1` tokens after the most recent earlier occurrence of the last `ngram` tokens
   (never more than `maxNewTokens` or the cache allow), one verify pass (`verifyPass`), rows drawn lazily with the normal sampler until the first mismatch, `commitVerify` keeps the accepted rows, a partial flush

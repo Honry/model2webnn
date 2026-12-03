@@ -33,7 +33,7 @@ if not window_only:
     status = verify_package(pkg, str(out / "tiny-hf"), prompt="", steps=12, token_ids=ids, variants=["all"], chunks=[chunk, small_chunk])
 
     gemma = compile_model(str(out / "tiny-gemma4-hf"), golden / "tiny-gemma4-package", max_lengths=(max_length,), chunks=(chunk, small_chunk), kv_styles=KV_STYLES, staging_rows=(staging,),
-                          compute_types=("float32", "float16"), blocks_per_graph=(1, 2, 3, 4, 5), workers=2, progress=lambda m: None)
+                          compute_types=("float32", "float16"), blocks_per_graph=(1, 2, 3, 4, 5), workers=2, spec_verify_rows=(4, 8), progress=lambda m: None)   # + the verify graphs of speculative decoding (the staged r8 variants)
     status |= verify_package(gemma, str(out / "tiny-gemma4-hf"), prompt="", steps=12, token_ids=ids, variants=["all"], chunks=[chunk, small_chunk])
 
 # sliding window caches: 64 steps after the 45 token prompt wrap the ring (64 rows) of the sliding layers; checked against the independent reference with and without decode block groups

@@ -33,8 +33,10 @@ device depends on that cost ratio, which is why the option exists for A/B compar
 |---|---|
 | Runtime | `LLM` (the Qwen3-like runtime: Qwen3, Aion). Gemma 4 and Qwen3.5 ignore the option (a plain `console.info` line, `stats.specActive = false`, `stats.specNote`) |
 | KV protocol | staged only (the default). onehot / scatterND / tensorScatter variants and sliding window caches ignore it |
-| Package | built with verify graphs: `m2w compile ... --spec-verify 4 8` or `m2w rebuild-graphs <package> --spec-verify 4 8` (weights are not touched). `plan.speculative` says which row counts and variants have them: the staged variants whose staging buffer holds a whole pass (`staging_rows >=` the largest row count) |
+| Package | built with verify graphs: `m2w compile ... --spec-verify 4 8` or `m2w rebuild-graphs <package> --spec-verify 4 8` (weights are not touched). `plan.speculative` says which row counts and variants have them: the staged variants whose staging buffer holds a whole pass (`staging_rows >=` the largest row count). The compiler writes them for Qwen3-like packages and for **Gemma 4** packages (there `graphs.<variant>.verify.<max length>.<rows>` has `head`, `blocks` (attention kind -> graph: `sliding_attention_own` / `sliding_attention_shared` / `full_attention_own` / `full_attention_shared`), `tail` and `lm_head` instead of `block` / `block_groups`); it refuses Qwen3.5 and sliding window caches |
 | `plan.recommended` | does NOT turn it on: the caller asks |
+
+Note (phase 2 in progress): the compiler side for Gemma 4 exists (the row above); the Gemma 4 runtime (`Gemma4LLM`) does not dispatch the verify graphs yet, so the Runtime row still describes the state of the runtimes. The Gemma 4 design note says what is open.
 
 Everything that cannot run the option falls back to plain decoding without an error. `llm.speculativeSupport()` says beforehand whether the loaded session can use it and why not.
 
@@ -90,7 +92,7 @@ cache (a partial flush: the flush graph is the same, the selector moves fewer ro
 
 ## Tests
 
-Python reference (`python/m2w/reference/graph_runner.py`: `verify()`, `commit()`, `generate_speculative()`, tests in `python/tests/test_speculative.py` and `test_staged_verify.py`): the verify block equals
+Python reference (`python/m2w/reference/graph_runner.py`: `verify()`, `commit()`, `generate_speculative()`, tests in `python/tests/test_speculative.py` and `test_staged_verify.py`; Gemma 4: `Gemma4Runner` in `gemma4_runner.py` with the same methods and a partial flush, tests in `python/tests/test_speculative_gemma4.py` and `test_staged_verify_gemma4.py`; the loop is `reference/speculative.py`): the verify block equals
 sequential decode steps; speculative greedy decoding equals plain greedy decoding token for token on the tiny package with 8 / 32 / 64 staging rows, with drafts that hit and miss at every row, across flushes, with
 stop tokens and `maxNewTokens` inside a run, and the cache of the next turn. TypeScript (`src/runtime/llm.speculative.test.ts` on the validating mock, `protocol.test.ts` against the Python vectors): the same
 equalities for the runtime, sampling with a seeded generator consuming the random stream like plain decoding, abort, errors, the ignored cases, and the real Qwen3-4B / Aion packages (when built with verify graphs) over

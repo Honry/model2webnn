@@ -106,9 +106,10 @@
             "additionalProperties": {
               "type": "object",
               "additionalProperties": {
-                "type": "object", "required": ["head", "block", "tail", "lm_head"],
+                "type": "object", "required": ["head", "tail", "lm_head"], "oneOf": [{ "required": ["block"] }, { "required": ["blocks"] }],
                 "properties": {
                   "head": { "type": "string" }, "block": { "type": "string" }, "tail": { "type": "string" }, "lm_head": { "type": "string" },
+                  "blocks": { "type": "object", "description": "Gemma 4 (instead of `block`): attention kind (sliding_attention_own / sliding_attention_shared / full_attention_own / full_attention_shared, the kinds of decode.blocks) -> verify block graph; a shared kind reads its producer's main cache and its staging buffer after the producer's update. lm_head is independent of the max length (the same file for every length)", "additionalProperties": { "type": "string" } },
                   "lm_head_input": { "type": "string", "description": "experiment: the same lm_head of C rows with lm_head_weight / lm_head_scale (/ lm_head_zero_point) as graph INPUTS instead of baked constants (the runtime uploads the table once)" },
                   "block_groups": { "type": "object", "description": "number of blocks -> graph with that many verify blocks", "additionalProperties": { "type": "string" } }
                 }
@@ -120,7 +121,7 @@
     },
     "speculative": {
       "type": "object",
-      "description": "the package has the verify graphs of speculative decoding by prompt lookup (m2w compile / rebuild-graphs --spec-verify ROWS); it is OFF unless the caller asks for it (generate option `speculative`); absent = no verify graphs",
+      "description": "the package has the verify graphs of speculative decoding by prompt lookup (m2w compile / rebuild-graphs --spec-verify ROWS; Qwen3-like models and Gemma 4); it is OFF unless the caller asks for it (generate option `speculative`); absent = no verify graphs",
       "required": ["method", "verify_rows"],
       "properties": {
         "description": { "type": "string" }, "method": { "enum": ["lookup"] },
