@@ -790,7 +790,7 @@
         <select id="stagingRowsSelect" hidden aria-label="Staging rows"></select>
         <label class="opt" id="reuseLabel" data-tip="Keeps earlier turns in the model's memory so a follow-up only processes the new message. Turn off to compare, or if answers look odd.&#10;Technical: KV cache reuse across turns (tensorScatter and window caches never reuse)."><input type="checkbox" id="reuseToggle" checked> Reuse earlier turns</label>
         <div class="fine" id="reuseNote" hidden>Not available with this KV update</div>
-        <div class="fl">Speculative decoding (experimental)<i class="tip" data-tip="Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it. Turning it off keeps the set-up for this session, so switching it on again is instant.&#10;Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling.">i</i></div>
+        <div class="fl">Speculative decoding (experimental)<i class="tip" data-tip="Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it. Turning it off keeps the set-up for this session, so switching it on again is instant.&#10;Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling. Qwen3.5: its linear-attention state cannot be rolled back, so a round that keeps only part of the draft runs its pass a second time with just the kept rows (counted as second passes).">i</i></div>
         <select id="specSelect" hidden aria-label="Speculative decoding"><option value="off">Off</option><option value="lookup">Prompt lookup</option></select>
         <div class="fine" id="specNote" hidden></div>
         <div class="fl" id="fixedLabel">Fixed at page load</div>
@@ -1032,6 +1032,7 @@
         <tr id="row-spec-setup" hidden><td data-tip="The graphs that check the guesses were built once for this session."><span class="dotted">Speculative decoding set-up time</span></td><td id="sum-spec-setup">–</td></tr>
         <tr id="row-spec-rate" hidden><td data-tip="On average this many tokens came out of every pass of the model (a plain step gives 1)."><span class="dotted">Tokens per round</span></td><td id="sum-spec-rate">–</td></tr>
         <tr id="row-spec-accept" hidden><td data-tip="Guessed tokens that were right / guessed tokens in total."><span class="dotted">Draft accepted / drafted</span></td><td id="sum-spec-accept">–</td></tr>
+        <tr id="row-spec-rerun" hidden><td data-tip="Qwen3.5 only: rounds where only some of the guessed tokens were right and the model had to run its pass a second time with just the right ones (its running state cannot be undone). Fewer is better."><span class="dotted">Rounds needing a second pass</span></td><td id="sum-spec-rerun">–</td></tr>
         <tr id="row-spec-plain" hidden><td data-tip="Passes where the text had no match to copy from: ordinary decode steps."><span class="dotted">Plain steps</span></td><td id="sum-spec-plain">–</td></tr>
         <tr><td data-tip="Prefill + all decode steps of the last generation."><span class="dotted">Inference total</span></td><td id="sum-inference">–</td></tr>
         </tbody>
@@ -1043,6 +1044,6 @@
     </div>
   </div>
 </div>
-<script type="module" src="chat.js?v=20261203g"></script>
+<script type="module" src="chat.js?v=20261204a"></script>
 </body>
 </html>

@@ -28,7 +28,7 @@
 //   reuse=0   do not reuse the KV cache across turns (default: on; packages with a chat format: every turn prefills only what is new)   turns=<n>   with autoRun: after the first answer send n - 1 scripted follow-ups (one after the other)
 //   followups=<message 1>|<message 2>|...   the follow-up messages (default texts when only turns is given); every turn logs "turn i/n: TTFT .. · tokens/s · prompt .. (reused .., prefilled ..) + output .." in the result block
 //   promptInstruction=<text>   with promptFile: the instruction written after the file text (default: Summarize the text above in two sentences.)
-//   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; Qwen3, Aion and Gemma 4 packages built with verify graphs, staged KV update, no window caches)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
+//   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; Qwen3, Aion, Gemma 4 and Qwen3.5 packages built with verify graphs, staged KV update, no window caches)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
 //   (experiments, URL only; the set-up and the answers use the same options)   specGrouped=0|1 (not given: the runtime default, today 0; 1 = the verify blocks compiled in groups)   specLmHead=input|constant (default constant)
 //   system=<text>   a system prompt for the whole conversation (packages with a chat format)   question=<text>   the message in the box   image=<url>   a picture attached to it (packages with an image tower)   detail=auto|low|high
 //   prompt=...  |  promptFile=long-prompt.txt&promptChars=N (the first N characters of a text file + an instruction)     autoRun|auto = 1 (load immediately, generate once, finish; otherwise the page waits for the "Load model" button)
@@ -38,7 +38,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=31";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=32";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -52,7 +52,7 @@ import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=6";
+import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specReruns, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=7";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=15";
@@ -1549,6 +1549,9 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
             const spec = result.spec, on = !!spec?.active;
             byId("sum-spec").textContent = specStateText(spec ?? (specWanted === "lookup" && specState.reason ? { active: false, note: specState.reason } : undefined), specWanted);
             for (const id of ["row-spec-rate", "row-spec-accept", "row-spec-plain"]) byId(id).hidden = !on;
+            const again = specReruns(spec);   // Qwen3.5: rounds that kept only some of the guesses ran their pass a second time
+            byId("row-spec-rerun").hidden = !again;
+            if (again) byId("sum-spec-rerun").textContent = `${again.count} of ${again.rounds} rounds`;
             if (on) { byId("sum-spec-rate").textContent = spec.tokensPerRound.toFixed(2); byId("sum-spec-accept").textContent = `${spec.accepted} / ${spec.drafted}`; byId("sum-spec-plain").textContent = `${spec.plainSteps} of ${spec.rounds + spec.plainSteps} passes`; }
         }
         byId("sum-prompt").textContent = String(result.promptTokens);

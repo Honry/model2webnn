@@ -76,7 +76,7 @@ export class NgramIndex {
   }
 }
 
-/** What speculativeLoop() needs from a runtime (LLM implements it; the Gemma 4 runtime does the same). The members, and what each one must do:
+/** What speculativeLoop() needs from a runtime (LLM implements it; the Gemma 4 and Qwen3.5 runtimes do the same). The members, and what each one must do:
  *  - stats:      the Stats object of THIS generation (read once when the loop starts; it must already hold specRounds / specDrafted / specAccepted / specPlainSteps = 0). The loop updates stepMs, steps, decodeSteps,
  *                decodeMs, tpotMs, tokensPerRound and the spec* counters; it never touches the other fields.
  *  - vocab, stride: the number of logits of a row that belong to the vocabulary, and the distance between two rows of the verify logits (vocab_padded).

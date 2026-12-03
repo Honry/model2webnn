@@ -4,13 +4,13 @@
 //   specOptionOf({ mode, supported, rows, ngram })   the `speculative` option for generate(): { method: 'lookup', rows, ngram? } only when the control says Prompt lookup AND the session supports it, else false
 //   specReasonText(reason)        the runtime's reason why it cannot run, in plain words (the control is greyed out with it)
 //   specPreloadReason({ architecture, hasVerifyGraphs, kvStyle, windowed })   the same decision before the model is loaded, from the package files
-//   specRates(spec) / specLine(spec) / specTip(spec) / specTurnText(spec)   the numbers of a generation that used it: tokens per round, draft hit rate, share of plain steps
+//   specRates(spec) / specLine(spec) / specTip(spec) / specTurnText(spec)   the numbers of a generation that used it: tokens per round, draft hit rate, share of plain steps (+ Qwen3.5: the rounds that needed a second pass, specReruns(spec))
 //   specStateText(spec, mode)     "on" / "off" / "not used (<why>)" for the Details row
 //   specPrepStep(event)           a runtime progress event { stage: "speculative", loaded, total } -> { loaded, total, numbers: { main, of }, caption }   specReadyText(ms)   specSetupTip(result)   specPreparedLog(result)
 //   runSpecPrep({ prepare, signal, onStep })   run the set-up with progress; -> { status: "ready" | "cancelled" | "unavailable", result? }   (result.cached: the graphs existed already, nothing was built)
 export const SPEC_TIP = [
     "Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it. Turning it off keeps the set-up for this session, so switching it on again is instant.",
-    "Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling.",
+    "Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling. Qwen3.5: its linear-attention state cannot be rolled back, so a round that keeps only part of the draft runs its pass a second time with just the kept rows (counted as second passes).",
 ].join("\n");
 
 export function parseSpecParams(get) {
@@ -39,7 +39,6 @@ export function specReasonText(reason) {
 }
 
 export function specPreloadReason({ architecture = "", hasVerifyGraphs = false, kvStyle = "staged", windowed = false } = {}) {
-    if (/qwen3_?5/i.test(architecture)) return "This model does not support it yet.";   // Qwen3, Aion and Gemma 4 have it (Gemma 4: the same verify graphs, single blocks)
     if (!hasVerifyGraphs) return "This package was built without it.";
     if (windowed) return "Not available with window caches.";
     if (kvStyle !== "staged") return "Needs the staged KV update.";
@@ -52,19 +51,26 @@ export function specRates(spec) {
     const passes = (spec.rounds ?? 0) + (spec.plainSteps ?? 0);
     return { tokensPerRound: spec.tokensPerRound ?? 0, hit: spec.drafted > 0 ? spec.accepted / spec.drafted : null, plain: passes > 0 ? spec.plainSteps / passes : null };
 }
+/** Qwen3.5 only (the runtime counts it; absent for the other families): the verify rounds that kept fewer rows than they fed and therefore ran their pass a second time -> { count, rounds } or null */
+export function specReruns(spec) {
+    if (!spec?.active || !Number.isInteger(spec.reruns)) return null;
+    return { count: spec.reruns, rounds: spec.rounds ?? 0 };
+}
+const rerunsText = (r) => `${r.count} ${r.count === 1 ? "round needed" : "rounds needed"} a second pass`;
 export function specLine(spec) {
-    const r = specRates(spec);
+    const r = specRates(spec), again = specReruns(spec);
     if (!r) return "";
-    return [`tokens per round ${r.tokensPerRound.toFixed(1)}`, r.hit === null ? "" : `draft hit rate ${percent(r.hit)} %`, r.plain === null ? "" : `${percent(r.plain)} % plain steps`].filter(Boolean).join(" · ");
+    return [`tokens per round ${r.tokensPerRound.toFixed(1)}`, r.hit === null ? "" : `draft hit rate ${percent(r.hit)} %`, r.plain === null ? "" : `${percent(r.plain)} % plain steps`, again ? rerunsText(again) : ""].filter(Boolean).join(" · ");
 }
 export const specTip = (spec) => {
-    const r = specRates(spec);
+    const r = specRates(spec), again = specReruns(spec);
     if (!r) return "";
-    return `Speculative decoding: on average ${r.tokensPerRound.toFixed(1)} tokens came out of every pass of the model (a plain step gives 1)${r.hit === null ? "" : `; ${percent(r.hit)} % of the guessed words were right`}${r.plain === null ? "" : `; ${percent(r.plain)} % of the passes had no guess`}.\nTechnical: tokens per round = decode tokens / (verify rounds + plain steps); hit rate = accepted / drafted draft tokens.`;
+    return `Speculative decoding: on average ${r.tokensPerRound.toFixed(1)} tokens came out of every pass of the model (a plain step gives 1)${r.hit === null ? "" : `; ${percent(r.hit)} % of the guessed words were right`}${r.plain === null ? "" : `; ${percent(r.plain)} % of the passes had no guess`}${again ? `; ${again.count} of ${again.rounds} rounds needed a second pass because only some guesses were right` : ""}.\nTechnical: tokens per round = decode tokens / (verify rounds + plain steps); hit rate = accepted / drafted draft tokens${again ? "; second passes = verify rounds that kept fewer rows than they fed (the linear-attention state cannot be rolled back, the pass runs again with only the kept rows)" : ""}.`;
 };
 export function specTurnText(spec) {
     const r = specRates(spec);
-    return r ? `spec: ${r.tokensPerRound.toFixed(1)} tokens/round${r.hit === null ? "" : `, ${percent(r.hit)} % hit`}` : "";
+    const again = specReruns(spec);
+    return r ? `spec: ${r.tokensPerRound.toFixed(1)} tokens/round${r.hit === null ? "" : `, ${percent(r.hit)} % hit`}${again ? `, ${again.count} second ${again.count === 1 ? "pass" : "passes"}` : ""}` : "";
 }
 export function specStateText(spec, mode = "off") {
     if (spec?.active) return "on";

@@ -1,6 +1,6 @@
 // bench/raw/spec-text.js: the speculative decoding option of the chat page (URL, generate option, reasons, numbers).
 import { describe, expect, it } from 'vitest';
-import { SPEC_TIP, specBuildOptionsText, specPrepareOptions, parseSpecParams, runSpecPrep, specLine, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
+import { SPEC_TIP, specBuildOptionsText, specPrepareOptions, parseSpecParams, runSpecPrep, specLine, specReruns, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
 
 const get = (params: Record<string, string>) => (name: string) => params[name] ?? null;
 const spec = { active: true, rounds: 20, plainSteps: 12, drafted: 100, accepted: 71, tokensPerRound: 2.4 };
@@ -39,7 +39,9 @@ describe('why it cannot run', () => {
     expect(specPreloadReason({ architecture: 'Gemma4ForConditionalGeneration', hasVerifyGraphs: true })).toBe('');   // Gemma 4 has it since phase 2
     expect(specPreloadReason({ architecture: 'Gemma4ForConditionalGeneration', hasVerifyGraphs: false })).toBe('This package was built without it.');
     expect(specPreloadReason({ architecture: 'Gemma4ForConditionalGeneration', hasVerifyGraphs: true, windowed: true })).toBe('Not available with window caches.');
-    expect(specPreloadReason({ architecture: 'Qwen3_5ForConditionalGeneration', hasVerifyGraphs: true })).toBe('This model does not support it yet.');
+    expect(specPreloadReason({ architecture: 'Qwen3_5ForConditionalGeneration', hasVerifyGraphs: true })).toBe('');   // Qwen3.5 has it since phase 3
+    expect(specPreloadReason({ architecture: 'Qwen3_5ForConditionalGeneration', hasVerifyGraphs: false })).toBe('This package was built without it.');
+    expect(specPreloadReason({ architecture: 'Qwen3_5ForConditionalGeneration', hasVerifyGraphs: true, kvStyle: 'onehot' })).toBe('Needs the staged KV update.');
     expect(specPreloadReason({ architecture: 'Qwen3ForCausalLM', hasVerifyGraphs: false })).toBe('This package was built without it.');
     expect(specPreloadReason({ architecture: 'Qwen3ForCausalLM', hasVerifyGraphs: true, kvStyle: 'onehot' })).toBe('Needs the staged KV update.');
     expect(specPreloadReason({ architecture: 'Qwen3ForCausalLM', hasVerifyGraphs: true, windowed: true })).toBe('Not available with window caches.');
@@ -51,6 +53,23 @@ describe('the numbers', () => {
     expect(specRates(spec)).toEqual({ tokensPerRound: 2.4, hit: 0.71, plain: 12 / 32 });
     expect(specLine(spec)).toBe('tokens per round 2.4 · draft hit rate 71 % · 38 % plain steps');
     expect(specTurnText(spec)).toBe('spec: 2.4 tokens/round, 71 % hit');
+  });
+  it('Qwen3.5: the rounds that needed a second pass, in plain words; nothing for the families that do not count it', () => {
+    const q = { ...spec, reruns: 9 };
+    expect(specReruns(q)).toEqual({ count: 9, rounds: 20 });
+    expect(specReruns(spec)).toBeNull();
+    expect(specReruns({ ...q, active: false })).toBeNull();
+    expect(specRates(q)).toEqual(specRates(spec));
+    expect(specLine(q)).toBe('tokens per round 2.4 · draft hit rate 71 % · 38 % plain steps · 9 rounds needed a second pass');
+    expect(specLine({ ...spec, reruns: 1 })).toBe('tokens per round 2.4 · draft hit rate 71 % · 38 % plain steps · 1 round needed a second pass');
+    expect(specLine({ ...spec, reruns: 0 })).toBe('tokens per round 2.4 · draft hit rate 71 % · 38 % plain steps · 0 rounds needed a second pass');
+    expect(specTurnText(q)).toBe('spec: 2.4 tokens/round, 71 % hit, 9 second passes');
+    expect(specTurnText({ ...spec, reruns: 1 })).toBe('spec: 2.4 tokens/round, 71 % hit, 1 second pass');
+    const [plain, technical] = specTip(q).split(String.fromCharCode(10));
+    expect(plain).toBe('Speculative decoding: on average 2.4 tokens came out of every pass of the model (a plain step gives 1); 71 % of the guessed words were right; 38 % of the passes had no guess; 9 of 20 rounds needed a second pass because only some guesses were right.');
+    expect(technical).toMatch(/second passes = verify rounds that kept fewer rows than they fed/);
+    expect(specLine(spec)).not.toMatch(/second pass/); expect(specTip(spec)).not.toMatch(/second pass/);
+    expect(SPEC_TIP).toMatch(/Qwen3\.5: .*second time/);
   });
   it('nothing when it was not active; no rate without drafts', () => {
     expect(specLine({ active: false, note: 'x' })).toBe('');

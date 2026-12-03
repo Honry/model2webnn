@@ -16,7 +16,7 @@ export interface Model {
   readonly chunkSize: number;
   stats: Stats;
   planFor(tokenCount: number): number[];
-  /** can the generate option `speculative` be used with this model and session? (the Qwen3-like and the Gemma 4 runtime with a package that has verify graphs; Qwen3.5 ignores the option) */
+  /** can the generate option `speculative` be used with this model and session? (every runtime, with a package that has verify graphs for the session's variant and max length) */
   speculativeSupport(): SpeculativeSupport;
   /** build the verify graphs of speculative decoding now (the first answer with the option does not wait for them); { supported: false, reason } where there are none */
   prepareSpeculative(options?: SpeculativePrepareOptions): Promise<SpeculativePrepared>;
