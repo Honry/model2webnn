@@ -669,7 +669,7 @@ export class LLM {
     const lmMode: 'constant' | 'input' = o.lmHead === 'input' && files.lm_head_input ? 'input' : 'constant';
     const tasks: { name: string; path: string; key: string }[] = [{ name: `verify c${rows} head`, path: files.head, key: 'head' }];
     if (grouped) for (const c of counts) tasks.push({ name: `verify c${rows} block x${c}`, path: groupFiles[String(c)], key: `group${c}` });
-    else tasks.push({ name: `verify c${rows} block`, path: files.block, key: 'block' });
+    else tasks.push({ name: `verify c${rows} block`, path: files.block as string, key: 'block' });
     tasks.push({ name: `verify c${rows} tail`, path: files.tail, key: 'tail' }, { name: `verify c${rows} lm_head${lmMode === 'input' ? ' (table as input)' : ''}`, path: lmMode === 'input' ? (files.lm_head_input as string) : files.lm_head, key: 'lm_head' });
     return { tasks, grouped, groupSize: grouped ? size : 1, counts, lmMode };
   }

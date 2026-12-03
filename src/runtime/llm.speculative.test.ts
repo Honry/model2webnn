@@ -269,11 +269,15 @@ describe('speculative decoding is ignored where it does not apply', () => {
     }
   });
 
-  it('Gemma 4 ignores the option', async () => {
+  it('Gemma 4 supports the option since phase 2 (llm-gemma4.speculative.test.ts has its tests); a Gemma 4 package without verify graphs ignores it', async () => {
     installMockBuilder();
-    const context = new MockContext(), llm = await Gemma4LLM.load(sourceOf(new URL('../../tests/golden/tiny-gemma4-package/', import.meta.url), 'tiny-gemma4'), { context, cache: false, blocksPerGraph: 1 });
-    expect(llm.speculativeSupport()).toEqual({ supported: false, rows: [], reason: expect.stringMatching(/Gemma 4/) });
-    await ignored(llm, context, /not available for Gemma 4/);
+    const gemma = new URL('../../tests/golden/tiny-gemma4-package/', import.meta.url), base = sourceOf(gemma, 'tiny-gemma4');
+    const stripped: PackageSource = { ...base, id: 'tiny-gemma4-plain', text: async (p) => { const t = await base.text(p); if (p !== 'plan.json') return t; const plan = JSON.parse(t); delete plan.speculative; return JSON.stringify(plan); } };
+    const context = new MockContext(), llm = await Gemma4LLM.load(stripped, { context, cache: false, blocksPerGraph: 1 });
+    expect(llm.speculativeSupport()).toEqual({ supported: false, rows: [], reason: expect.stringMatching(/no verify graphs/) });
+    await ignored(llm, context, /no verify graphs/);
+    installMockBuilder();
+    expect(await Gemma4LLM.load(base, { context: new MockContext(), cache: false, blocksPerGraph: 1 }).then((l) => l.speculativeSupport())).toEqual({ supported: true, rows: [4, 8] });
   });
 
   it('the support report of the tiny package', async () => {
@@ -461,8 +465,8 @@ describe('prepareSpeculative: build exactly the verify graphs that are dispatche
     expect(await onehot.llm.prepareSpeculative()).toEqual({ supported: false, reason: expect.stringMatching(/staged KV protocol/), cached: false, buildMs: 0, graphs: [] });
     expect((await window.prepareSpeculative()).reason).toMatch(/no verify graphs/);
     expect(await qwen.prepareSpeculative()).toMatchObject({ supported: false, reason: expect.stringMatching(/Qwen3.5/), buildMs: 0, graphs: [] });
-    expect((await gemma.prepareSpeculative()).supported).toBe(false);
     expect(counter.builds).toBe(0);
+    expect((await gemma.prepareSpeculative()).supported).toBe(true);   // the tiny Gemma 4 package has verify graphs since phase 2 (its own tests: llm-gemma4.speculative.test.ts)
   });
 
   it('is refused while a generation runs', async () => {
