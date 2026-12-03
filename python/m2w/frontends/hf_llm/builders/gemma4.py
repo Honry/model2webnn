@@ -33,10 +33,11 @@ def kind_shared(kind: str) -> bool:
 
 def mask_columns(kind: str, opt: GraphOptions, past_len: int, seq: int) -> int:
     """Columns of the attention mask of an attention half of this kind (past_len = the rows of the cache it reads). A layer with K / V of its own: decoder.kv_total. A layer that shares K / V:
-    staged decode reads concat(producer's cache, its staging buffer after the update): past_len + staging rows; every other case reads the updated cache of the producer: past_len."""
+    staged decode (and the staged VERIFY graphs of speculative decoding, GraphOptions.staged_verify) reads concat(producer's cache, its staging buffer after the update): past_len + staging rows;
+    every other case reads the updated cache of the producer: past_len."""
     if not kind_shared(kind):
         return kv_total(opt, past_len, seq)
-    return past_len + opt.staging_rows if opt.kv_style == "staged" and seq == 1 else past_len
+    return past_len + opt.staging_rows if opt.kv_style == "staged" and (seq == 1 or opt.staged_verify) else past_len
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -107,7 +108,7 @@ def attention_half(c: Ctx, spec, kind: str, residual: Value, w: dict, seq: int, 
     `bind` (block groups): the already declared inputs {cos, sin, mask, past_key, past_value, staging_key, staging_value} instead of declaring them here."""
     b, d = c.b, c.dims
     c.seq = seq
-    shared, decode = kind_shared(kind), seq == 1
+    shared, decode = kind_shared(kind), seq == 1 or opt.staged_verify   # staged_verify: a block of C rows takes the decode path (main cache read-only, rows into the staging buffer)
     past_len = cache_rows(opt, kind_type(kind), past_len)
     R = opt.staging_rows
     to_c = c.to_compute
@@ -325,8 +326,8 @@ def build_block_group_graph(spec, opt: GraphOptions, layout: list, *, seq: int =
     return b.build()
 
 
-def build_tail_graph(spec, opt: GraphOptions, *, seq: int, name: str = "tail"):
-    """feed-forward half of the last layer + the final norm (the last row only when S > 1)."""
+def build_tail_graph(spec, opt: GraphOptions, *, seq: int, name: str = "tail", all_rows: bool = False):
+    """feed-forward half of the last layer + the final norm (the last row only when S > 1; `all_rows`, the verify graphs of speculative decoding: every row)."""
     b = GraphBuilder(name)
     c = _ctx(b, spec, opt, spec.layer_types[-1])
     residual = c.declare("residual", "float16", [1, seq, spec.hidden])
@@ -335,7 +336,7 @@ def build_tail_graph(spec, opt: GraphOptions, *, seq: int, name: str = "tail"):
     weights = c.weights(feed_forward_weight_specs(spec) + final_norm_specs(spec))
     layer_output = feed_forward_half(c, spec, c.to_compute(residual), c.to_compute(attention_output), per_layer_input, weights, seq)
     final = rms_norm(c, layer_output, weights["final_norm_gamma"], 3)
-    if seq > 1:
+    if seq > 1 and not all_rows:
         final = b.slice(final, [0, seq - 1, 0], [1, 1, spec.hidden])
     b.output("final_hidden_states", c.to_f16(final))
     return b.build()
@@ -352,27 +353,27 @@ def lm_head_parts(spec, opt: GraphOptions) -> int:
     return k
 
 
-def build_lm_head_graph(spec, opt: GraphOptions, *, name: str = "lm_head"):
-    """final_hidden_states -> logits = softcap * tanh(logits / softcap); the int8 per-row table is a constant of the graph, in `lm_head_parts` row blocks
+def build_lm_head_graph(spec, opt: GraphOptions, *, name: str = "lm_head", rows: int = 1):
+    """final_hidden_states [1,rows,E] -> logits [1,rows,V] = softcap * tanh(logits / softcap) (rows = 1: the decode / prefill graph; rows = C: the verify graphs of speculative decoding); the int8 per-row table is a constant of the graph, in `lm_head_parts` row blocks
     (externals lm_head_weight_<i> / lm_head_scale_<i>, contiguous rows of the table) when the whole matrix would be too big for one WebNN tensor."""
     b = GraphBuilder(name)
     c = _ctx(b, spec, opt, spec.layer_types[0])
-    hidden = c.to_compute(c.declare("final_hidden_states", "float16", [1, 1, spec.hidden]))
+    hidden = c.to_compute(c.declare("final_hidden_states", "float16", [1, rows, spec.hidden]))
     parts = lm_head_parts(spec, opt)
-    rows = spec.vocab_padded // parts
-    zero_point = b.constant("int8", (rows, 1), fill=0, cache_key=("zp", "int8", rows))
+    block_rows = spec.vocab_padded // parts   # rows of the table in one block
+    zero_point = b.constant("int8", (block_rows, 1), fill=0, cache_key=("zp", "int8", block_rows))
     pieces = []
     for i in range(parts):
         suffix = f"_{i}" if parts > 1 else ""
-        weight = b.constant("int8", (rows, spec.hidden), external=f"lm_head_weight{suffix}")
-        scale = b.constant("float16", (rows, 1), external=f"lm_head_scale{suffix}")
+        weight = b.constant("int8", (block_rows, spec.hidden), external=f"lm_head_weight{suffix}")
+        scale = b.constant("float16", (block_rows, 1), external=f"lm_head_scale{suffix}")
         dequantized = c.to_compute(b.dequantize_linear(weight, scale, zero_point))
-        pieces.append(b.gemm(b.reshape(hidden, [1, spec.hidden]), dequantized, b_transpose=True))
+        pieces.append(b.gemm(b.reshape(hidden, [rows, spec.hidden]), dequantized, b_transpose=True))
     logits = pieces[0] if parts == 1 else b.concat(pieces, 1)
     if spec.logit_softcap:
         cap = spec.logit_softcap
         logits = b.mul(b.tanh(b.mul(logits, c.scalar(1.0 / cap, 2))), c.scalar(cap, 2))
-    b.output("logits", c.to_f16(b.reshape(logits, [1, 1, spec.vocab_padded])))
+    b.output("logits", c.to_f16(b.reshape(logits, [1, rows, spec.vocab_padded])))
     return b.build()
 
 

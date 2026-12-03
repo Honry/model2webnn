@@ -272,7 +272,7 @@ def kv_attend(c: Ctx, past_key: Value, past_value: Value, key: Value, value: Val
     if opt.kv_style in ("tensorScatter", "scatterND"):
         updated_key, updated_value = update_kv_cache(c, past_key, past_value, key, value, past_len, seq, style=opt.kv_style)
         return [(to_c(updated_key), to_c(updated_value), past_len)], {"updated_key": updated_key, "updated_value": updated_value}
-    if opt.kv_style == "staged" and seq == 1:
+    if opt.kv_style == "staged" and (seq == 1 or opt.staged_verify):   # decode, or a verify block of C rows (GraphOptions.staged_verify)
         rows = opt.staging_rows
         staging_key = c.declare(prefix + "staging_key", "float16", [1, d.num_kv_heads, rows, d.head_dim], "kv")
         staging_value = c.declare(prefix + "staging_value", "float16", [1, d.num_kv_heads, rows, d.head_dim], "kv")
