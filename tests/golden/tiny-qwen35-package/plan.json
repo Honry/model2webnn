@@ -192,6 +192,30 @@
       "tail": "graphs/staged-r8-float32/prefill_tail_C32.json"
      }
     }
+   },
+   "verify": {
+    "128": {
+     "4": {
+      "head": "graphs/staged-r8-float32/verify_head_L128_C4.json",
+      "blocks": {
+       "full_attention": "graphs/staged-r8-float32/verify_block_full_attention_L128_C4.json",
+       "linear_attention": "graphs/staged-r8-float32/verify_block_linear_attention_L128_C4.json"
+      },
+      "tail": "graphs/staged-r8-float32/verify_tail_C4.json",
+      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C4.json",
+      "linear_core": "unrolled"
+     },
+     "8": {
+      "head": "graphs/staged-r8-float32/verify_head_L128_C8.json",
+      "blocks": {
+       "full_attention": "graphs/staged-r8-float32/verify_block_full_attention_L128_C8.json",
+       "linear_attention": "graphs/staged-r8-float32/verify_block_linear_attention_L128_C8.json"
+      },
+      "tail": "graphs/staged-r8-float32/verify_tail_C8.json",
+      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C8.json",
+      "linear_core": "chunk"
+     }
+    }
    }
   },
   "staged-r8-float16": {
@@ -268,6 +292,30 @@
        "linear_attention": "graphs/staged-r8-float16/prefill_block_linear_attention_L128_C32.json"
       },
       "tail": "graphs/staged-r8-float16/prefill_tail_C32.json"
+     }
+    }
+   },
+   "verify": {
+    "128": {
+     "4": {
+      "head": "graphs/staged-r8-float16/verify_head_L128_C4.json",
+      "blocks": {
+       "full_attention": "graphs/staged-r8-float16/verify_block_full_attention_L128_C4.json",
+       "linear_attention": "graphs/staged-r8-float16/verify_block_linear_attention_L128_C4.json"
+      },
+      "tail": "graphs/staged-r8-float16/verify_tail_C4.json",
+      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C4.json",
+      "linear_core": "unrolled"
+     },
+     "8": {
+      "head": "graphs/staged-r8-float16/verify_head_L128_C8.json",
+      "blocks": {
+       "full_attention": "graphs/staged-r8-float16/verify_block_full_attention_L128_C8.json",
+       "linear_attention": "graphs/staged-r8-float16/verify_block_linear_attention_L128_C8.json"
+      },
+      "tail": "graphs/staged-r8-float16/verify_tail_C8.json",
+      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C8.json",
+      "linear_core": "chunk"
      }
     }
    }
@@ -787,6 +835,44 @@
   "padded_vocab": 384,
   "vocab": 300,
   "note": "argmax / sampling over the first `vocab` entries only"
+ },
+ "speculative": {
+  "description": "speculative decoding by prompt lookup: after each accepted token the runtime looks for the last n tokens earlier in prompt + answer and proposes the tokens that followed as a draft; one VERIFY pass over [last token, draft tokens] (graphs.<variant>.verify.<max length>.<rows>: head / blocks (attention kind -> graph, as in decode) / tail with ALL rows / lm_head of `rows` rows) gives the logits of every position. Staged KV only: the main cache is read-only, the rows are written into the staging buffer (staging_row_selector [R, rows], rows beyond the real ones write nothing), mask [rows, cache rows + R] with a causal part inside the staging rows (protocol.verify_masks / verify_selectors); rejected rows stay in the staging buffer, hidden by the mask until overwritten. Qwen3.5: the states of the Gated DeltaNet layers are the states after ALL rows of a pass and cannot be rolled back, so a pass reads the states from the current state tensors and writes them into the spare ones (swapped in by the commit); when only n of the rows fed are accepted the SAME pass is run again with the first n rows valid (controls valid_mask / conv_select of the linear blocks), then swapped. The re-run is skipped when all rows fed are accepted. The full attention layers write the same staging rows again.",
+  "method": "lookup",
+  "verify_rows": [
+   4,
+   8
+  ],
+  "variants": [
+   "staged-r8-float32",
+   "staged-r8-float16"
+  ],
+  "linear_core": {
+   "4": "unrolled",
+   "8": "chunk"
+  },
+  "controls": {
+   "valid_mask": {
+    "shape": [
+     1,
+     1,
+     "rows",
+     1
+    ],
+    "dtype": "float16",
+    "description": "1 for the first k rows of the pass (the rows that are fed), 0 for the others: beta and g of the recurrence are multiplied by it, a 0 row does nothing to the recurrent state"
+   },
+   "conv_select": {
+    "shape": [
+     1,
+     3,
+     "rows + 3",
+     1
+    ],
+    "dtype": "float16",
+    "description": "one-hot: element [0, j, k + j, 0] = 1 for j = 0..2 picks the new conv state out of [3 state rows | rows of the pass] (k = valid rows; all rows: the last three)"
+   }
+  }
  },
  "recommended": {
   "blocks_per_graph": 1,

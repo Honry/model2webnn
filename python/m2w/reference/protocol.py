@@ -176,6 +176,20 @@ def verify_selectors(R: int, C: int, filled: int, valid: int):
     return keep, selector
 
 
+def verify_controls(C: int, valid: int) -> dict:
+    """The controls of the Gated DeltaNet verify blocks (Qwen3.5 speculative decoding) of a pass of C rows whose first `valid` rows are fed: valid_mask [1,1,C,1] (1 for the fed rows, 0 for the rest: beta and g
+    of the recurrence are zeroed, an unfed row does nothing to the state) and conv_select [1,3,C+3,1] (one-hot: element [0, j, valid + j, 0] = 1 picks the new conv state, the 3 rows `valid` .. `valid` + 2 of
+    [3 state rows | C rows]; valid = C: the last three rows, what decode does). The same pass with a smaller `valid` leaves the states as if only those rows had been fed."""
+    if not 1 <= valid <= C:
+        raise ValueError(f"{valid} valid rows in a pass of {C}")
+    mask = np.zeros((1, 1, C, 1), np.float16)
+    mask[0, 0, :valid, 0] = 1
+    select = np.zeros((1, 3, C + 3, 1), np.float16)
+    for j in range(3):
+        select[0, j, valid + j, 0] = 1
+    return {"valid_mask": mask, "conv_select": select}
+
+
 def lookup_draft(history: list, ngram: int, max_draft: int) -> list:
     """Prompt lookup: the draft of the end of `history` (prompt + answer so far): the up to `max_draft` tokens that followed the MOST RECENT earlier occurrence of its last `ngram` tokens ([] when there is
     none, or max_draft < 1). An occurrence is earlier when it starts before the suffix itself and is followed by at least one token; the draft may run up to the end of the history."""

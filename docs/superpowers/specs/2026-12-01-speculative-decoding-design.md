@@ -3,14 +3,14 @@
 > **Status (2026-12-02): phase 1 is built, as an option that is OFF by default** (see [docs/models/speculative-decoding.md](../../models/speculative-decoding.md) for the user-facing description). What is real:
 > the verify graphs (`GraphOptions.staged_verify`, `m2w compile / rebuild-graphs --spec-verify 4 8`, `plan.speculative`, `graphs.<variant>.verify`), the host protocol (`protocol.verify_masks / verify_selectors /
 > verify_rope_tables`, partial `flush_selectors(count)`, `lookup_draft`; the TS twins checked by golden vectors), the Python reference loop (`PackageRunner.generate_speculative`) and the TS runtime
-> (`LLM`, generate option `speculative`, greedy and sampling, staged KV, Qwen3 and Aion). Gemma 4 followed in phase 2 (see [the Gemma 4 note](2026-12-03-speculative-decoding-gemma4-design.md)). Not built: Qwen3.5, other KV protocols, window caches (the option is ignored there), a draft model, device-side
+> (`LLM`, generate option `speculative`, greedy and sampling, staged KV, Qwen3 and Aion). Gemma 4 followed in phase 2 (see [the Gemma 4 note](2026-12-03-speculative-decoding-gemma4-design.md)) and Qwen3.5 in phase 3 (design in [the Qwen3.5 note](2026-12-04-speculative-decoding-qwen35-design.md): the compiler and the Python reference are built, the runtime is not yet). Not built: other KV protocols, window caches (the option is ignored there), a draft model, device-side
 > argMax. The cost model below stays the guide for whether it pays; the evaluation tools are `bench/raw/specverify.html` (cost of a verify pass), `python/tools/spec_lookup_study.py` (acceptance on real answers)
 > and `python/tools/spec_speedup_tables.py`. Measured numbers are not kept in tracked files (they go to the git-ignored `docs/npu-local/spec-decoding-eval.md`).
 
 ## What became real in phase 1
 
 * **Compiler:** `build_tail_graph(all_rows=True)` and `build_lm_head_graph(rows=C)` plus the staged verify block / head / block groups of C rows; per staged variant with `staging_rows >= C` and per max length, C in
-  `plan.speculative.verify_rows` (`m2w ... --spec-verify 4 8`; `rebuild-graphs` keeps them, an empty `--spec-verify` removes them). Qwen3.5 / window packages: refused at compile time (Gemma 4: written since phase 2, see [the Gemma 4 note](2026-12-03-speculative-decoding-gemma4-design.md)).
+  `plan.speculative.verify_rows` (`m2w ... --spec-verify 4 8`; `rebuild-graphs` keeps them, an empty `--spec-verify` removes them). Window packages: refused at compile time (Gemma 4: written since phase 2, see [the Gemma 4 note](2026-12-03-speculative-decoding-gemma4-design.md); Qwen3.5: written since phase 3, see [the Qwen3.5 note](2026-12-04-speculative-decoding-qwen35-design.md)).
 * **Runtime:** `generate(tokens, { speculative: { method: 'lookup', rows?: 8, ngram?: 3 } | false })`. The verify graphs of a row count are built on first use (the lm_head of C rows bakes its own copy of the
   embedding table), the loop is `LLM.speculativeLoop`: index of prompt + answer (`NgramIndex`, O(1) per token), draft = up to `rows - 1` tokens after the most recent earlier occurrence of the last `ngram` tokens
   (never more than `maxNewTokens` or the cache allow), one verify pass (`verifyPass`), rows drawn lazily with the normal sampler until the first mismatch, `commitVerify` keeps the accepted rows, a partial flush
@@ -107,9 +107,9 @@ loop:  draft  = proposer.propose(history)                // [] -> an ordinary st
   `normalize(max(0, p - q))`), which needs the draft logits of every draft step on the host; the effective `alpha` is `1 - TV(p, q)` averaged over positions.
 * **Qwen3.5 (Gated DeltaNet):** the 24 linear layers carry a recurrent + conv state that CANNOT roll back by moving a position. The state after a pass of C rows is the state after the whole draft. Options: (a) keep the
   state before the pass (the double-buffered state tensors and the snapshot pool of KV reuse make this free, no copy) and, when the draft is not fully accepted, RUN THE PASS AGAIN with only the accepted rows valid
-  (the left-padded chunk with `valid_mask = 0` for the rest: the same mechanism as the last prefill chunk): a rejected round costs two passes; (b) output the state at every sub-chunk boundary and the conv inputs
+  (`valid_mask` = 1 for the first n rows and 0 for the rest, with a matching `conv_select`: the pad-row mechanism of the last prefill chunk, adapted to unfed rows at the END of the pass): a rejected round costs two passes; (b) output the state at every sub-chunk boundary and the conv inputs
   of the last rows, and commit the state at the boundary below the accepted length (needs `C` = several sub-chunks, costs state outputs per layer); (c) a small "state advance" graph over the accepted rows only.
-  (a) is the only one that needs no new graph, and it roughly halves the speed-up whenever acceptance is not near 1: Qwen3.5 comes last.
+  (a) is the only one that needs no new graph, and it roughly halves the speed-up whenever acceptance is not near 1: Qwen3.5 comes last. Phase 3 builds (a) (the note of that phase has the decision, the graphs and the go / no-go).
 * **Gemma 4:** nothing recurrent. Per-layer embedding rows for the C tokens (host side, the row cache with read-ahead already exists), sliding layers: the verify mask takes the window per row, shared-KV layers
   read the producer's cache as in prefill. Vocabulary 262k: the lm_head for C rows is the largest single graph of the pass.
 
@@ -139,6 +139,6 @@ loop:  draft  = proposer.propose(history)                // [] -> an ordinary st
    `SpecDecoder` in `llm.ts`; the page option and the pill; tests with the mock ML (accept / rollback / partial flush) and the python protocol functions for the verify masks / selectors (golden vectors shared with TS).
    Go / no-go before this phase: the micro-benchmark and the replay study.
 2. **Phase 2:** sampling (point-mass rule above), Aion and Gemma 4 (per-layer embeddings, window masks), more C sizes, device argMax.
-3. **Phase 3:** Qwen3.5 (state recomputation or per-boundary states), and a draft MODEL: a second runtime instance with its own KV (a small model of the same family: same tokenizer), the draft runs K steps per
+3. **Phase 3:** Qwen3.5 (state recomputation by a re-run of the pass, option (a); per-boundary states and a state-advance graph stay options), and a draft MODEL: a second runtime instance with its own KV (a small model of the same family: same tokenizer), the draft runs K steps per
    round on the same device. The Qwen3.5 checkpoint contains a one-layer MTP head (`mtp.*`) that is a draft with the main model's own tokenizer, embeddings and lm_head: a candidate that needs no second model.
    The fixed per-layer cost of this runtime makes a small separate model much slower than its parameter count suggests (`d` stays high), so a draft model is only worth it with a very high acceptance.

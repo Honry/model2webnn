@@ -150,7 +150,7 @@ def main(argv=None) -> int:
         sp.add_argument("--prefill-blocks-per-graph", type=int, nargs="+", default=[1] if defaults else None, help="the same for the prefill graphs (Qwen3-like models only: Gemma 4 and Qwen3.5 have decode groups only)" + keep)
         sliding_cache_arg(sp, "full" if defaults else None)
         sp.add_argument("--spec-verify", type=int, nargs="*", default=None, metavar="ROWS", help="also write the VERIFY graphs of speculative decoding (prompt lookup) for these row counts, e.g. 4 8 (staged variants with at least that many "
-                        "staging rows; Qwen3-like models and Gemma 4, not Qwen3.5 or window caches; plan.speculative, docs/models/speculative-decoding.md)" + ("" if defaults else "; default: the verify graphs the package has; no rows = remove them"))
+                        "staging rows; Qwen3-like models, Gemma 4 and Qwen3.5, not window caches; plan.speculative, docs/models/speculative-decoding.md)" + ("" if defaults else "; default: the verify graphs the package has; no rows = remove them"))
 
     def vision_args(sp):
         sp.add_argument("--vision-weights", choices=["int8", "int8g128", "int4", "float16"], default="int8g128", help="Qwen3.5 image tower: linear weights int8 with a scale per 128 input channels (int8g128, default: the best size / quality trade-off), int8 per row symmetric (least accurate of the int8 variants), int4 group 128 (smallest, but its image tokens are clearly off the original tower: check your pictures first) or float16")

@@ -132,9 +132,6 @@ def test_the_compiler_accepts_gemma4_and_refuses_what_has_no_verify_graphs():
         C.check_spec_verify(SPEC, opt, staged, (128,), [1])
     with pytest.raises(ValueError, match="window"):
         C.check_spec_verify(SPEC, D.with_options(opt, sliding_cache="window"), staged, (128,), [4])
-    qwen35 = arch.ModelSpec.from_dict(json.loads((REPO / "tests" / "golden" / "tiny-qwen35-package" / "model.json").read_text(encoding="utf-8")))
-    with pytest.raises(ValueError, match="qwen35 packages"):
-        C.check_spec_verify(qwen35, opt, staged, (128,), [4])
 
 
 def test_a_window_package_is_refused_before_anything_is_written(tmp_path):
@@ -180,7 +177,7 @@ def test_the_cli_help_says_gemma_is_supported(capsys):
         cli.main(["rebuild-graphs", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     verify_help = text[text.index("--spec-verify [ROWS ...] also write"):].replace("- ", "-")   # argparse wraps at hyphens
-    assert "Qwen3-like models and Gemma 4" in verify_help and "Qwen3-like models only" not in verify_help
+    assert "Gemma 4 and Qwen3.5" in verify_help and "Qwen3-like models only" not in verify_help
 
 
 # ---------------------------------------------------------------------------------------------------- the reference runner

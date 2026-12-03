@@ -231,7 +231,7 @@ def test_rebuild_graphs_keeps_the_variants_the_package_has(gemma_package, tmp_pa
 
 
 def test_committed_qwen35_package_is_what_the_compiler_writes_today(tmp_path):
-    """tests/golden/tiny-qwen35-package is a fixture of the TS runtime tests (every KV style, groups, an image tower): regenerate with scripts/make-tiny-package.py"""
+    """tests/golden/tiny-qwen35-package is a fixture of the TS runtime tests (every KV style, groups, an image tower, the verify graphs of speculative decoding): regenerate with scripts/make-tiny-package.py"""
     pytest.importorskip("torch")
     pytest.importorskip("transformers", minversion="5.3")
     import tiny_qwen35 as T
@@ -239,7 +239,7 @@ def test_committed_qwen35_package_is_what_the_compiler_writes_today(tmp_path):
     committed = Path(__file__).resolve().parents[2] / "tests" / "golden" / "tiny-qwen35-package"
     T.write_tiny_qwen35(tmp_path / "hf")
     out = C.compile_model(str(tmp_path / "hf"), tmp_path / "pkg", max_lengths=(128,), chunks=(16, 32), kv_styles=STYLES, staging_rows=(8,), compute_types=("float32", "float16"), blocks_per_graph=(1, 2, 3, 5),
-                          vision_grids=T.GRIDS, vision_weights="int8", workers=2, progress=lambda m: None)
+                          vision_grids=T.GRIDS, vision_weights="int8", workers=2, spec_verify_rows=(4, 8), progress=lambda m: None)
     fresh = {f["path"]: f["sha256"] for f in json.loads((out / "m2w.json").read_text())["files"]}
     old = {f["path"]: f["sha256"] for f in json.loads((committed / "m2w.json").read_text())["files"]}
     assert fresh == old, "tests/golden/tiny-qwen35-package is stale: run `python scripts/make-tiny-package.py`"

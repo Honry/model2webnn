@@ -1,4 +1,4 @@
-"""The greedy loop of speculative decoding by prompt lookup over a reference runner (PackageRunner, Gemma4Runner): the executable specification of the TS loop (docs/models/speculative-decoding.md).
+"""The greedy loop of speculative decoding by prompt lookup over a reference runner (PackageRunner, Gemma4Runner, Qwen35Runner): the executable specification of the TS loop (docs/models/speculative-decoding.md).
 The runner provides prefill(), step(), verify(token, draft), commit(fed), cache_full, position, P and spec_rows."""
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import numpy as np
 from . import protocol
 
 
-def generate_speculative(runner, tokens: list, max_new_tokens: int, eos=(), rows: int = 0, ngram: int = 3, drafter=None) -> tuple:
+def generate_speculative(runner, tokens: list, max_new_tokens: int, eos=(), rows: int = 0, ngram: int = 3, drafter=None, prefill=None) -> tuple:
     """Greedy decoding with speculative decoding by prompt lookup. Returns (generated token ids, stats). Must give EXACTLY the tokens of runner.generate() (up to float noise of the verify pass); stats: rounds
-    (verify passes), drafted / accepted draft tokens, plain steps. `drafter(history, ngram, max_draft)` replaces protocol.lookup_draft (tests: drafts that miss at chosen rows)."""
+    (verify passes), drafted / accepted draft tokens, plain steps. `drafter(history, ngram, max_draft)` replaces protocol.lookup_draft (tests: drafts that miss at chosen rows). `prefill`: keyword arguments of runner.prefill (Qwen3.5: images / videos)."""
     rows = rows or runner.spec_rows
     stats = {"rounds": 0, "drafted": 0, "accepted": 0, "plain_steps": 0}
-    logits = runner.prefill(tokens)
+    logits = runner.prefill(tokens, **(prefill or {}))
     history, out = list(tokens), []
     token = int(np.argmax(logits))
     out.append(token), history.append(token)

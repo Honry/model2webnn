@@ -498,6 +498,56 @@
    "sha256": "85467ac47146a9cc27d527864406e8abb717a47a6f56987feb91834e0063a453"
   },
   {
+   "path": "graphs/staged-r8-float16/verify_block_full_attention_L128_C4.json",
+   "bytes": 11411,
+   "sha256": "93ba2bf24052e33efa834e530d76d37457186161ff17d332125553b145c369d4"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_full_attention_L128_C8.json",
+   "bytes": 11411,
+   "sha256": "332478d3cf0595b8c29a22e51ff977bcf2d97aa963a1f9a79d89356e6b1aebd1"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_linear_attention_L128_C4.json",
+   "bytes": 17734,
+   "sha256": "cf0e76616e456b458d626a0a65de75c62ae33c35255edae59b323979176b0d02"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_block_linear_attention_L128_C8.json",
+   "bytes": 27333,
+   "sha256": "83b9112c50b819d4b77c3195fd674c9197b3a98c36c3b8b5121191f82a4e2b2c"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_head_L128_C4.json",
+   "bytes": 15063,
+   "sha256": "978b9dedabe659d14052c91bc53745725c0cf838f98422d95e1ec782299a83bd"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_head_L128_C8.json",
+   "bytes": 24675,
+   "sha256": "3278dd4cd8f182029b6413e1136670a0663595fc3629119a88b7c40392eddd6b"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_lm_head_C4.json",
+   "bytes": 847,
+   "sha256": "a8e553c2c690d7c19bd570abba97613306932e8575ffb067aba1954f6a5681ee"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_lm_head_C8.json",
+   "bytes": 847,
+   "sha256": "1c65c11625c643e6f5bc2826d8a37429af3c735a4920181254b800a9896869ae"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_tail_C4.json",
+   "bytes": 3675,
+   "sha256": "9ab58fdbcd4fd4731bb48a1c4639035e4938f3830626b1b337f4ca7191e454bb"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_tail_C8.json",
+   "bytes": 3675,
+   "sha256": "637d11dcac6f2d3d6d22c10628ccdbcabd698bc26558d742cb85775e4acee845"
+  },
+  {
    "path": "graphs/staged-r8-float32/decode_block_full_attention_L128.json",
    "bytes": 13205,
    "sha256": "f83bfefcb66c83ed1b4edc9a7539a31835d2072c47e27b6783b0c379b80a0328"
@@ -591,6 +641,56 @@
    "path": "graphs/staged-r8-float32/prefill_tail_C32.json",
    "bytes": 4316,
    "sha256": "902f1dfb3fb773c85323d79cae315e993fec20d6ec97a1c13982be1efdf178f9"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_full_attention_L128_C4.json",
+   "bytes": 13208,
+   "sha256": "f439a600ad5248f8bee4aafb7a0b3c8f80c621a60fcd574d83b19dace7e3a911"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_full_attention_L128_C8.json",
+   "bytes": 13208,
+   "sha256": "35457f1f96b238bf4501db31b7db617a324e6ace20148222e8f0560e947f54ff"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_linear_attention_L128_C4.json",
+   "bytes": 19596,
+   "sha256": "52f8467a350b39d23b2407b9ed92efe98cd2b11b8643b6f2de6331ca968bd955"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_block_linear_attention_L128_C8.json",
+   "bytes": 29206,
+   "sha256": "dc785b6f16d49a920aea48965cec1218491cc9c96cc1c1019d6968ef3eb50999"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_head_L128_C4.json",
+   "bytes": 16515,
+   "sha256": "8c4e876c2ccc6fd0b6ea91ff7fbbb6f20c21950895dd3a456ac6d4fee0109339"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_head_L128_C8.json",
+   "bytes": 26125,
+   "sha256": "389612dbb15b68964b56563e6bf29862a8bcd12c7606edf101c94648ffd1ae4b"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_lm_head_C4.json",
+   "bytes": 1069,
+   "sha256": "e1b7fbf4a930923b4f20d65d2668e73ddc35de447a251d7bc73635d7da1e5730"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_lm_head_C8.json",
+   "bytes": 1069,
+   "sha256": "701aaa8bbfb5965350dfe9b43598ce3598dbf60b847a4991ee37f7f753c48a5b"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_tail_C4.json",
+   "bytes": 4208,
+   "sha256": "22ff5de226f9c0cbc5131c2f69940f6f8b4036af2f589b7cbb68d1d842cba151"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_tail_C8.json",
+   "bytes": 4208,
+   "sha256": "12f67cb0a1ae897a8e02c3b48b70ce0088d71b6a59049ff5b7978f4a82553c01"
   },
   {
    "path": "graphs/tensorScatter-float16/decode_block_full_attention_L128.json",
@@ -824,8 +924,8 @@
   },
   {
    "path": "plan.json",
-   "bytes": 28095,
-   "sha256": "cbcb83e3cd0c244826db7ef80dc9134c45624fb7433454b695ad72741dcf9c72"
+   "bytes": 32169,
+   "sha256": "681246ff294d53931385323acf3a4508bbe82a38cc786ee97a8fa4002de9022f"
   },
   {
    "path": "weights/embed.safetensors",

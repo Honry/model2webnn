@@ -4,6 +4,9 @@ Status: design, 2026-12-04. Builds on [phase 1](2026-12-01-speculative-decoding-
 [phase 2, Gemma 4](2026-12-03-speculative-decoding-gemma4-design.md) (verify graphs per block kind, the shared `speculativeLoop` host, PLE-free). User documentation:
 [docs/models/speculative-decoding.md](../../models/speculative-decoding.md). Only the differences are written here.
 
+> **Status (2026-12-04): staged plan step 1 is built** (compiler: `check_spec_verify` accepts Qwen3.5, `write_graphs_qwen35(spec_verify_rows=)`, `plan.speculative` with `linear_core` and `controls`, `graphs.<variant>.verify`, `m2w rebuild-graphs --spec-verify`;
+> Python reference: `Qwen35Runner.verify / commit / generate_speculative` with the re-run of the pass, tests in `python/tests/test_speculative_qwen35.py`; the golden tiny Qwen3.5 package has the verify graphs). Step 2 (`llm-qwen35.ts`, the page, the runtime docs, the rebuilt real package) is open.
+
 ## Go / no-go (done)
 
 A micro-benchmark with the real Qwen3.5-4B shapes (`bench/raw/specverifyqwen35.html`, graphs from `python/tools/spec_verify_bench_graphs_qwen35.py`) showed on the NPU: every verify graph builds and computes

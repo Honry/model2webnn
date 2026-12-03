@@ -398,10 +398,26 @@ def build_plan_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graph
     return plan
 
 
-def write_graphs_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph=(1,)) -> dict:
+def write_verify_graphs_qwen35(spec: arch.ModelSpec, vopt: D.GraphOptions, table: dict, emit, max_lengths, verify_rows, block_kinds) -> None:
+    """table["verify"][max length][C] = the verify graphs of C rows of a Qwen3.5 variant (speculative decoding, docs/models/speculative-decoding.md): head (layer 0 is a linear layer) / blocks (kind -> graph, the kinds of
+    the decode plan: linear_attention / full_attention) / tail (ALL C rows) / lm_head (C rows, the parts of the decode lm_head as externals, independent of the cache length) / linear_core (the recurrence of the
+    linear blocks of this C). Single blocks only. A full attention block is the staged verify block of the other families (read-only main cache, the rows go into the staging buffer); a linear block carries
+    the two controls valid_mask [1,1,C,1] / conv_select [1,3,C+3,1] and gives the states after the FIRST k valid rows (all C: the states after the pass), so that a pass can be repeated with fewer rows."""
+    vopts = {C: D.with_options(vopt, staged_verify=True, verify_linear=Q.verify_linear_core(C)) for C in verify_rows}
+    lm_heads = {C: emit(Q.build_lm_head_graph(spec, vopts[C], rows=C, name=f"verify_lm_head_C{C}")) for C in verify_rows}
+    table["verify"] = {}
+    for L in max_lengths:
+        past = L - 1
+        table["verify"][str(L)] = {str(C): {
+            "head": emit(Q.build_head_graph(spec, vopts[C], seq=C, past_len=past, name=f"verify_head_L{L}_C{C}")),
+            "blocks": {k: emit(Q.build_block_graph(spec, vopts[C], k, seq=C, past_len=past, name=f"verify_block_{k}_L{L}_C{C}")) for k in block_kinds},
+            "tail": emit(Q.build_tail_graph(spec, vopts[C], seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C], "linear_core": vopts[C].verify_linear} for C in verify_rows}
+
+
+def write_graphs_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph=(1,), spec_verify_rows=()) -> dict:
     """The graphs of a Qwen3.5-style hybrid model, per variant: head, one block per kind of attention half (linear_attention | full_attention) of layers 1.., tail, one flush (the full
     attention layers' caches), lm_head; decode only: for every K > 1 of blocks_per_graph the block groups (decode.block_groups[K] = the schedule of the N - 1 blocks, one graph per distinct
-    sequence of kinds)."""
+    sequence of kinds); `spec_verify_rows` (speculative decoding): also the verify graphs of C rows for the staged variants with staging_rows >= max(C) (table["verify"], write_verify_graphs_qwen35)."""
     bad = [C for C in chunks if C % Q.SUB_CHUNK]
     if bad:
         raise ValueError(f"the prefill chunk sizes of a Gated DeltaNet model must be multiples of {Q.SUB_CHUNK} (got {bad})")
@@ -438,6 +454,8 @@ def write_graphs_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
                     "head": emit(Q.build_head_graph(spec, vopt, seq=C, past_len=past, name=f"prefill_head_L{L}_C{C}")),
                     "blocks": {k: emit(Q.build_block_graph(spec, vopt, k, seq=C, past_len=past, name=f"prefill_block_{k}_L{L}_C{C}")) for k in block_kinds},
                     "tail": emit(Q.build_tail_graph(spec, vopt, seq=C, name=f"prefill_tail_C{C}"))}
+        if spec_verify_rows and variant["id"] in verify_variants(variants, spec_verify_rows):
+            write_verify_graphs_qwen35(spec, vopt, table, emit, max_lengths, spec_verify_rows, block_kinds)
         tables[variant["id"]] = table
     return tables
 
@@ -582,15 +600,13 @@ def _graphs_and_plan(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, varia
 
 
 def check_spec_verify(spec: arch.ModelSpec, opt: D.GraphOptions, variants, max_lengths, verify_rows) -> tuple:
-    """The verify row counts of a build (sorted, unique), or an error when this model / these variants cannot have them: the Qwen3-like family (Qwen3, Aion) and Gemma 4 with a staged variant whose staging buffer
-    has at least as many rows as the largest verify pass; Qwen3.5 (recurrent state) and sliding window caches are not supported (yet)."""
+    """The verify row counts of a build (sorted, unique), or an error when this model / these variants cannot have them: the Qwen3-like family (Qwen3, Aion), Gemma 4 and Qwen3.5 with a staged variant whose staging
+    buffer has at least as many rows as the largest verify pass; sliding window caches are not supported (yet)."""
     rows = tuple(sorted({int(r) for r in verify_rows}))
     if not rows:
         return ()
     if min(rows) < 2:
         raise ValueError("verify graphs need at least 2 rows (the last token + one draft token)")
-    if spec.builder == "qwen35":
-        raise ValueError("speculative decoding verify graphs are not available for qwen35 packages (Qwen3-like and Gemma 4 models only: the Gated DeltaNet state cannot be rolled back)")
     if opt.sliding_cache == "window":
         raise ValueError("speculative decoding verify graphs are not available with sliding window caches")
     if not verify_variants(variants, rows):
@@ -600,17 +616,27 @@ def check_spec_verify(spec: arch.ModelSpec, opt: D.GraphOptions, variants, max_l
     return rows
 
 
-def speculative_doc(verify_rows, variants, per_kind: bool = False) -> dict:
-    """plan.speculative: what the package has for speculative decoding (docs/models/speculative-decoding.md). Not enabled by plan.recommended: the caller (page option) switches it on. `per_kind` (Gemma 4): the
-    verify graphs have `blocks` (attention kind -> graph) instead of `block` / `block_groups`."""
+def speculative_doc(verify_rows, variants, per_kind: bool = False, linear_core: Optional[dict] = None) -> dict:
+    """plan.speculative: what the package has for speculative decoding (docs/models/speculative-decoding.md). Not enabled by plan.recommended: the caller (page option) switches it on. `per_kind` (Gemma 4, Qwen3.5): the
+    verify graphs have `blocks` (attention kind -> graph) instead of `block` / `block_groups`. `linear_core` (Qwen3.5): rows -> the recurrence of the Gated DeltaNet verify blocks of that many rows; adds the two
+    controls of the linear blocks, which the runtime builds for every pass."""
     graphs = "head / blocks (attention kind -> graph, as in decode) / tail with ALL rows / lm_head of `rows` rows" if per_kind else "head / block / tail with ALL rows / lm_head of `rows` rows / block_groups"
-    return {
+    doc = {
         "description": "speculative decoding by prompt lookup: after each accepted token the runtime looks for the last n tokens earlier in prompt + answer and proposes the tokens that followed as a draft; one VERIFY "
                        f"pass over [last token, draft tokens] (graphs.<variant>.verify.<max length>.<rows>: {graphs}) gives the logits of every "
                        "position. Staged KV only: the main cache is read-only, the rows are written into the staging buffer (staging_row_selector [R, rows], rows beyond the real ones write nothing), mask "
                        "[rows, cache rows + R] with a causal part inside the staging rows (protocol.verify_masks / verify_selectors); rejected rows stay in the staging buffer, hidden by the mask until overwritten.",
         "method": "lookup", "verify_rows": list(verify_rows), "variants": list(variants),
     }
+    if linear_core is not None:
+        doc["description"] += (" Qwen3.5: the states of the Gated DeltaNet layers are the states after ALL rows of a pass and cannot be rolled back, so a pass reads the states from the current state tensors and writes them into the "
+                               "spare ones (swapped in by the commit); when only n of the rows fed are accepted the SAME pass is run again with the first n rows valid (controls valid_mask / conv_select of the linear blocks), then swapped. "
+                               "The re-run is skipped when all rows fed are accepted. The full attention layers write the same staging rows again.")
+        doc["linear_core"] = {str(rows): linear_core[rows] for rows in verify_rows}
+        doc["controls"] = {
+            "valid_mask": {"shape": [1, 1, "rows", 1], "dtype": "float16", "description": "1 for the first k rows of the pass (the rows that are fed), 0 for the others: beta and g of the recurrence are multiplied by it, a 0 row does nothing to the recurrent state"},
+            "conv_select": {"shape": [1, 3, "rows + 3", 1], "dtype": "float16", "description": "one-hot: element [0, j, k + j, 0] = 1 for j = 0..2 picks the new conv state out of [3 state rows | rows of the pass] (k = valid rows; all rows: the last three)"}}
+    return doc
 
 
 def _graphs_and_plan_core(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph, prefill_blocks_per_graph, spec_verify_rows=()):
@@ -619,8 +645,11 @@ def _graphs_and_plan_core(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, 
     if spec.builder == "qwen35":
         if any(k > 1 for k in prefill_blocks_per_graph):
             raise ValueError("block groups of Qwen3.5 packages are for decode only: prefill blocks per graph must be 1")
-        graphs = write_graphs_qwen35(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph)
-        return graphs, build_plan_qwen35(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph)
+        graphs = write_graphs_qwen35(spec, opt, out, variants, max_lengths, chunks, blocks_per_graph, spec_verify_rows)
+        plan = build_plan_qwen35(spec, opt, variants, graphs, max_lengths, chunks, blocks_per_graph)
+        if spec_verify_rows:
+            plan["speculative"] = speculative_doc(spec_verify_rows, verify_variants(variants, spec_verify_rows), per_kind=True, linear_core={C: Q.verify_linear_core(C) for C in spec_verify_rows})
+        return graphs, plan
     if spec.builder == "gemma4":
         if any(k > 1 for k in prefill_blocks_per_graph):
             raise ValueError("block groups of Gemma 4 packages are for decode only: prefill blocks per graph must be 1 (prefill grouping gave no TTFT gain)")
@@ -769,7 +798,7 @@ def compile_model(model: str, out_dir, *, max_lengths=(1024,), chunks=None, kv_s
     `sliding_cache` "window": the sliding-attention layers keep a ring of window + chunk rows instead of the whole max length (staged protocol only; see the design note).
     A Qwen3.5 checkpoint with a vision tower gets the image tower too (images only): `vision_weights` int8 | int8g128 | int4 | float16, `vision_grids` the (grid_h, grid_w) presets in patches
     (default vision.DEFAULT_GRIDS), `vision_compute_type` of its graphs; vision=False leaves it out.
-    `spec_verify_rows` (e.g. (4, 8)): also the verify graphs of speculative decoding for the staged variants (plan.speculative; Qwen3-like models and Gemma 4, not Qwen3.5)."""
+    `spec_verify_rows` (e.g. (4, 8)): also the verify graphs of speculative decoding for the staged variants (plan.speculative; Qwen3-like models, Gemma 4 and Qwen3.5; not with window caches)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     for owned in ("graphs", "weights", "tokenizer"):   # directories the compiler owns: files of an earlier compile (another format, fewer layers ...) must not linger in the package

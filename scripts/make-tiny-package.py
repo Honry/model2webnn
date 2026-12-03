@@ -52,6 +52,6 @@ except ImportError:
 else:
     write_tiny_qwen35(out / "tiny-qwen35-hf")
     qwen = compile_model(str(out / "tiny-qwen35-hf"), golden / "tiny-qwen35-package", max_lengths=(max_length,), chunks=(chunk, 2 * chunk), kv_styles=KV_STYLES, staging_rows=(staging,),
-                         compute_types=("float32", "float16"), blocks_per_graph=(1, 2, 3, 5), vision_grids=GRIDS, vision_weights="int8", workers=2, progress=lambda m: None)   # int8 per row: what the TS vision test reads (int8g128 is the product default)
+                         compute_types=("float32", "float16"), blocks_per_graph=(1, 2, 3, 5), vision_grids=GRIDS, vision_weights="int8", workers=2, spec_verify_rows=(4, 8), progress=lambda m: None)   # int8 per row: what the TS vision test reads (int8g128 is the product default); + the verify graphs of speculative decoding (the staged r8 variants)
     status |= verify_package(qwen, str(out / "tiny-qwen35-hf"), prompt="", steps=12, token_ids=ids, variants=["all"], chunks=[chunk, 2 * chunk])
 sys.exit(status)

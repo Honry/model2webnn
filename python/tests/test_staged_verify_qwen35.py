@@ -1,4 +1,4 @@
-"""The VERIFY graphs of Qwen3.5 (GraphOptions.staged_verify, tools/spec_verify_bench_graphs_qwen35.py; a spike: the compiler does not write them into packages): C rows through one block / HEAD in one dispatch
+"""The VERIFY graphs of Qwen3.5 (GraphOptions.staged_verify, tools/spec_verify_bench_graphs_qwen35.py; the compiler writes them into packages since the speculative decoding phase 3: test_speculative_qwen35.py): C rows through one block / HEAD in one dispatch
 give the same outputs AND the same states as C sequential decode steps (numpy interpreter, tiny Qwen3.5 package).
   * full attention block: main cache read-only, the C rows go into the staging buffer, causal mask inside it (like the other families);
   * linear attention block (Gated DeltaNet): the recurrent state and the conv state after C rows equal those after C decode steps, for both cores of the recurrence (verify_linear = "unrolled" / "chunk");

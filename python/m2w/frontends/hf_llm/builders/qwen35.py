@@ -410,6 +410,12 @@ def build_state_advance_graph(spec, opt: GraphOptions, *, seq: int, name: str = 
     return prune_unreachable(b.build())
 
 
+def verify_linear_core(rows: int) -> str:
+    """The recurrence core (GraphOptions.verify_linear) that the compiler gives the Gated DeltaNet verify blocks of `rows` rows: the prefill sub-chunk core ("chunk": the rows are padded to one sub-chunk of 16 inside
+    the graph, a fixed cost for every rows <= SUB_CHUNK) for 8 .. 16 rows, else `rows` decode steps in the graph ("unrolled": cheaper for few rows, the only one beyond a sub-chunk)."""
+    return "chunk" if 8 <= rows <= SUB_CHUNK else "unrolled"
+
+
 def build_flush_graph(spec, *, staging_rows: int, past_len: int, name: str = "kv_flush"):
     """the main cache <- the staging rows (full attention layers only)."""
     return build_kv_update_graph(spec.decoder_dims("full_attention"), seq=staging_rows, past_len=past_len, name=name)
