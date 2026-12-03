@@ -31,7 +31,7 @@ export function annotateMaxLengths(select, pkg, vision, speculative = false) {
         const need = expectedMemory({ model: pkg.model, plan: pkg.plan, manifest: pkg.manifest, maxLength: +option.value, vision: !!vision && !!pkg.plan.vision, speculative: !!speculative });
         const extra = need.speculativeBytes > 0;
         option.dataset.memory = `~${formatBytes(need.totalBytes)}`;
-        option.title = withTechnical(`A max length of ${need.maxLength} tokens (about ${approxWords(need.maxLength)} words) needs about ${formatBytes(need.totalBytes)} of memory in total${extra ? `, including ${formatBytes(need.speculativeBytes)} for speculative decoding (a second copy of the model's output table)` : ""}. This is an estimate, not a measurement of your machine: pick what it can hold.`,
+        option.title = withTechnical(`A max length of ${need.maxLength} tokens (about ${approxWords(need.maxLength)} words) needs about ${formatBytes(need.totalBytes)} of memory in total${extra ? `, including ${formatBytes(need.speculativeBytes)} for speculative decoding (a second copy of the model's output table); the memory peaks higher for a moment while its graphs are prepared` : ""}. This is an estimate, not a measurement of your machine: pick what it can hold.`,
             `device weights ${formatBytes(need.weightBytes)} + KV cache ${formatBytes(need.kvBytes)} + fixed overhead ${formatBytes(need.overheadBytes)} (browser, graph compiler, activations)${extra ? ` + speculative decoding: extra copy of the output table ${formatBytes(need.speculativeBytes)} (the verify pass bakes its own lm_head table)` : ""}; calibrated on measurements of one model, the browser hides the real RAM`);
     }
 }

@@ -46,7 +46,7 @@ Build the graphs for an existing Gemma 4 package without touching its weights (t
 
     python -m m2w.cli rebuild-graphs <package> --spec-verify 4 8
 
-The memory cost is the extra lm_head: it bakes a private copy of the int8 embedding table (about the size of the decode lm_head's table, 0.7 GB for E4B) and is built on the first use of the option only. The page's memory estimate per max length adds it (derived from the package's embedding files) while the option is on and supported.
+The memory cost is the extra lm_head: it bakes a private copy of the int8 embedding table (about the size of the decode lm_head's table, 0.7 GB for E4B) and is built on the first use of the option only. The page's memory estimate per max length adds it (derived from the package's embedding files) while the option is on and supported. While the verify graphs are being built (the preparation) the peak is higher than the steady state by more than the table copy, because the compiler needs its own working memory; on a machine with little free memory the preparation is where it fails first (the page then shows the error of the build).
 
 Everything that cannot run the option falls back to plain decoding without an error. `llm.speculativeSupport()` says beforehand whether the loaded session can use it and why not.
 
