@@ -4,8 +4,11 @@ Status: design, 2026-12-04. Builds on [phase 1](2026-12-01-speculative-decoding-
 [phase 2, Gemma 4](2026-12-03-speculative-decoding-gemma4-design.md) (verify graphs per block kind, the shared `speculativeLoop` host, PLE-free). User documentation:
 [docs/models/speculative-decoding.md](../../models/speculative-decoding.md). Only the differences are written here.
 
-> **Status (2026-12-04): staged plan step 1 is built** (compiler: `check_spec_verify` accepts Qwen3.5, `write_graphs_qwen35(spec_verify_rows=)`, `plan.speculative` with `linear_core` and `controls`, `graphs.<variant>.verify`, `m2w rebuild-graphs --spec-verify`;
-> Python reference: `Qwen35Runner.verify / commit / generate_speculative` with the re-run of the pass, tests in `python/tests/test_speculative_qwen35.py`; the golden tiny Qwen3.5 package has the verify graphs). Step 2 (`llm-qwen35.ts`, the page, the runtime docs, the rebuilt real package) is open.
+> **Status (2026-12-04): staged plan steps 1 and 2 are built** (compiler: `check_spec_verify` accepts Qwen3.5, `write_graphs_qwen35(spec_verify_rows=)`, `plan.speculative` with `linear_core` and `controls`, `graphs.<variant>.verify`, `m2w rebuild-graphs --spec-verify`;
+> Python reference: `Qwen35Runner.verify / commit / generate_speculative` with the re-run of the pass, tests in `python/tests/test_speculative_qwen35.py`; the golden tiny Qwen3.5 package has the verify graphs.
+> Runtime: `Qwen35LLM` has `speculativeSupport / prepareSpeculative / verifyPass / commitVerify` (`llm-qwen35.ts`, tests `llm-qwen35.speculative.test.ts` on the validating mock and the real package), `stats.specReruns` counts the rounds whose pass ran a second time, the shared `NgramIndex` takes the placeholder guard,
+> `protocol.ts verifyControls` has a golden vector shared with Python, the chat page offers the option for Qwen3.5 packages that report support (still off by default) and shows the second passes, the real 4B package is rebuilt with `--spec-verify 4 8`.
+> What is left is the user's validation on the device (greedy A/B, speed, the re-run share on real prompts, memory and the preparation peak) and the decision about options (a') / (c).
 
 ## Go / no-go (done)
 
