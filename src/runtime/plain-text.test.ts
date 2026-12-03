@@ -38,6 +38,10 @@ describe('plainError', () => {
   it('tells a memory problem apart from the rest', () => {
     expect(plainError('RangeError: Array buffer allocation failed', { phase: 'load' }).summary).toMatch(/needs more memory/);
     expect(plainError('RangeError: Array buffer allocation failed').summary).toMatch(/ran out of memory/);
+    // a build failure must not be called a memory problem
+    const build = plainError('Failed to execute build: graph compilation failed', { phase: 'load', memory: true }).summary;
+    expect(build).not.toMatch(/needs more memory/); expect(build).toMatch(/could not be loaded/); expect(build).toMatch(/may be too little memory/);
+    expect(plainError('compile error', { phase: 'answer', memory: true }).summary).not.toMatch(/ran out of memory/);
     expect(plainError('something odd', { phase: 'load' }).summary).toBe('The model could not be loaded. Try again.');
     expect(plainError('something odd').summary).toBe('The answer could not be written. Try again.');
   });

@@ -38,6 +38,8 @@ export function plainStatus(raw) {
     return text;   // an unknown status is shown as it is rather than hidden
 }
 
+// Words that only a memory problem produces. The wider MEMORY list also matches a graph that failed to build or a device that was lost: that can be memory, but it can be a build failure as well, so the text must not claim it.
+const DEFINITE_MEMORY = /out of memory|not enough memory|insufficient memory|alloc|too (big|large)|tensor size|buffer size|RangeError/i;
 const MEMORY = /out of memory|not enough memory|memory|alloc|exceeds?|too (big|large)|tensor size|maximum|buffer size|device (was )?lost|compile|compilation|failed to build|build failed|RangeError/i;
 
 /**
@@ -52,7 +54,8 @@ export function plainError(error, { phase = "answer", memory } = {}) {
     else if (/image tower is not loaded/i.test(detail)) summary = "This model cannot read pictures.";
     else if (/failed to fetch|HTTP \d{3}|NetworkError|incomplete download/i.test(detail)) summary = "The model files could not be downloaded. Check the connection and try again.";
     else if (/navigator\.ml|WebNN|createContext|MLContext/i.test(detail) && !MEMORY.test(detail.replace(/WebNN/g, ""))) summary = "This browser or device cannot run the model (WebNN is needed).";
-    else if (memory ?? MEMORY.test(detail)) summary = phase === "load" ? "The model needs more memory than this device could give. Choose a shorter max length and load again." : "The device ran out of memory. Start a new chat or load with a shorter max length.";
+    else if (DEFINITE_MEMORY.test(detail)) summary = phase === "load" ? "The model needs more memory than this device could give. Choose a shorter max length and load again." : "The device ran out of memory. Start a new chat or load with a shorter max length.";
+    else if (memory ?? MEMORY.test(detail)) summary = phase === "load" ? "The model could not be loaded on this device. It may be too little memory, or a graph the device could not build. A shorter max length may help; the details have the exact error." : "The device could not run this step. Start a new chat, or load with a shorter max length; the details have the exact error.";
     else summary = phase === "load" ? "The model could not be loaded. Try again." : "The answer could not be written. Try again.";
     return { summary, detail };
 }
