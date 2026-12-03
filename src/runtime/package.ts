@@ -43,6 +43,11 @@ export interface Variant { id: string; kv_style: 'staged' | 'onehot' | 'tensorSc
 /** The verify graphs of speculative decoding for one row count (plan.speculative): a decode step of C rows, tail with all rows, lm_head of C rows */
 /** `block` (Qwen3-like: one block graph, a block graph per group size in block_groups) or `blocks` (Gemma 4: one block graph per attention kind, single blocks only, no groups; lm_head is one file per variant and row count, the same path for every max length) */
 export interface VerifyGraphs { head: string; block?: string; blocks?: Record<string, string>; tail: string; lm_head: string; lm_head_input?: string; block_groups?: Record<string, string> }
+/** The verify graphs of a Qwen3.5 package (plan.speculative, python compile.py write_graphs_qwen35): `blocks` has the two kinds (`linear_attention` = Gated DeltaNet, takes the controls valid_mask / conv_select, `full_attention` = KV cache + staging buffer),
+ *  `linear_core` says how the linear block runs its rows ('unrolled': C decode steps in one graph, 'chunk': the prefill sub-chunk core on 16 padded rows). HEAD (layer 0 is linear) takes the controls too, TAIL keeps ALL rows, the lm_head of C rows is one file per variant and C. */
+export interface Qwen35VerifyGraphs extends VerifyGraphs { blocks: { linear_attention: string; full_attention: string } & Record<string, string>; linear_core: 'unrolled' | 'chunk' }
+/** the two control inputs of the linear verify blocks of a Qwen3.5 package (plan.speculative.controls; shapes in terms of `rows`): valid_mask [1,1,rows,1], conv_select [1,3,rows + 3,1], float16 (protocol.ts verifyControls builds them) */
+export interface VerifyControl { shape: (number | string)[]; dtype: string; description?: string }
 export interface VariantGraphs { lm_head: string; decode: Record<string, GraphTable>; prefill: Record<string, Record<string, GraphTable>>; verify?: Record<string, Record<string, VerifyGraphs>> }   // verify: max length -> rows -> graphs (staged variants of a package built with --spec-verify)
 export interface Plan {
   max_lengths: number[]; prefill_chunks: number[]; blocks_per_graph: number[]; prefill_blocks_per_graph: number[];
@@ -53,7 +58,7 @@ export interface Plan {
   /** the session options the model family runs best with (families/*.json `recommended`): used when the caller does not choose; a group size the package does not contain is already 1 here */
   recommended?: { kv_style?: Variant['kv_style']; blocks_per_graph?: number; prefill_blocks_per_graph?: number; prefill_chunks?: number[]; sampling?: { temperature?: number; top_p?: number; top_k?: number; presence_penalty?: number } };
   /** the package has verify graphs for speculative decoding by prompt lookup (m2w --spec-verify ROWS): the row counts, the variants that have them. OFF unless the caller asks (generate option `speculative`). */
-  speculative?: { method: 'lookup'; verify_rows: number[]; variants?: string[] };
+  speculative?: { method: 'lookup'; verify_rows: number[]; variants?: string[]; linear_core?: Record<string, 'unrolled' | 'chunk'>; controls?: Record<'valid_mask' | 'conv_select', VerifyControl> };   // linear_core / controls: Qwen3.5 only
   architecture_kind?: 'gemma4' | 'qwen35';
   vision?: VisionPlan;
   state?: { conv_channels: number; v_heads: number; k_dim: number; v_dim: number; layers: number[] };   // qwen35: the layers that carry a Gated DeltaNet state instead of a KV cache

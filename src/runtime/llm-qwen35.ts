@@ -11,6 +11,10 @@
 //    (a run of pad tokens takes the tokens of the next group), the MRoPE position continues after every group (the time is in the text). Python: qwen35_runner.prefill(videos=...), protocol.prepare_video.
 //  * decode block groups (blocksPerGraph = K > 1, a package built with --blocks-per-graph K): the N - 1 BLOCKs in runs of K, one dispatch per run (plan.chain.block_groups); the inputs of a group graph
 //    are bound by NAME: residual / attention_output of its first block, the shared controls of the full attention layers, and b<j>_ = the weights and the state / caches of block j. Prefill has no groups.
+// Speculative decoding by prompt lookup (generate option `speculative`, docs/models/speculative-decoding.md, docs/superpowers/specs/2026-12-04-speculative-decoding-qwen35-design.md; staged KV): a verify pass is the decode
+// chain with C-row activations over the verify graphs (HEAD, one block per kind, TAIL with all rows, the lm_head of C rows); the Gated DeltaNet layers READ their states from the current tensors and WRITE the states after ALL
+// fed rows into the spare ones (they cannot be rolled back), controls valid_mask / conv_select. commitVerify(fed): all rows accepted -> swap the states; fewer -> the SAME pass runs again (HEAD + blocks) with only the
+// accepted rows valid, then swap (stats.specReruns counts these). The full attention layers write the rows into the staging buffer like Gemma / Qwen3 (partial flush(count) when it has no room). speculative.ts runs the loop.
 // Python counterpart (the executable specification): python/m2w/reference/qwen35_runner.py.
 // KV protocols (variant.kv_style, kv-protocol.ts) of the full attention layers: staged (staging buffer + flush graph), onehot / scatterND / tensorScatter (the attention graphs write the new rows into the
 // main cache). The Gated DeltaNet layers do not care: a pad row of a chunk (in front of the last chunk; with tensorScatter in front of the whole prompt, a chunk may be all padding) is a no-op of the
@@ -19,14 +23,14 @@ import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { imageKey, VisionTower, videoKeys, type PreparedImage, type PreparedVideo } from './vision.js';
 import { PromptCache, visionRuns, type VisionRun } from './kv-reuse.js';
 import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
-import { pickToken, samplingOf } from './sampling.js';
-import type { SpeculativePrepared, SpeculativePrepareOptions, SpeculativeSupport } from './speculative.js';
+import { pickToken, samplingOf, type Sampling } from './sampling.js';
+import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, pickVerifyRows, speculativeLoop, type SpeculativeHost, type SpeculativeOptions, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeSupport } from './speculative.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
 import { decodeHost, maskColumns, prefillHost, promptPadding, type KvStyle } from './kv-protocol.js';
-import { openPackage, type GemmaBlockGroup, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type QwenDecodeTable, type Variant } from './package.js';
+import { openPackage, type GemmaBlockGroup, type GraphTable, type ManifestFile, type ModelPackage, type PackageSource, type Progress, type QwenDecodeTable, type Qwen35VerifyGraphs, type Variant } from './package.js';
 import {
-  decodeMasks, decodeSelectors, expandImageTokens, flushSelectors, layerTypesOf, linearPrefillControls, mropePositions, newHalf, orderedGrids, planPrefill,
-  ropeTables, ropeTablesMrope, type Detail, type Grid, type Half, type LayoutSpec,
+  decodeMasks, decodeSelectors, expandImageTokens, flushSelectors, layerTypesOf, linearPrefillControls, mropePositions, newHalf, orderedGrids, planPrefill, ringOf,
+  ropeTables, ropeTablesMrope, verifyControls, verifyMasks, verifyRopeTables, verifySelectors, type Detail, type Grid, type Half, type LayoutSpec,
 } from './protocol.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -39,7 +43,13 @@ type Cache = { key: ML; value: ML };
 type LinearState = { conv: ML; rec: ML };
 type Snapshot = Map<number, LinearState>;   // linear layer -> the state tensors frozen at a position
 
-const SPECULATIVE_NOTE = 'speculative decoding is not available for Qwen3.5 packages (Qwen3, Aion and Gemma 4 only)';
+/** The verify graphs of one row count C and what a pass needs on the device: activations of C rows, the staging selectors [R, C], the two controls of the linear blocks, the logits of C rows (built on first use, released with the session) */
+interface VerifySet {
+  rows: number; head: Built; blocks: Map<string, Built>; tail: Built; lmHead: Built; act: Activations; sel: Selectors; validMask: ML; convSelect: ML; logits: ML; host: Half; hidden: Half;
+  buildMs: number; graphs: { name: string; ms: number }[];
+}
+/** a verify pass that commitVerify() has not seen yet: its set and the rows it fed */
+interface PendingPass { set: VerifySet; valid: number }
 
 export class Qwen35LLM {
   /** debugging (bench/raw/qwen35check.html): create the per-layer residual tensors readable so that debugTrace() can read them back; set BEFORE load */
@@ -77,6 +87,8 @@ export class Qwen35LLM {
   /** the image tower when the model was loaded with LoadOptions.vision */
   vision: VisionTower | null = null;
   private busy = false;
+  private verifySets = new Map<number, VerifySet>();   // speculative decoding: built on first use (resolveSpeculative / prepareSpeculative), released with the session
+  private pending: PendingPass | null = null;
   private lastStep = { hostMs: 0, enqueueMs: 0, waitMs: 0 };
   private queue: { label: string; run: () => void; sync?: ML }[] | null = null;   // debugTrace(stepwise): dispatches are collected and run one by one, each followed by a readback
   private onDispatch: ((label: string) => void | Promise<void>) | null = null;
@@ -181,28 +193,38 @@ export class Qwen35LLM {
     progress({ stage: 'ready' });
   }
 
-  private async buildGraphs(progress: Progress, lmHead: { weight: Uint8Array; scale: Uint8Array }) {
-    const builds: { label: string; ms: number }[] = [], t = performance.now(), plan = this.pkg.plan, source = this.pkg.source, key = String(this.maxLength), table = plan.graphs[this.variant.id];
-    const decode = table.decode[key] as unknown as QwenDecodeTable;
-    // the lm_head graph binds the table as row blocks lm_head_weight_<i> / lm_head_scale_<i> when it is too big for one WebNN tensor: contiguous views of the table
-    const external = (c: { external?: string; shape?: number[] }) => {
+  /** the graph of a file of the package, built on the device (the caller keeps it and destroys it) */
+  private async compileGraph(path: string, provider?: (c: any) => ArrayBufferView): Promise<{ built: Built; ms: number }> {
+    const doc: GraphDoc = JSON.parse(await this.pkg.source.text(path));
+    const builder = new (globalThis as any).MLGraphBuilder(this.ctx);
+    const { inputs, outputs } = loadGraph(builder, doc, provider);
+    const started = performance.now();
+    const graph = await builder.build(outputs);
+    return { built: { name: doc.name, graph, inputs: Object.keys(inputs), outputs: Object.keys(outputs) }, ms: performance.now() - started };
+  }
+
+  /** the constants of an lm_head graph (decode and verify): the graph binds the table as row blocks lm_head_weight_<i> / lm_head_scale_<i> when it is too big for one WebNN tensor: contiguous views of the table */
+  private lmHeadProvider(lmHead: { weight: Uint8Array; scale: Uint8Array }) {
+    return (c: { external?: string; shape?: number[] }) => {
       const part = /^lm_head_(weight|scale)(?:_(\d+))?$/.exec(c.external ?? '');
       if (!part) throw new Error(`the lm_head graph wants the external tensor '${c.external}' which this package does not have`);
       const [, kind, index] = part, rows = (c.shape as number[])[0], first = index === undefined ? 0 : +index * rows, count = index === undefined ? undefined : rows;
       const bytes = kind === 'weight' ? lmHead.weight : lmHead.scale, width = kind === 'weight' ? this.pkg.model.hidden : 2;
       return count === undefined ? (kind === 'weight' ? bytes : new Uint8Array(bytes)) : new Uint8Array(bytes.buffer, bytes.byteOffset + first * width, count * width);
     };
+  }
+
+  private async buildGraphs(progress: Progress, lmHead: { weight: Uint8Array; scale: Uint8Array }) {
+    const builds: { label: string; ms: number }[] = [], t = performance.now(), plan = this.pkg.plan, key = String(this.maxLength), table = plan.graphs[this.variant.id];
+    const decode = table.decode[key] as unknown as QwenDecodeTable;
+    const external = this.lmHeadProvider(lmHead);
     let expected = 0;   // how many graphs this session builds (for the progress: n of m), set below
     const build = async (path: string, label: string, provider?: (c: any) => ArrayBufferView): Promise<Built> => {
       progress({ stage: 'build', message: label, loaded: builds.length, total: expected });
-      const doc: GraphDoc = JSON.parse(await source.text(path));
-      const builder = new (globalThis as any).MLGraphBuilder(this.ctx);
-      const { inputs, outputs } = loadGraph(builder, doc, provider);
-      const started = performance.now();
-      const graph = await builder.build(outputs);
-      builds.push({ label, ms: performance.now() - started });
-      this.builtGraphs.push(graph);
-      return { name: doc.name, graph, inputs: Object.keys(inputs), outputs: Object.keys(outputs) };
+      const { built, ms } = await this.compileGraph(path, provider);
+      builds.push({ label, ms });
+      this.builtGraphs.push(built.graph);
+      return built;
     };
     const kindsNeeded = [...new Set(this.kinds.slice(1))];
     expected = (this.groupSize > 1 ? new Set((decode.block_groups as Record<string, GemmaBlockGroup[]>)[String(this.groupSize)].map((e) => e.graph)).size : 0) + 1 + (decode.flush ? 1 : 0) + 2
@@ -249,7 +271,7 @@ export class Qwen35LLM {
   private releaseSession() {
     for (const t of this.stateTensors) t.destroy?.();
     for (const g of this.builtGraphs) g.destroy?.();
-    this.stateTensors = []; this.builtGraphs = [];
+    this.stateTensors = []; this.builtGraphs = []; this.verifySets = new Map(); this.pending = null;
     this.kv.clear(); this.kvSpare.clear(); this.stg.clear(); this.stgSpare.clear(); this.state.clear(); this.stateSpare.clear();
     this.base = this.filled = this.position = this.pad = 0;
     this.cache.reset(); this.snapshots = new Map(); this.held.clear(); this.pool.clear();
@@ -314,6 +336,20 @@ export class Qwen35LLM {
     this.position = lcp;
   }
 
+  /** the activation tensors of a chain of S rows; finalRows: the rows of the tail's output (prefill and decode: 1, the verify tail keeps all rows); readableLast: the last residual is read between prefill chunks */
+  private async activations(S: number, columns: number, finalRows = 1, readableLast = true): Promise<Activations> {
+    const s = this.pkg.model, N = this.N;
+    const a: Activations = { hidden: await this.writable('float16', [1, S, s.hidden]), ropeCos: await this.writable('float16', [1, 1, S, s.head_dim]), ropeSin: await this.writable('float16', [1, 1, S, s.head_dim]),
+      mask: await this.writable('float16', [1, 1, S, columns]), residuals: [], attentionOutputs: [], finalHidden: null };
+    const readable = { readable: Qwen35LLM.debugReadback };
+    for (let l = 0; l < N; l++) {
+      a.residuals.push(await this.createTensor('float16', [1, S, s.hidden], l === N - 1 && readableLast ? { readable: true } : readable));   // the last one is read between prefill chunks of an abortable generation
+      a.attentionOutputs.push(await this.createTensor('float16', [1, S, s.hidden]));
+    }
+    a.finalHidden = await this.createTensor('float16', [1, finalRows, s.hidden], readable);
+    return a;
+  }
+
   private async allocateState() {
     const s = this.pkg.model, { P, R, N } = this;
     const makeCache = async (rows: number): Promise<Cache> => {
@@ -328,17 +364,7 @@ export class Qwen35LLM {
       this.kv.set(l, await makeCache(P)); this.kvSpare.set(l, await makeCache(P));
       if (this.style === 'staged') { this.stg.set(l, await makeCache(R)); this.stgSpare.set(l, await makeCache(R)); }
     }
-    const activations = async (S: number, columns: number): Promise<Activations> => {
-      const a: Activations = { hidden: await this.writable('float16', [1, S, s.hidden]), ropeCos: await this.writable('float16', [1, 1, S, s.head_dim]), ropeSin: await this.writable('float16', [1, 1, S, s.head_dim]),
-        mask: await this.writable('float16', [1, 1, S, columns]), residuals: [], attentionOutputs: [], finalHidden: null };
-      const readable = { readable: Qwen35LLM.debugReadback };
-      for (let l = 0; l < N; l++) {
-        a.residuals.push(await this.createTensor('float16', [1, S, s.hidden], l === N - 1 ? { readable: true } : readable));   // the last one is read between prefill chunks of an abortable generation
-        a.attentionOutputs.push(await this.createTensor('float16', [1, S, s.hidden]));
-      }
-      a.finalHidden = await this.createTensor('float16', [1, 1, s.hidden], readable);
-      return a;
-    };
+    const activations = (S: number, columns: number) => this.activations(S, columns);
     const pair = async (rows: number, columns: number): Promise<Selectors> => ({ keep: await this.writable('float16', [1, 1, rows, 1]), select: await this.writable('float16', [1, 1, rows, columns]) });
     const style = this.style;
     for (const [size, set] of this.prefillSets) {
@@ -540,6 +566,7 @@ export class Qwen35LLM {
   /** returns the logits of the last prompt token (null: `signal` was aborted before or between the chunks, or between two image encodes) */
   private async prefill(tokens: number[], images: PreparedImage[] = [], signal?: AbortSignal, onProgress?: Progress, videos: PreparedVideo[] = [], reuse = true): Promise<Half | null> {
     const s = this.pkg.model, { P } = this;
+    this.pending = null;   // a verify pass that was not committed is dropped
     let positions: [Int32Array, Int32Array, Int32Array] | null = null, ropeDelta = 0, imageRows: Map<number, Half> | null = null, visionMs = 0;
     let runs: VisionRun[] = [], reuseAt: { lcp: number; restore: Snapshot | null } | null = null;
     if (images.length || videos.length) {
@@ -651,8 +678,9 @@ export class Qwen35LLM {
     }
   }
 
-  private flush() {
-    const flushSel = this.flushSel as Selectors, { rowsToKeep, rowSelector } = flushSelectors(this.P, this.R, this.base);
+  /** move the staging rows into the main caches: all R of them, or (speculative decoding) only the first `count` valid ones */
+  private flush(count = this.R) {
+    const flushSel = this.flushSel as Selectors, { rowsToKeep, rowSelector } = flushSelectors(this.P, this.R, this.base, false, count);
     this.ctx.writeTensor(flushSel.keep, rowsToKeep); this.ctx.writeTensor(flushSel.select, rowSelector);
     const g = this.decodeSet.flush as Built;
     for (const layer of this.kv.keys()) {
@@ -661,12 +689,13 @@ export class Qwen35LLM {
         this.bind(g, { updated_key: (this.kvSpare.get(layer) as Cache).key, updated_value: (this.kvSpare.get(layer) as Cache).value }, true));
       this.swap(this.kv, this.kvSpare, layer);
     }
-    this.base += this.R; this.filled = 0;
+    this.base += count; this.filled = 0;
   }
 
   private async step(token: number): Promise<Half> {
     const s = this.pkg.model, { P, R } = this;
     if (this.cacheFull) throw new Error('the KV cache is full');
+    this.pending = null;
     let flushMs = 0;
     if (this.style === 'staged' && this.filled === R) { const f = performance.now(); this.flush(); flushMs = performance.now() - f; this.stats.flushes++; }
     const t0 = performance.now();
@@ -697,15 +726,211 @@ export class Qwen35LLM {
     return logits;
   }
 
-  /** speculative decoding (generate option `speculative`) is implemented by the Qwen3-like runtime (LLM) and the Gemma 4 runtime, not by this one: here it is ignored */
-  speculativeSupport(): SpeculativeSupport { return { supported: false, rows: [], reason: SPECULATIVE_NOTE }; }
-  async prepareSpeculative(_options: SpeculativePrepareOptions = {}): Promise<SpeculativePrepared> { return { supported: false, reason: SPECULATIVE_NOTE, cached: false, buildMs: 0, graphs: [] }; }
+  // ------------------------------------------------------------------------------------------------------------------------------- speculative decoding
+  /** Can this session run speculative decoding (generate option `speculative`)? rows = the verify row counts it can use; reason says why not (a page greys the option out with it). Needs verify graphs
+   *  (plan.speculative, m2w rebuild-graphs --spec-verify 4 8) of this variant and max length, the staged KV protocol, no ring caches, and a staging buffer of at least the row count. */
+  speculativeSupport(): SpeculativeSupport {
+    const plan = this.pkg.plan;
+    if (!plan.speculative) return { supported: false, rows: [], reason: 'this package has no verify graphs (m2w rebuild-graphs --spec-verify 4 8)' };
+    if (this.style !== 'staged') return { supported: false, rows: [], reason: `speculative decoding needs the staged KV protocol (this session runs ${this.style})` };
+    if (ringOf(plan) > 0) return { supported: false, rows: [], reason: 'speculative decoding is not available with sliding window caches' };
+    const table = (plan.graphs[this.variant.id].verify?.[String(this.maxLength)] ?? {}) as Record<string, Partial<Qwen35VerifyGraphs>>, kinds = [...new Set(this.kinds.slice(1))];
+    const rows = Object.entries(table).filter(([, f]) => !!f.head && !!f.tail && !!f.lm_head && !!f.blocks && kinds.every((k) => !!(f.blocks as Record<string, string>)[k])).map(([r]) => +r).filter((r) => r <= this.R).sort((a, b) => a - b);
+    if (!rows.length) return { supported: false, rows: [], reason: `variant ${this.variant.id} has no verify graphs at max length ${this.maxLength} (they exist for staged variants with at least ${Math.max(...plan.speculative.verify_rows)} staging rows)` };
+    return { supported: true, rows };
+  }
+
+  /** Build the verify graphs of `rows` rows (HEAD, one block graph per attention kind, TAIL with all rows, the lm_head of `rows` rows) and allocate what a pass needs (activations, selectors, controls, logits). Every graph build is
+   *  timed (set.graphs: name + ms; the allocation too); progress { stage: 'speculative', message, loaded, total } after every step. The lm_head bakes its own copy of the embedding table: this is why the set is built on first
+   *  use only. concurrency > 1 builds that many graphs at the same time (default 1). A failed or aborted build leaves nothing behind. */
+  private async buildVerify(rows: number, o: { concurrency?: number; progress?: Progress; signal?: AbortSignal } = {}): Promise<VerifySet> {
+    const files = (this.pkg.plan.graphs[this.variant.id].verify as Record<string, Record<string, Qwen35VerifyGraphs>>)[String(this.maxLength)][String(rows)], started = performance.now();
+    const kinds = [...new Set(this.kinds.slice(1))], blockFiles = files.blocks as Record<string, string>;
+    const tasks: { name: string; path: string; key: string }[] = [{ name: `verify c${rows} head`, path: files.head, key: 'head' }];
+    for (const kind of kinds) tasks.push({ name: `verify c${rows} block ${kind}`, path: blockFiles[kind], key: `block ${kind}` });
+    tasks.push({ name: `verify c${rows} tail`, path: files.tail, key: 'tail' }, { name: `verify c${rows} lm_head`, path: files.lm_head, key: 'lm_head' });
+    const log: { name: string; ms: number }[] = [], created: ML[] = [], total = tasks.length + 1, built = new Map<string, Built>();
+    let done = 0;
+    const report = (message: string) => o.progress?.({ stage: 'speculative', message, loaded: done, total });
+    const aborted = () => { if (o.signal?.aborted) throw o.signal.reason ?? new Error('speculative decoding preparation was aborted'); };
+    const w = this.embed.weight, sc = this.embed.scale, external = this.lmHeadProvider({ weight: new Uint8Array(w.buffer, w.byteOffset, w.byteLength), scale: new Uint8Array(sc.buffer, sc.byteOffset, sc.byteLength) });
+    const buildTask = async (task: { name: string; path: string; key: string }) => {
+      aborted();
+      const { built: graph, ms } = await this.compileGraph(task.path, task.key === 'lm_head' ? external : undefined);
+      created.push(graph.graph);
+      log.push({ name: task.name, ms });
+      built.set(task.key, graph);
+      done++; report(`built ${task.name} (${(ms / 1000).toFixed(1)} s)`);
+    };
+    const createdTensors = this.stateTensors.length;
+    try {
+      report(`building ${tasks.length} verify graphs of ${rows} rows`);
+      let next = 0;
+      const worker = async () => { for (;;) { const task = tasks[next++]; if (!task) return; await buildTask(task); } };
+      const settled = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(Math.floor(o.concurrency ?? 1), tasks.length)) }, worker));
+      const failure = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+      if (failure) throw failure.reason;
+      aborted();
+      const s = this.pkg.model, { P, R } = this, C = rows, allocStart = performance.now();
+      const act = await this.activations(C, P + R, C, false);   // staged: the mask columns are the main cache + the staging buffer
+      const sel = { keep: await this.writable('float16', [1, 1, R, 1]), select: await this.writable('float16', [1, 1, R, C]) };
+      const validMask = await this.writable('float16', [1, 1, C, 1]), convSelect = await this.writable('float16', [1, 3, C + 3, 1]);
+      const logits = await this.createTensor('float16', [1, C, s.vocab_padded], { readable: true });
+      log.push({ name: `verify c${rows} tensors`, ms: performance.now() - allocStart });
+      done++; report('allocated the activations of a verify pass');
+      const buildMs = performance.now() - started, get = (key: string) => built.get(key) as Built;
+      const set: VerifySet = { rows, head: get('head'), blocks: new Map(kinds.map((k) => [k, get(`block ${k}`)] as [string, Built])), tail: get('tail'), lmHead: get('lm_head'), act, sel, validMask, convSelect, logits,
+        host: newHalf(C * s.vocab_padded), hidden: newHalf(C * s.hidden), buildMs, graphs: log };
+      this.builtGraphs.push(...created);
+      for (const entry of log) if (!/tensors/.test(entry.name)) this.stats.graphBuilds.push({ label: `speculative ${entry.name}`, ms: entry.ms });
+      this.verifySets.set(rows, set);
+      this.stats.buildMs += buildMs;
+      report('ready');
+      return set;
+    } catch (error) {
+      for (const g of created) g.destroy?.();
+      for (const t of this.stateTensors.splice(createdTensors)) t.destroy?.();   // the tensors of an unfinished set
+      throw error;
+    }
+  }
+
+  /** Build (once) the verify graphs that generate({ speculative }) will use, so the first answer does not wait for them (nothing is built unless this is called or the option is used). Idempotent: a set that
+   *  exists is reused (cached: true, nothing built). Not supported (no verify graphs, not the staged protocol): { supported: false, reason }, nothing happens. Progress: { stage: 'speculative', message, loaded, total }
+   *  after every step. Rejects with the abort reason when `signal` fires (nothing is left behind). The weights, the KV cache and the linear states are not touched; reconfigure() releases the graphs.
+   *  `grouped` and `lmHead` are options of the Qwen3-like runtime and are ignored here (single blocks, the table baked into the lm_head). */
+  async prepareSpeculative(options: SpeculativePrepareOptions = {}): Promise<SpeculativePrepared> {
+    if (this.busy) throw new Error('a generation is running on this model');
+    const support = this.speculativeSupport();
+    if (!support.supported) return { supported: false, reason: support.reason, cached: false, buildMs: 0, graphs: [] };
+    const rows = pickVerifyRows(support.rows, options.rows ?? DEFAULT_SPECULATIVE_ROWS) as number, known = this.verifySets.get(rows);
+    if (known) return { supported: true, rows, grouped: false, lmHead: 'constant', cached: true, buildMs: 0, graphs: [] };
+    this.busy = true;   // the build allocates state tensors: not while a generation runs
+    try {
+      const started = performance.now(), set = await this.buildVerify(rows, { concurrency: options.concurrency, progress: options.onProgress, signal: options.signal });
+      return { supported: true, rows, grouped: false, lmHead: 'constant', cached: false, buildMs: performance.now() - started, graphs: set.graphs };
+    } finally { this.busy = false; }
+  }
+
+  /** What generate() does with its `speculative` option: null = plain decoding was asked for, { note } = asked for but ignored (say why), else the verify set to use (and what this generate had to build for it) */
+  private async resolveSpeculative(option: SpeculativeOptions | undefined, progress?: Progress, signal?: AbortSignal): Promise<{ set: VerifySet; ngram: number; built: { buildMs: number; graphs: { name: string; ms: number }[] } | null } | { note: string } | null> {
+    if (!option) return null;
+    const support = this.speculativeSupport();
+    if (!support.supported) { console.info(`[speculative decoding] ignored: ${support.reason}`); return { note: support.reason as string }; }
+    const rows = pickVerifyRows(support.rows, option.rows ?? DEFAULT_SPECULATIVE_ROWS) as number, ngram = Math.max(1, Math.floor(option.ngram ?? DEFAULT_SPECULATIVE_NGRAM)), known = this.verifySets.get(rows);
+    if (known) return { set: known, ngram, built: null };
+    const set = await this.buildVerify(rows, { concurrency: option.buildConcurrency, progress, signal });
+    return { set, ngram, built: { buildMs: set.buildMs, graphs: set.graphs } };
+  }
+
+  /** The token ids a draft must never contain (and an n-gram of the history must not contain): the placeholders of pictures and videos. A prompt with images holds runs of the same pad id (a run matches itself and its
+   *  draft is always rejected), and the start / end markers around a run would be copied from one picture to the next. Their rows are not text: the index of the text does not know what the picture shows. */
+  private placeholders(): Set<number> {
+    const v = this.pkg.model.vision;
+    return new Set([v?.image_token_id, v?.video_token_id, v?.vision_start_token_id, v?.vision_end_token_id].filter((t): t is number => typeof t === 'number'));
+  }
+
+  /** One verify pass dispatch chain (decode with C-row activations): HEAD, one block per layer with the graph of its kind, and (complete) TAIL + lm_head, N + 2 dispatches in all. The Gated DeltaNet layers READ the current
+   *  states and WRITE the spare ones: NOT swapped here (commitVerify swaps them once per round, after the re-run if there is one); the full attention layers write their staging buffer into its spare and swap it
+   *  as a decode step does (a re-run of the pass reads the staging buffer the pass wrote: the rows of the accepted part are the same values again). complete false = the re-run: HEAD + the blocks only. */
+  private enqueueVerify(set: VerifySet, complete: boolean) {
+    const a = set.act, N = this.N, plan = this.pkg.plan, attentionNames = plan.weights.attention as Record<string, string[]>, ffnNames = plan.weights.ffn;
+    const selectors = { staging_rows_to_keep: set.sel.keep, staging_row_selector: set.sel.select }, controls = { valid_mask: set.validMask, conv_select: set.convSelect };
+    const dispatch = (graph: Built, inputs: Record<string, ML>, outputs: Record<string, ML>) => this.ctx.dispatch(graph.graph, this.bind(graph, inputs), this.bind(graph, outputs, true));
+    const attentionInputs = (layer: number) => {
+      const kind = this.kinds[layer], names = attentionNames[kind];
+      if (kind === 'linear_attention') { const st = this.state.get(layer) as LinearState; return { conv_state: st.conv, recurrent_state: st.rec, ...controls, ...this.pick(names, layer) }; }
+      return {
+        rope_cos: a.ropeCos, rope_sin: a.ropeSin, attention_mask: a.mask, ...selectors,
+        past_key: (this.kv.get(layer) as Cache).key, past_value: (this.kv.get(layer) as Cache).value, staging_key: (this.stg.get(layer) as Cache).key, staging_value: (this.stg.get(layer) as Cache).value,
+        ...this.pick(names, layer),
+      };
+    };
+    const stateOutputs = (layer: number) => {
+      if (this.kinds[layer] === 'linear_attention') { const sp = this.stateSpare.get(layer) as LinearState; return { new_conv_state: sp.conv, new_recurrent_state: sp.rec }; }
+      return { updated_key: (this.stgSpare.get(layer) as Cache).key, updated_value: (this.stgSpare.get(layer) as Cache).value };
+    };
+    const afterwards = (layer: number) => { if (this.kinds[layer] !== 'linear_attention') this.swap(this.stg, this.stgSpare, layer); };
+    dispatch(set.head, { hidden_states: a.hidden, ...attentionInputs(0) }, { residual: a.residuals[0], attention_output: a.attentionOutputs[0], ...stateOutputs(0) });
+    afterwards(0);
+    for (let layer = 0; layer < N - 1; layer++) {
+      dispatch(set.blocks.get(this.kinds[layer + 1]) as Built, { residual: a.residuals[layer], attention_output: a.attentionOutputs[layer], ...this.pick(ffnNames, layer), ...attentionInputs(layer + 1) },
+        { next_residual: a.residuals[layer + 1], next_attention_output: a.attentionOutputs[layer + 1], ...stateOutputs(layer + 1) });
+      afterwards(layer + 1);
+    }
+    if (!complete) return;
+    dispatch(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma }, { final_hidden_states: a.finalHidden });
+    dispatch(set.lmHead, { final_hidden_states: a.finalHidden }, { logits: set.logits });
+  }
+
+  /** One verify pass: the rows [token] + draft (the unused rows of the graph repeat the last real row and are not valid: valid_mask 0) through the verify graphs in ONE chain over the main cache and the staging buffer; returns
+   *  the logits of all rows (row i at i * vocab_padded: the distribution after the i-th row). The rows are in the staging buffer afterwards, the new linear states in the SPARE state tensors, but NOTHING is committed:
+   *  commitVerify() keeps the accepted rows. The rope position of row i is decode's (position + the rope delta of picture / video positions + i). A staging buffer that has no room for the rows is flushed first, only its filled rows. */
+  private async verifyPass(set: VerifySet, token: number, draft: number[]): Promise<Half> {
+    const s = this.pkg.model, { P, R } = this, C = set.rows, a = set.act, ctx = this.ctx, valid = 1 + draft.length, hidden = s.hidden;
+    if (valid > C) throw new Error(`a verify pass of ${valid} rows does not fit the verify graphs of ${C} rows`);
+    if (this.position + valid > P) throw new Error('the KV cache has no room for the verify pass');
+    let flushMs = 0;
+    if (this.filled + valid > R) { const f = performance.now(); this.flush(this.filled); flushMs = performance.now() - f; this.stats.flushes++; }
+    const t0 = performance.now(), tokens = [token, ...draft];
+    tokens.forEach((t, i) => this.embedRow(t, set.hidden, i * hidden));
+    for (let i = valid; i < C; i++) set.hidden.copyWithin(i * hidden, (valid - 1) * hidden, valid * hidden);
+    ctx.writeTensor(a.hidden, set.hidden);
+    this.writeRope(verifyRopeTables(s, this.position + this.ropeDelta, valid, C), a);   // decode's positions: the sequence index + the rope delta; the cache rows / masks use the sequence index
+    ctx.writeTensor(a.mask, verifyMasks(s, P, R, C, this.base, this.filled, valid)[layerTypesOf(s)[0]]);
+    const { rowsToKeep, rowSelector } = verifySelectors(R, C, this.filled, valid);
+    ctx.writeTensor(set.sel.keep, rowsToKeep); ctx.writeTensor(set.sel.select, rowSelector);
+    const { validMask, convSelect } = verifyControls(C, valid);
+    ctx.writeTensor(set.validMask, validMask); ctx.writeTensor(set.convSelect, convSelect);
+    const t1 = performance.now();
+    this.enqueueVerify(set, true);
+    this.pending = { set, valid };
+    const t2 = performance.now();
+    await ctx.readTensor(set.logits, set.host);
+    this.lastStep = { hostMs: t1 - t0, enqueueMs: t2 - t1 + flushMs, waitMs: performance.now() - t2 };
+    return set.host;
+  }
+
+  /** After a verify pass: the first fed.length rows (the pending token and the accepted draft tokens) are really in the sequence. All the rows that were fed: the spare states become the states (swap). Fewer: the pass
+   *  states are those after ALL its rows, so the SAME pass (HEAD + blocks, the inputs are still on the device) runs again from the unchanged states with only the first fed.length rows valid, then its states are swapped
+   *  in (stats.specReruns). The staging rows, `filled`, `position` and the prompt cache advance by fed.length, as decode steps would. The snapshots of KV reuse are not touched (they are frozen during the prefill). */
+  private commitVerify(fed: number[]) {
+    const pass = this.pending, n = fed.length;
+    if (!pass) throw new Error('commitVerify() without a verify pass');
+    if (n < 1 || n > pass.valid) throw new Error(`cannot commit ${n} rows of a pass of ${pass.valid} rows`);
+    if (n < pass.valid) {
+      const t = performance.now(), { validMask, convSelect } = verifyControls(pass.set.rows, n);
+      this.ctx.writeTensor(pass.set.validMask, validMask); this.ctx.writeTensor(pass.set.convSelect, convSelect);
+      this.enqueueVerify(pass.set, false);
+      this.stats.specReruns = (this.stats.specReruns ?? 0) + 1;
+      this.lastStep = { ...this.lastStep, enqueueMs: this.lastStep.enqueueMs + performance.now() - t };
+    }
+    for (const layer of this.state.keys()) this.swapLinear(layer);
+    for (const t of fed) this.cache.feed(t);
+    this.filled += n; this.position += n;
+    this.pending = null;
+  }
+
+  /** The host of the shared decode loop of speculative decoding (speculative.ts speculativeLoop): this session with the verify set `set`, and the sampler of the running generation (every pick extends `seen`, the presence penalty set) */
+  private speculativeHost(set: VerifySet, sampling: Sampling, seen: Set<number>): SpeculativeHost {
+    const llm = this, vocab = this.pkg.model.vocab;
+    return {
+      stats: this.stats, vocab, stride: this.pkg.model.vocab_padded,
+      get cacheFull() { return llm.cacheFull; },
+      get room() { return llm.P - llm.position; },
+      get lastStep() { return llm.lastStep; },
+      step: (token) => this.step(token),
+      verifyPass: (token, draft) => this.verifyPass(set, token, draft),
+      commitVerify: (fed) => this.commitVerify(fed),
+      sample: (logits) => { const token = pickToken(logits, vocab, sampling, seen); seen.add(token); return token; },
+    };
+  }
 
   async *generate(tokens: number[], options: GenerateOptions = {}): AsyncGenerator<number> {
     if (this.busy) throw new Error('a generation is already running on this model');
     this.busy = true;
     try {
       const stop = new Set(options.stopTokens ?? this.pkg.model.eos_token_ids), max = options.maxNewTokens ?? 128;
+      const speculative = await this.resolveSpeculative(options.speculative, options.onProgress, options.signal);   // builds the verify graphs on first use (before the prefill is timed); null = plain decoding
       let t = performance.now();
       this.stats.imageTokens = undefined; this.stats.videoTokens = undefined; this.stats.videoGroups = undefined; this.stats.visionMs = undefined; this.stats.visionBuildMs = undefined;
       let logits = await this.prefill(tokens, options.images ?? [], options.signal, options.onProgress, options.videos ?? [], options.reuse !== false);
@@ -713,13 +938,14 @@ export class Qwen35LLM {
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: this.stats.promptTokens, graphBuilds: this.stats.graphBuilds,
         cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled,
-        ...(options.images?.length || options.videos?.length ? { imageTokens: this.stats.imageTokens, videoTokens: this.stats.videoTokens, videoGroups: this.stats.videoGroups, visionMs: this.stats.visionMs, visionBuildMs: this.stats.visionBuildMs } : {}) };
+        ...(options.images?.length || options.videos?.length ? { imageTokens: this.stats.imageTokens, videoTokens: this.stats.videoTokens, videoGroups: this.stats.videoGroups, visionMs: this.stats.visionMs, visionBuildMs: this.stats.visionBuildMs } : {}),
+        ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specPrepared: !speculative.built, specBuildMs: speculative.built?.buildMs ?? 0, specBuild: speculative.built?.graphs ?? [], specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, specReruns: 0, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
       t = performance.now();
-      if (options.speculative) {   // not available for this family (yet): ignored, said once
-        this.stats.specActive = false; this.stats.specNote = SPECULATIVE_NOTE;
-        console.info(`[speculative decoding] ignored: ${SPECULATIVE_NOTE}`);
-      }
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
+      if (speculative && 'set' in speculative) {   // the history of the lookup is the prompt as the cache holds it (pictures / videos expanded); the placeholders are never matched
+        yield* speculativeLoop(this.speculativeHost(speculative.set, sampling, seen), { rows: speculative.set.rows, ngram: speculative.ngram, tokens: this.cache.tokens.slice(), first: logits, stop, max, signal: options.signal, start: t, excluded: this.placeholders() });
+        return;
+      }
       for (let i = 0; i < max; i++) {
         const sampleStart = performance.now();
         const token = pickToken(logits, this.pkg.model.vocab, sampling, seen);

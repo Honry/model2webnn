@@ -169,6 +169,16 @@ export function verifySelectors(R: number, C: number, filled: number, valid: num
   return { rowsToKeep, rowSelector };
 }
 
+/** The controls of the Gated DeltaNet verify blocks (Qwen3.5) of a pass of C rows whose first `valid` rows are fed (python: protocol.verify_controls): validMask [C] (1 for the fed rows, 0 for the rest: beta and g of
+ *  the recurrence are zeroed there, an unfed row does nothing to the state), convSelect [3 * (C + 3)] (the graph's [1,3,C+3,1]: one-hot, element (j, valid + j) = 1 picks the new conv state, the three rows `valid` .. `valid` + 2
+ *  of [3 state rows | C rows]; valid = C: the last three rows, what a decode step does). The same pass with a smaller `valid` leaves the states as if only those rows had been fed. */
+export function verifyControls(C: number, valid: number): { validMask: Half; convSelect: Half } {
+  if (!(valid >= 1 && valid <= C)) throw new Error(`${valid} valid rows in a pass of ${C}`);
+  const validMask = newHalf(C).fill(1, 0, valid), convSelect = newHalf(3 * (C + 3));
+  for (let j = 0; j < 3; j++) convSelect[j * (C + 3) + valid + j] = 1;
+  return { validMask, convSelect };
+}
+
 /** Prompt lookup: the up to `maxDraft` tokens that followed the MOST RECENT earlier occurrence of the last `ngram` tokens of `history` ([] when there is none). An occurrence is earlier when it starts before the suffix
  *  itself and is followed by at least one token; the draft may run to the end of the history. (speculative.ts NgramIndex does the same with an index instead of a scan.) */
 export function lookupDraft(history: ArrayLike<number>, ngram: number, maxDraft: number): number[] {

@@ -19,6 +19,54 @@ describe('NgramIndex', () => {
       }
     }
   });
+  it('excluded ids (placeholders) are never indexed and never proposed: a draft is cut at the first one, an n-gram that holds one gives no draft; everything else is the reference', () => {
+    const E = new Set([90, 91]);
+    // the reference of the Python runner (qwen35_runner.generate_speculative lookup): no draft when the end of the history holds an excluded id, else lookupDraft cut before the first excluded id
+    const reference = (history: number[], ngram: number, maxDraft: number) => {
+      if (history.slice(history.length - ngram).some((t) => E.has(t))) return [];
+      const draft = lookupDraft(history, ngram, maxDraft), cut = draft.findIndex((t) => E.has(t));
+      return cut < 0 ? draft : draft.slice(0, cut);
+    };
+    let state = 11;
+    const rand = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return Math.floor((state / 2 ** 32) * n); };
+    for (const ngram of [1, 2, 3]) {
+      for (const alphabet of [4, 6, 12]) {
+        const index = new NgramIndex(ngram, E), history: number[] = [];
+        for (let i = 0; i < 300; i++) {
+          const t = 88 + rand(alphabet);   // ids 88 .. 99: 90 and 91 are in the alphabet
+          index.push(t); history.push(t);
+          for (const maxDraft of [1, 4, 7]) expect(index.propose(maxDraft), `n ${ngram} alphabet ${alphabet} length ${history.length} draft ${maxDraft}`).toEqual(reference(history, ngram, maxDraft));
+        }
+        expect(index.tokens).toEqual(history);   // the excluded ids stay in the history
+      }
+    }
+  });
+  it('a run of one placeholder id does not propose itself; text around it is still copied; the empty and the absent set change nothing', () => {
+    const PAD = 7, text = [1, 2, 3, 4, 5, 6];
+    const withPad = new NgramIndex(3, new Set([PAD])), plain = new NgramIndex(3);
+    for (const t of [...text, PAD, PAD, PAD, PAD, PAD, PAD]) { withPad.push(t); plain.push(t); }
+    expect(plain.propose(8)).toEqual([PAD]);   // without the guard the run copies itself (the most recent earlier occurrence overlaps the suffix)
+    expect(withPad.propose(8)).toEqual([]);
+    for (const t of [9, 1, 2, 3]) withPad.push(t);   // the text repeats: its continuation up to the placeholder
+    expect(withPad.propose(8)).toEqual([4, 5, 6]);   // cut before the first placeholder
+    const noText = new NgramIndex(3, new Set([PAD])), cutAtStart = new NgramIndex(3, new Set([4]));
+    for (const t of [1, 2, 3, 4, 5, 1, 2, 3]) { noText.push(t); cutAtStart.push(t); }
+    expect(noText.propose(8)).toEqual([4, 5, 1, 2, 3]);   // an excluded id that never occurs changes nothing (the draft runs to the end of the history)
+    expect(cutAtStart.propose(8)).toEqual([]);   // the draft would start with an excluded id: empty
+    const empty = new NgramIndex(2, new Set()), absent = new NgramIndex(2);
+    for (const t of [1, 2, 3, 1, 2]) { empty.push(t); absent.push(t); }
+    expect(empty.propose(4)).toEqual(absent.propose(4));
+    expect(empty.propose(4)).toEqual([3, 1, 2]);
+  });
+  it('truncate() keeps the guard', () => {
+    const index = new NgramIndex(2, new Set([5]));
+    [1, 2, 5, 5, 1, 2].forEach((t) => index.push(t));
+    expect(index.propose(4)).toEqual([]);   // 1 2 was followed by 5: cut at once
+    index.truncate(5);
+    [5, 5, 5].forEach((t) => index.push(t));
+    expect(index.propose(4)).toEqual([]);
+    expect(index.tokens).toEqual([1, 2, 5, 5, 1, 5, 5, 5]);
+  });
   it('truncate() gives the index of the shorter history', () => {
     const index = new NgramIndex(2), long = [1, 2, 3, 1, 2, 3, 1, 2];
     long.forEach((t) => index.push(t));

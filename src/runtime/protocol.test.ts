@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { cosSin, invFreqFor } from './rope.js';
 import {
   cacheRows, decodeMasks, decodeMasksOnehot, decodeSelectors, decodeSelectorsOnehot, flushSelectors, planPrefill, prefillMasks, prefillSelectors, ringOf, ropeTables, scatterDecodeMasks, scatterPrefillMasks, slotPositions,
-  incachePrefillMasks, lookupDraft, verifyMasks, verifyRopeTables, verifySelectors, scatterNDDecodeIndices, scatterNDDecodeMasks, scatterNDPrefillIndices, scatterNDPrefillMasks, scatterPrefillRope, type LayoutSpec,
+  incachePrefillMasks, lookupDraft, verifyControls, verifyMasks, verifyRopeTables, verifySelectors, scatterNDDecodeIndices, scatterNDDecodeMasks, scatterNDPrefillIndices, scatterNDPrefillMasks, scatterPrefillRope, type LayoutSpec,
   chooseGrid, expandImageTokens, formatSeconds, mropeAxes, mropePositions, orderedGrids, patchify, ropeTablesMrope, videoGroupTokens, videoPromptText, videoTimestamps, type Grid,
 } from './protocol.js';
 
@@ -81,6 +81,16 @@ describe('protocol', () => {
       for (const type of Object.keys(v.rope)) { close(Array.from(tables[type].cos as ArrayLike<number>), v.rope[type].cos, 2e-3); close(Array.from(tables[type].sin as ArrayLike<number>), v.rope[type].sin, 2e-3); }
     }
     expect(() => verifySelectors(R, C, 3, 2)).toThrow(/no room/);
+  });
+  it('Qwen3.5 verify controls: valid mask and one-hot conv select of a pass with `valid` fed rows, like the reference', () => {
+    for (const v of g.verify_controls) {
+      const { validMask, convSelect } = verifyControls(v.C, v.valid);
+      expect(Array.from(validMask as ArrayLike<number>), JSON.stringify([v.C, v.valid])).toEqual(v.valid_mask);
+      expect(onesOf(convSelect, v.C + 3), JSON.stringify([v.C, v.valid])).toEqual(v.conv_select_ones.map(([, j, k]: number[]) => [j, k]));   // the reference lists [0, j, k]; here a row j of [3, C + 3]
+      expect(convSelect.length).toBe(3 * (v.C + 3));
+    }
+    expect(() => verifyControls(4, 0)).toThrow(/valid rows/);
+    expect(() => verifyControls(4, 5)).toThrow(/valid rows/);
   });
   it('verify row i is the decode mask of its position', () => {
     const masks = verifyMasks(spec, P, R, C, 21, 1, 3);

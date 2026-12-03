@@ -33,12 +33,19 @@ export function pickVerifyRows(available: number[], requested = DEFAULT_SPECULAT
 }
 
 /** An incremental index of the history for lookupDraft(): push() every token (prompt first, then the answer), propose() = the draft of the end of the history. O(1) per token and per proposal, gives
- *  exactly what protocol.ts lookupDraft() (a scan, the reference) gives. */
+ *  exactly what protocol.ts lookupDraft() (a scan, the reference) gives, with one option: `excluded` = token ids that are never indexed and never proposed (the placeholder ids of a prompt with pictures / videos:
+ *  a run of the same placeholder matches itself, its draft would always be rejected). An n-gram that contains one is not indexed and the end of the history that contains one gets no draft; a draft is cut before the
+ *  first excluded token (it may be empty). The excluded tokens stay in `tokens`; only their matching is off. Without the set the behaviour is exactly the reference's. */
 export class NgramIndex {
   readonly tokens: number[] = [];
   private last = new Map<string, number>();   // the n-gram -> the start of its most recent occurrence that is followed by a token
-  constructor(readonly ngram: number) {
+  constructor(readonly ngram: number, private readonly excluded: ReadonlySet<number> | null = null) {
     if (!(ngram >= 1)) throw new Error('ngram must be at least 1');
+  }
+  private clean(start: number): boolean {
+    if (!this.excluded?.size) return true;
+    for (let k = 0; k < this.ngram; k++) if (this.excluded.has(this.tokens[start + k])) return false;
+    return true;
   }
   private key(start: number): string {
     let key = '' + this.tokens[start];
@@ -48,7 +55,7 @@ export class NgramIndex {
   push(token: number): void {
     this.tokens.push(token);
     const start = this.tokens.length - 1 - this.ngram;   // the n-gram that ends before the new token now has a continuation
-    if (start >= 0) this.last.set(this.key(start), start);
+    if (start >= 0 && this.clean(start)) this.last.set(this.key(start), start);
   }
   /** forget the tokens from `length` on (the history is shorter again) */
   truncate(length: number): void {
@@ -59,10 +66,13 @@ export class NgramIndex {
   }
   propose(maxDraft: number): number[] {
     const n = this.tokens.length;
-    if (maxDraft < 1 || n <= this.ngram) return [];
+    if (maxDraft < 1 || n <= this.ngram || !this.clean(n - this.ngram)) return [];
     const start = this.last.get(this.key(n - this.ngram));
     if (start === undefined) return [];
-    return this.tokens.slice(start + this.ngram, start + this.ngram + maxDraft);
+    const draft = this.tokens.slice(start + this.ngram, start + this.ngram + maxDraft);
+    if (!this.excluded?.size) return draft;
+    const cut = draft.findIndex((t) => (this.excluded as ReadonlySet<number>).has(t));
+    return cut < 0 ? draft : draft.slice(0, cut);
   }
 }
 
@@ -96,7 +106,9 @@ export interface SpeculativeHost {
 
 /** What one generation hands to speculativeLoop(): rows = the row count of the verify graphs (a draft has up to rows - 1 tokens), ngram = the lookup length, tokens = the prompt, first = the logits of the prompt's last
  *  token (from the prefill), stop = the stop tokens, max = maxNewTokens, signal = abort, start = performance.now() when the decode phase began (stats.decodeMs counts from it). */
-export interface SpeculativeRun { rows: number; ngram: number; tokens: number[]; first: Half; stop: Set<number>; max: number; signal?: AbortSignal; start: number }
+export interface SpeculativeRun { rows: number; ngram: number; tokens: number[]; first: Half; stop: Set<number>; max: number; signal?: AbortSignal; start: number;
+  /** token ids that are never drafted (NgramIndex `excluded`; Qwen3.5: the image / video placeholder ids), default none */
+  excluded?: ReadonlySet<number> }
 
 /** The decode loop of speculative decoding. Every round: the draft of the n-gram index (up to rows - 1 tokens, never more than the answer may still grow or the cache can take), one verify pass, then the
  *  tokens are drawn row by row with the normal sampler (greedy = argmax) and compared with the draft: a draw that equals the draft token is accepted and the next row is looked at, the first one that does not (or
@@ -106,7 +118,7 @@ export interface SpeculativeRun { rows: number; ngram: number; tokens: number[];
 export async function* speculativeLoop(host: SpeculativeHost, run: SpeculativeRun): AsyncGenerator<number> {
   const { rows: verifyRows, ngram, tokens, first, stop, max, signal, start } = run;
   if (max < 1) return;
-  const { vocab, stride, stats } = host, index = new NgramIndex(ngram);
+  const { vocab, stride, stats } = host, index = new NgramIndex(ngram, run.excluded ?? null);
   for (const t of tokens) index.push(t);
   const record = (passMs: number, samplingMs: number, emitted: number) => {
     stats.stepMs.push(passMs);

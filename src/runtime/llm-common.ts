@@ -63,6 +63,8 @@ export interface Stats {
   specActive?: boolean; specNote?: string; specRows?: number;
   /** what generate() itself had to build for the option: specBuildMs (0 when the verify graphs were prepared before, specPrepared true) and specBuild = every step { name, ms } (graph builds, tensors, table upload) */
   specPrepared?: boolean; specBuildMs?: number; specBuild?: { name: string; ms: number }[]; specRounds?: number; specDrafted?: number; specAccepted?: number; specPlainSteps?: number; tokensPerRound?: number;
+  /** Qwen3.5: the verify rounds that accepted fewer rows than they fed and therefore ran their pass a second time (the Gated DeltaNet states cannot be rolled back); 0 when every round took all its rows */
+  specReruns?: number;
   imageTokens?: number; visionMs?: number; visionBuildMs?: number;   // Qwen3.5 with images: image tokens in the prompt, time of the image tower (inside prefillMs), time spent building the graphs of a grid preset on its first use (inside prefillMs, not in visionMs)
 }
 export const emptyStats = (): Stats => ({ loadMs: 0, buildMs: 0, weightsMs: 0, prefillMs: 0, prefillChunks: 0, promptTokens: 0, decodeSteps: 0, decodeMs: 0, tpotMs: 0, stepMs: [], steps: [], flushes: 0, prefillPlan: [], graphBuilds: [] });

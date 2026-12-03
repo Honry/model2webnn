@@ -67,6 +67,9 @@ def build():
                      for b, fl, v in ((0, 0, 4), (20, 0, 4), (21, 1, 3), (16, 2, 2), (3, 0, 1), (22, 1, 3))]
     out["partial_flush"] = [{"base": b, "count": n, "rows_to_keep": f(protocol.flush_selectors(P, R, b, count=n)[0]),
                              "row_selector_ones": np.argwhere(protocol.flush_selectors(P, R, b, count=n)[1].reshape(P, R) == 1).tolist()} for b, n in ((20, 3), (21, 1), (8, 4))]
+    # Qwen3.5 verify blocks: the controls of the Gated DeltaNet layers (valid rows of a pass of C rows)
+    out["verify_controls"] = [{"C": c, "valid": v, "valid_mask": f(protocol.verify_controls(c, v)["valid_mask"]), "conv_select_ones": np.argwhere(protocol.verify_controls(c, v)["conv_select"][..., 0] == 1).tolist()}
+                              for c, v in ((4, 4), (4, 1), (4, 3), (8, 8), (8, 5), (8, 1))]
     out["lookup"] = [{"history": h, "ngram": n, "max_draft": k, "draft": protocol.lookup_draft(h, n, k)}
                      for h, n, k in (([1, 2, 3, 9, 1, 2, 3, 7, 8, 5, 1, 2, 3], 3, 4), ([1, 2, 3, 9, 1, 2, 3, 7, 8, 5, 1, 2, 3], 2, 8), ([1, 2, 3, 4], 3, 4), ([5, 6, 7, 5, 6, 7], 3, 8),
                                      ([4, 4, 4, 4, 4], 3, 8), ([1, 2], 3, 4), ([9, 8, 9, 8, 9], 2, 0), ([1, 2, 1, 2, 3, 1, 2], 2, 3))]

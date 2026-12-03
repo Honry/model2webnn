@@ -263,9 +263,11 @@ describe('speculative decoding is ignored where it does not apply', () => {
     for (const dir of ['tiny-qwen35-package', 'tiny-window-package']) {
       installMockBuilder();
       const context = new MockContext(), source = sourceOf(new URL(`../../tests/golden/${dir}/`, import.meta.url), dir);
-      const llm: any = dir.includes('qwen35') ? await Qwen35LLM.load(source, { context, cache: false, blocksPerGraph: 1 }) : await LLM.load(source, { context, cache: false, chunkSize: 16 });
+      // Qwen3.5 supports the option since phase 3 (llm-qwen35.speculative.test.ts): without verify graphs in its plan it ignores it like the others
+      const bare: PackageSource = { ...source, text: async (p) => { const t = await source.text(p); if (p !== 'plan.json' || !dir.includes('qwen35')) return t; const plan = JSON.parse(t); delete plan.speculative; for (const g of Object.values<any>(plan.graphs)) delete g.verify; return JSON.stringify(plan); } };
+      const llm: any = dir.includes('qwen35') ? await Qwen35LLM.load(bare, { context, cache: false, blocksPerGraph: 1 }) : await LLM.load(source, { context, cache: false, chunkSize: 16 });
       expect(llm.speculativeSupport().supported).toBe(false);
-      await ignored(llm, context, dir.includes('qwen35') ? /not available for Qwen3.5/ : /no verify graphs/);
+      await ignored(llm, context, /no verify graphs/);
     }
   });
 
@@ -464,8 +466,8 @@ describe('prepareSpeculative: build exactly the verify graphs that are dispatche
     const counter = countBuilds();   // after the loads (every load installs a fresh mock builder)
     expect(await onehot.llm.prepareSpeculative()).toEqual({ supported: false, reason: expect.stringMatching(/staged KV protocol/), cached: false, buildMs: 0, graphs: [] });
     expect((await window.prepareSpeculative()).reason).toMatch(/no verify graphs/);
-    expect(await qwen.prepareSpeculative()).toMatchObject({ supported: false, reason: expect.stringMatching(/Qwen3.5/), buildMs: 0, graphs: [] });
     expect(counter.builds).toBe(0);
+    expect((await qwen.prepareSpeculative()).supported).toBe(true);   // the tiny Qwen3.5 package has verify graphs since phase 3 (its own tests: llm-qwen35.speculative.test.ts)
     expect((await gemma.prepareSpeculative()).supported).toBe(true);   // the tiny Gemma 4 package has verify graphs since phase 2 (its own tests: llm-gemma4.speculative.test.ts)
   });
 
