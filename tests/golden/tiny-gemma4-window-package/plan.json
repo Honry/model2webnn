@@ -119,6 +119,7 @@
  "graphs": {
   "staged-r8-float32": {
    "lm_head": "graphs/staged-r8-float32/lm_head.json",
+   "lm_head_input": "graphs/staged-r8-float32/lm_head_input.json",
    "decode": {
     "64": {
      "head": "graphs/staged-r8-float32/decode_head_L64.json",
@@ -270,6 +271,7 @@
   },
   "staged-r8-float16": {
    "lm_head": "graphs/staged-r8-float16/lm_head.json",
+   "lm_head_input": "graphs/staged-r8-float16/lm_head_input.json",
    "decode": {
     "64": {
      "head": "graphs/staged-r8-float16/decode_head_L64.json",

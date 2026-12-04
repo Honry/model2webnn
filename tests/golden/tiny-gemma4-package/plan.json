@@ -152,6 +152,7 @@
  "graphs": {
   "staged-r8-float32": {
    "lm_head": "graphs/staged-r8-float32/lm_head.json",
+   "lm_head_input": "graphs/staged-r8-float32/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/staged-r8-float32/decode_head_L128.json",
@@ -261,7 +262,8 @@
        "sliding_attention_shared": "graphs/staged-r8-float32/verify_block_sliding_attention_shared_L128_C4.json"
       },
       "tail": "graphs/staged-r8-float32/verify_tail_C4.json",
-      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C4.json"
+      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C4.json",
+      "lm_head_input": "graphs/staged-r8-float32/verify_lm_head_input_C4.json"
      },
      "8": {
       "head": "graphs/staged-r8-float32/verify_head_L128_C8.json",
@@ -272,13 +274,15 @@
        "sliding_attention_shared": "graphs/staged-r8-float32/verify_block_sliding_attention_shared_L128_C8.json"
       },
       "tail": "graphs/staged-r8-float32/verify_tail_C8.json",
-      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C8.json"
+      "lm_head": "graphs/staged-r8-float32/verify_lm_head_C8.json",
+      "lm_head_input": "graphs/staged-r8-float32/verify_lm_head_input_C8.json"
      }
     }
    }
   },
   "staged-r8-float16": {
    "lm_head": "graphs/staged-r8-float16/lm_head.json",
+   "lm_head_input": "graphs/staged-r8-float16/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/staged-r8-float16/decode_head_L128.json",
@@ -388,7 +392,8 @@
        "sliding_attention_shared": "graphs/staged-r8-float16/verify_block_sliding_attention_shared_L128_C4.json"
       },
       "tail": "graphs/staged-r8-float16/verify_tail_C4.json",
-      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C4.json"
+      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C4.json",
+      "lm_head_input": "graphs/staged-r8-float16/verify_lm_head_input_C4.json"
      },
      "8": {
       "head": "graphs/staged-r8-float16/verify_head_L128_C8.json",
@@ -399,13 +404,15 @@
        "sliding_attention_shared": "graphs/staged-r8-float16/verify_block_sliding_attention_shared_L128_C8.json"
       },
       "tail": "graphs/staged-r8-float16/verify_tail_C8.json",
-      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C8.json"
+      "lm_head": "graphs/staged-r8-float16/verify_lm_head_C8.json",
+      "lm_head_input": "graphs/staged-r8-float16/verify_lm_head_input_C8.json"
      }
     }
    }
   },
   "onehot-float32": {
    "lm_head": "graphs/onehot-float32/lm_head.json",
+   "lm_head_input": "graphs/onehot-float32/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/onehot-float32/decode_head_L128.json",
@@ -503,6 +510,7 @@
   },
   "onehot-float16": {
    "lm_head": "graphs/onehot-float16/lm_head.json",
+   "lm_head_input": "graphs/onehot-float16/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/onehot-float16/decode_head_L128.json",
@@ -600,6 +608,7 @@
   },
   "tensorScatter-float32": {
    "lm_head": "graphs/tensorScatter-float32/lm_head.json",
+   "lm_head_input": "graphs/tensorScatter-float32/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/tensorScatter-float32/decode_head_L128.json",
@@ -697,6 +706,7 @@
   },
   "tensorScatter-float16": {
    "lm_head": "graphs/tensorScatter-float16/lm_head.json",
+   "lm_head_input": "graphs/tensorScatter-float16/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/tensorScatter-float16/decode_head_L128.json",
@@ -794,6 +804,7 @@
   },
   "scatterND-float32": {
    "lm_head": "graphs/scatterND-float32/lm_head.json",
+   "lm_head_input": "graphs/scatterND-float32/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/scatterND-float32/decode_head_L128.json",
@@ -891,6 +902,7 @@
   },
   "scatterND-float16": {
    "lm_head": "graphs/scatterND-float16/lm_head.json",
+   "lm_head_input": "graphs/scatterND-float16/lm_head_input.json",
    "decode": {
     "128": {
      "head": "graphs/scatterND-float16/decode_head_L128.json",

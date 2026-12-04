@@ -64,6 +64,7 @@
         "required": ["lm_head", "decode", "prefill"],
         "properties": {
           "lm_head": { "type": "string" },
+          "lm_head_input": { "type": "string", "description": "Gemma 4 and Qwen3.5 (decode lm_head of 1 row): the same graph with the output table as graph INPUTS (lm_head_weight_<i> / lm_head_scale_<i>, role weight; the same parts, names, shapes and data types as the constants of lm_head) instead of baked constants. The runtime's session option lmHead 'input' uploads the table once as device tensors and binds the same tensors to this graph and to the verify lm_head_input graphs: one copy of the table instead of one baked into every lm_head graph. Absent in packages built before; the runtime then keeps the constant form" },
           "decode": {
             "type": "object",
             "description": "max length -> graphs (flush: staged only)",
@@ -111,7 +112,7 @@
                   "head": { "type": "string" }, "block": { "type": "string" }, "tail": { "type": "string" }, "lm_head": { "type": "string" },
                   "blocks": { "type": "object", "description": "Gemma 4 and Qwen3.5 (instead of `block`): attention kind (Gemma 4: sliding_attention_own / sliding_attention_shared / full_attention_own / full_attention_shared; Qwen3.5: linear_attention / full_attention; the kinds of decode.blocks) -> verify block graph; a shared kind reads its producer's main cache and its staging buffer after the producer's update. lm_head is independent of the max length (the same file for every length)", "additionalProperties": { "type": "string" } },
                   "linear_core": { "enum": ["unrolled", "chunk"], "description": "Qwen3.5: the recurrence inside the Gated DeltaNet verify blocks (and head) of this row count: C decode steps in the graph (unrolled) or the prefill sub-chunk core on 16 padded rows (chunk). Informational: the graphs are what they are" },
-                  "lm_head_input": { "type": "string", "description": "experiment: the same lm_head of C rows with lm_head_weight / lm_head_scale (/ lm_head_zero_point) as graph INPUTS instead of baked constants (the runtime uploads the table once)" },
+                  "lm_head_input": { "type": "string", "description": "the same lm_head of C rows with lm_head_weight / lm_head_scale (/ lm_head_zero_point; Gemma 4 and Qwen3.5: lm_head_weight_<i> / lm_head_scale_<i>) as graph INPUTS instead of baked constants. Gemma 4 / Qwen3.5: used with the session option lmHead 'input' together with the variant's decode lm_head_input (one shared set of device tensors); Qwen3-like: an experiment of the verify pass only (the runtime uploads the table once)" },
                   "block_groups": { "type": "object", "description": "number of blocks -> graph with that many verify blocks", "additionalProperties": { "type": "string" } }
                 }
               }

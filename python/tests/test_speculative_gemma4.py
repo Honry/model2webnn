@@ -40,10 +40,11 @@ def test_the_tiny_package_has_verify_graphs_for_its_staged_variants():
         by_rows = PLAN["graphs"][variant]["verify"][str(MAX_LENGTH)]
         assert sorted(by_rows) == ["4", "8"]
         for C_, entry in by_rows.items():
-            assert set(entry) == {"head", "blocks", "tail", "lm_head"}   # blocks (kind -> graph) in place of block / block_groups; no lm_head_input experiment
+            assert set(entry) == {"head", "blocks", "tail", "lm_head", "lm_head_input"}   # blocks (kind -> graph) in place of block / block_groups; lm_head_input: the table as graph inputs (session option lmHead 'input')
             assert sorted(entry["blocks"]) == kinds   # the kinds exactly as the decode plan names them
             assert all((GOLDEN / path).exists() for path in [entry["head"], entry["tail"], entry["lm_head"], *entry["blocks"].values()])
             assert entry["lm_head"] == f"graphs/{variant}/verify_lm_head_C{C_}.json"   # per variant and C, the same file for every cache length
+            assert entry["lm_head_input"] == f"graphs/{variant}/verify_lm_head_input_C{C_}.json" and (GOLDEN / entry["lm_head_input"]).exists()
 
 
 def test_verify_graph_shapes_and_interfaces():
@@ -165,7 +166,7 @@ def test_rebuild_graphs_adds_keeps_and_removes_the_verify_graphs_without_touchin
     plan = json.loads((rebuildable / "plan.json").read_text(encoding="utf-8"))
     assert plan["speculative"]["verify_rows"] == [4, 8] and plan["speculative"]["variants"] == STAGED
     assert plan == PLAN   # the same plan (and so the same files) as the committed golden package
-    assert len(list((rebuildable / "graphs").rglob("verify_*"))) == 2 * 2 * (1 + 4 + 1 + 1)   # per staged variant and C: head, 4 kinds, tail, lm_head
+    assert len(list((rebuildable / "graphs").rglob("verify_*"))) == 2 * 2 * (1 + 4 + 1 + 1 + 1)   # per staged variant and C: head, 4 kinds, tail, lm_head, lm_head_input
     assert cli.main(["rebuild-graphs", str(rebuildable), "--blocks-per-graph", "1", "2"]) == 0   # not given: keep the verify graphs the package has
     assert json.loads((rebuildable / "plan.json").read_text(encoding="utf-8"))["speculative"]["verify_rows"] == [4, 8]
     assert weight_digests(rebuildable) == weights

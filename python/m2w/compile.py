@@ -239,21 +239,23 @@ def write_graphs(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants,
 
 def write_verify_graphs_gemma4(spec: arch.ModelSpec, vopt: D.GraphOptions, table: dict, emit, max_lengths, verify_rows, block_kinds) -> None:
     """table["verify"][max length][C] = the verify graphs of C rows of a Gemma 4 variant (speculative decoding, docs/models/speculative-decoding.md): head / blocks (attention kind -> graph, the kinds of the
-    decode plan: one per kind that occurs in layers 1..) / tail (ALL C rows) / lm_head (C rows, the 4 table parts of the decode lm_head as externals, independent of the cache length): the graphs of a decode
+    decode plan: one per kind that occurs in layers 1..) / tail (ALL C rows) / lm_head (C rows, the 4 table parts of the decode lm_head as externals, independent of the cache length) / lm_head_input (the same with the table parts as graph inputs): the graphs of a decode
     step with S = C rows, a read-only main cache and the rows written into the staging buffer (GraphOptions.staged_verify); a layer that shares K / V reads its producer's main cache and staging buffer."""
     vopt = D.with_options(vopt, staged_verify=True)
     lm_heads = {C: emit(G.build_lm_head_graph(spec, vopt, rows=C, name=f"verify_lm_head_C{C}")) for C in verify_rows}
+    lm_heads_input = {C: emit(G.build_lm_head_graph(spec, vopt, rows=C, weight_mode="input", name=f"verify_lm_head_input_C{C}")) for C in verify_rows}   # the table as graph inputs (session option lmHead 'input': one shared set of device tensors, no baked copy)
     table["verify"] = {}
     for L in max_lengths:
         past = L - 1
         table["verify"][str(L)] = {str(C): {
             "head": emit(G.build_head_graph(spec, vopt, seq=C, past_len=past, name=f"verify_head_L{L}_C{C}")),
             "blocks": {k: emit(G.build_block_graph(spec, vopt, k, seq=C, past_len=past, name=f"verify_block_{k}_L{L}_C{C}")) for k in block_kinds},
-            "tail": emit(G.build_tail_graph(spec, vopt, seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C]} for C in verify_rows}
+            "tail": emit(G.build_tail_graph(spec, vopt, seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C], "lm_head_input": lm_heads_input[C]} for C in verify_rows}
 
 
 def write_graphs_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph=(1,), spec_verify_rows=()) -> dict:
-    """The graphs of a Gemma-4-style model, per variant: head, one block per attention kind of layers 1.., tail, flush per layer type (own K / V), lm_head;
+    """The graphs of a Gemma-4-style model, per variant: head, one block per attention kind of layers 1.., tail, flush per layer type (own K / V), lm_head (+ lm_head_input: the same graph with the output table as graph INPUTS,
+    session option lmHead 'input' of the runtime: one set of device tensors for the decode and the verify lm_head instead of a baked copy in each);
     decode only: for every K > 1 of blocks_per_graph the block groups (decode.block_groups[K] = the schedule of the N - 1 blocks, one graph per distinct sequence of kinds);
     `spec_verify_rows` (speculative decoding): also the verify graphs of C rows for the staged variants with staging_rows >= max(C) (table["verify"], write_verify_graphs_gemma4)."""
     block_kinds = sorted({spec.layer_kind(i) for i in range(1, spec.num_layers)})
@@ -273,7 +275,7 @@ def write_graphs_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
             serialize.dump(graph, gdir / f"{graph.name}.json")
             return f"graphs/{variant['id']}/{graph.name}.json"
 
-        table: dict = {"lm_head": emit(G.build_lm_head_graph(spec, vopt)), "decode": {}, "prefill": {}}
+        table: dict = {"lm_head": emit(G.build_lm_head_graph(spec, vopt)), "lm_head_input": emit(G.build_lm_head_graph(spec, vopt, weight_mode="input", name="lm_head_input")), "decode": {}, "prefill": {}}   # lm_head_input: the same graph with the table as inputs (session option lmHead 'input')
         for L in max_lengths:
             past = L - 1
             table["decode"][str(L)] = {
@@ -400,23 +402,24 @@ def build_plan_gemma4(spec: arch.ModelSpec, opt: D.GraphOptions, variants, graph
 
 def write_verify_graphs_qwen35(spec: arch.ModelSpec, vopt: D.GraphOptions, table: dict, emit, max_lengths, verify_rows, block_kinds) -> None:
     """table["verify"][max length][C] = the verify graphs of C rows of a Qwen3.5 variant (speculative decoding, docs/models/speculative-decoding.md): head (layer 0 is a linear layer) / blocks (kind -> graph, the kinds of
-    the decode plan: linear_attention / full_attention) / tail (ALL C rows) / lm_head (C rows, the parts of the decode lm_head as externals, independent of the cache length) / linear_core (the recurrence of the
+    the decode plan: linear_attention / full_attention) / tail (ALL C rows) / lm_head (C rows, the parts of the decode lm_head as externals, independent of the cache length) / lm_head_input (the same with the table parts as graph inputs) / linear_core (the recurrence of the
     linear blocks of this C). Single blocks only. A full attention block is the staged verify block of the other families (read-only main cache, the rows go into the staging buffer); a linear block carries
     the two controls valid_mask [1,1,C,1] / conv_select [1,3,C+3,1] and gives the states after the FIRST k valid rows (all C: the states after the pass), so that a pass can be repeated with fewer rows."""
     vopts = {C: D.with_options(vopt, staged_verify=True, verify_linear=Q.verify_linear_core(C)) for C in verify_rows}
     lm_heads = {C: emit(Q.build_lm_head_graph(spec, vopts[C], rows=C, name=f"verify_lm_head_C{C}")) for C in verify_rows}
+    lm_heads_input = {C: emit(Q.build_lm_head_graph(spec, vopts[C], rows=C, weight_mode="input", name=f"verify_lm_head_input_C{C}")) for C in verify_rows}   # the table as graph inputs (session option lmHead 'input')
     table["verify"] = {}
     for L in max_lengths:
         past = L - 1
         table["verify"][str(L)] = {str(C): {
             "head": emit(Q.build_head_graph(spec, vopts[C], seq=C, past_len=past, name=f"verify_head_L{L}_C{C}")),
             "blocks": {k: emit(Q.build_block_graph(spec, vopts[C], k, seq=C, past_len=past, name=f"verify_block_{k}_L{L}_C{C}")) for k in block_kinds},
-            "tail": emit(Q.build_tail_graph(spec, vopts[C], seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C], "linear_core": vopts[C].verify_linear} for C in verify_rows}
+            "tail": emit(Q.build_tail_graph(spec, vopts[C], seq=C, name=f"verify_tail_C{C}", all_rows=True)), "lm_head": lm_heads[C], "lm_head_input": lm_heads_input[C], "linear_core": vopts[C].verify_linear} for C in verify_rows}
 
 
 def write_graphs_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, variants, max_lengths, chunks, blocks_per_graph=(1,), spec_verify_rows=()) -> dict:
     """The graphs of a Qwen3.5-style hybrid model, per variant: head, one block per kind of attention half (linear_attention | full_attention) of layers 1.., tail, one flush (the full
-    attention layers' caches), lm_head; decode only: for every K > 1 of blocks_per_graph the block groups (decode.block_groups[K] = the schedule of the N - 1 blocks, one graph per distinct
+    attention layers' caches), lm_head (+ lm_head_input: the table as graph inputs, see write_graphs_gemma4); decode only: for every K > 1 of blocks_per_graph the block groups (decode.block_groups[K] = the schedule of the N - 1 blocks, one graph per distinct
     sequence of kinds); `spec_verify_rows` (speculative decoding): also the verify graphs of C rows for the staged variants with staging_rows >= max(C) (table["verify"], write_verify_graphs_qwen35)."""
     bad = [C for C in chunks if C % Q.SUB_CHUNK]
     if bad:
@@ -434,7 +437,7 @@ def write_graphs_qwen35(spec: arch.ModelSpec, opt: D.GraphOptions, out: Path, va
             serialize.dump(graph, gdir / f"{graph.name}.json")
             return f"graphs/{variant['id']}/{graph.name}.json"
 
-        table: dict = {"lm_head": emit(Q.build_lm_head_graph(spec, vopt)), "decode": {}, "prefill": {}}
+        table: dict = {"lm_head": emit(Q.build_lm_head_graph(spec, vopt)), "lm_head_input": emit(Q.build_lm_head_graph(spec, vopt, weight_mode="input", name="lm_head_input")), "decode": {}, "prefill": {}}   # lm_head_input: the same graph with the table as inputs (session option lmHead 'input')
         for L in max_lengths:
             past = L - 1
             table["decode"][str(L)] = {

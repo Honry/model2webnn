@@ -108,6 +108,11 @@
    "sha256": "08ae9cdc8067781761eb06a18ee5b7e9c6201d45dac84114ac2cae18af7a5480"
   },
   {
+   "path": "graphs/onehot-float16/lm_head_input.json",
+   "bytes": 1152,
+   "sha256": "a7d0a61cc1179eeed64f7c7685b8aba8895d30bb03a0f1879e5b2214bb9f4211"
+  },
+  {
    "path": "graphs/onehot-float16/prefill_block_full_attention_own_L128_C16.json",
    "bytes": 15927,
    "sha256": "e541576e278d47bde9d2223745f54d4ee3c9ac7b2d2e1def96671a16c488cbb7"
@@ -236,6 +241,11 @@
    "path": "graphs/onehot-float32/lm_head.json",
    "bytes": 1371,
    "sha256": "ba611f5c085ae4001bb344631deee8b82aab56a7b81f1e2eee16677eb58f1b23"
+  },
+  {
+   "path": "graphs/onehot-float32/lm_head_input.json",
+   "bytes": 1380,
+   "sha256": "7a62109cddeb63d910801604c1b32f2959b19c753461e20a97725391fc4b7625"
   },
   {
    "path": "graphs/onehot-float32/prefill_block_full_attention_own_L128_C16.json",
@@ -368,6 +378,11 @@
    "sha256": "08ae9cdc8067781761eb06a18ee5b7e9c6201d45dac84114ac2cae18af7a5480"
   },
   {
+   "path": "graphs/scatterND-float16/lm_head_input.json",
+   "bytes": 1152,
+   "sha256": "a7d0a61cc1179eeed64f7c7685b8aba8895d30bb03a0f1879e5b2214bb9f4211"
+  },
+  {
    "path": "graphs/scatterND-float16/prefill_block_full_attention_own_L128_C16.json",
    "bytes": 15439,
    "sha256": "145707dff37051e6bc55ffd72eb4d55cf359ce7d8f48a45e299a53fc1b69e37c"
@@ -496,6 +511,11 @@
    "path": "graphs/scatterND-float32/lm_head.json",
    "bytes": 1371,
    "sha256": "ba611f5c085ae4001bb344631deee8b82aab56a7b81f1e2eee16677eb58f1b23"
+  },
+  {
+   "path": "graphs/scatterND-float32/lm_head_input.json",
+   "bytes": 1380,
+   "sha256": "7a62109cddeb63d910801604c1b32f2959b19c753461e20a97725391fc4b7625"
   },
   {
    "path": "graphs/scatterND-float32/prefill_block_full_attention_own_L128_C16.json",
@@ -638,6 +658,11 @@
    "sha256": "08ae9cdc8067781761eb06a18ee5b7e9c6201d45dac84114ac2cae18af7a5480"
   },
   {
+   "path": "graphs/staged-r8-float16/lm_head_input.json",
+   "bytes": 1152,
+   "sha256": "a7d0a61cc1179eeed64f7c7685b8aba8895d30bb03a0f1879e5b2214bb9f4211"
+  },
+  {
    "path": "graphs/staged-r8-float16/prefill_block_full_attention_own_L128_C16.json",
    "bytes": 15927,
    "sha256": "e541576e278d47bde9d2223745f54d4ee3c9ac7b2d2e1def96671a16c488cbb7"
@@ -758,6 +783,16 @@
    "sha256": "2ea35200368f33c17804156b3649f1c421f0ff59cfec8608a72f6cab733ba509"
   },
   {
+   "path": "graphs/staged-r8-float16/verify_lm_head_input_C4.json",
+   "bytes": 1162,
+   "sha256": "6332c23fa3c56b0fcbef763668f07722fc5ccf167f7edc65196e7e914deeb5ce"
+  },
+  {
+   "path": "graphs/staged-r8-float16/verify_lm_head_input_C8.json",
+   "bytes": 1162,
+   "sha256": "1cbb463915c1d6d1357779cf00aa93db2da8657df79957a3b5ce2c95a53a3381"
+  },
+  {
    "path": "graphs/staged-r8-float16/verify_tail_C4.json",
    "bytes": 7776,
    "sha256": "d169050299dbbb40196214f13fc28d3dd25fac33c82ab15b798231226f165307"
@@ -846,6 +881,11 @@
    "path": "graphs/staged-r8-float32/lm_head.json",
    "bytes": 1371,
    "sha256": "ba611f5c085ae4001bb344631deee8b82aab56a7b81f1e2eee16677eb58f1b23"
+  },
+  {
+   "path": "graphs/staged-r8-float32/lm_head_input.json",
+   "bytes": 1380,
+   "sha256": "7a62109cddeb63d910801604c1b32f2959b19c753461e20a97725391fc4b7625"
   },
   {
    "path": "graphs/staged-r8-float32/prefill_block_full_attention_own_L128_C16.json",
@@ -968,6 +1008,16 @@
    "sha256": "c74aecb2cb6480bb342c073b4b8f283b645bf2618993afc0359fee1b3962e01f"
   },
   {
+   "path": "graphs/staged-r8-float32/verify_lm_head_input_C4.json",
+   "bytes": 1390,
+   "sha256": "89cb2fa1afbd30cdd76a77af374c756daa97870f954898424896f5cc9bc53791"
+  },
+  {
+   "path": "graphs/staged-r8-float32/verify_lm_head_input_C8.json",
+   "bytes": 1390,
+   "sha256": "0fbc412224980b0b944b0723ee5a663ef7cc811523815fb241c4eb41c6edae81"
+  },
+  {
    "path": "graphs/staged-r8-float32/verify_tail_C4.json",
    "bytes": 8769,
    "sha256": "c12b63e6897b871009f938170cac949066c446be137ac1a39425bac69fd743ea"
@@ -1046,6 +1096,11 @@
    "path": "graphs/tensorScatter-float16/lm_head.json",
    "bytes": 1143,
    "sha256": "08ae9cdc8067781761eb06a18ee5b7e9c6201d45dac84114ac2cae18af7a5480"
+  },
+  {
+   "path": "graphs/tensorScatter-float16/lm_head_input.json",
+   "bytes": 1152,
+   "sha256": "a7d0a61cc1179eeed64f7c7685b8aba8895d30bb03a0f1879e5b2214bb9f4211"
   },
   {
    "path": "graphs/tensorScatter-float16/prefill_block_full_attention_own_L128_C16.json",
@@ -1178,6 +1233,11 @@
    "sha256": "ba611f5c085ae4001bb344631deee8b82aab56a7b81f1e2eee16677eb58f1b23"
   },
   {
+   "path": "graphs/tensorScatter-float32/lm_head_input.json",
+   "bytes": 1380,
+   "sha256": "7a62109cddeb63d910801604c1b32f2959b19c753461e20a97725391fc4b7625"
+  },
+  {
    "path": "graphs/tensorScatter-float32/prefill_block_full_attention_own_L128_C16.json",
    "bytes": 17691,
    "sha256": "38806f3fc31a81fc569faeb379850070c85c7f3db1654c2731b222d22cb49828"
@@ -1244,8 +1304,8 @@
   },
   {
    "path": "plan.json",
-   "bytes": 39866,
-   "sha256": "da39e0e64504cb2ef20868e2a8fb36340b85d450339adec4e414a2674fcdaaa0"
+   "bytes": 40724,
+   "sha256": "ac238b4782b8189601bd266fbeedd2dc3d0cfb28c46c314ddd8193314175714e"
   },
   {
    "path": "weights/embed.safetensors",
