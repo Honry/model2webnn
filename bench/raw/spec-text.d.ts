@@ -19,3 +19,6 @@ export declare const specReadyText: (ms: number) => string;
 export declare const specSetupTip: (result: { buildMs?: number; graphs?: { name: string; ms: number }[] } | null | undefined, options?: SpecBuildOptions) => string;
 export declare const specPreparedLog: (result: { buildMs?: number; graphs?: { name: string; ms: number }[] } | null | undefined, options?: SpecBuildOptions) => string;
 export declare function runSpecPrep(options?: { prepare?: (options: { signal?: AbortSignal; onProgress: (event: any) => void }) => Promise<unknown>; signal?: AbortSignal; onStep?: (step: ReturnType<typeof specPrepStep>) => void }): Promise<{ status: 'ready' | 'cancelled' | 'unavailable'; result?: any }>;
+export declare const LMHEAD_IGNORED: string;
+export declare function parseLmHead(get: (name: string) => string | null | undefined, supported?: boolean): { asked: boolean; usable: boolean; option: 'input' | undefined; note: string };
+export declare function lmHeadSessionText(stats: { lmHead?: 'constant' | 'input'; lmHeadNote?: string; lmHeadUploadMs?: number } | null | undefined, seconds?: (ms: number) => string): string;

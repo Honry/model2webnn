@@ -31,6 +31,8 @@
 //   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; Qwen3, Aion, Gemma 4 and Qwen3.5 packages built with verify graphs, staged KV update, no window caches)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
 //   specRerun=full|linear   Qwen3.5 only: what a round that kept only part of its guesses runs again to rebuild the linear-attention states: full = the whole pass again (the default for now), linear = only the head and the
 //                           linear-attention layers, from what the first pass computed (cheaper; the default will become linear once it has been checked on the device); the other families ignore it
+//   lmHead=input   (experiment, URL only; Gemma 4 and Qwen3.5 packages built with lm_head_input graphs, else ignored with a note in the log) the model's output table is uploaded ONCE as device tensors and bound to the decode lm_head and to the speculative decoding
+//                  verify lm_head: one copy instead of two (the 8-row lm_head compiles without the table, so the set-up is shorter); default: the table is baked into each lm_head graph (constant). The memory hint of the max lengths follows.
 //   (experiments, URL only; the set-up and the answers use the same options)   specGrouped=0|1 (not given: the runtime default, today 0; 1 = the verify blocks compiled in groups)   specLmHead=input|constant (default constant)
 //   system=<text>   a system prompt for the whole conversation (packages with a chat format)   question=<text>   the message in the box   image=<url>   a picture attached to it (packages with an image tower)   detail=auto|low|high
 //   prompt=...  |  promptFile=long-prompt.txt&promptChars=N (the first N characters of a text file + an instruction)     autoRun|auto = 1 (load immediately, generate once, finish; otherwise the page waits for the "Load model" button)
@@ -40,7 +42,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=33";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=34";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -54,7 +56,7 @@ import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specReruns, specRerunCell, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=8";
+import { parseLmHead, parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specReruns, specRerunCell, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=9";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=15";
@@ -1080,7 +1082,7 @@ async function run() {
               chunkGiven: !!(query.get("prefillChunkSize") ?? query.get("chunk")), chunkSizes: urlSessionOptions.chunkSizes });
         const want = (select, value) => { if (value && [...select.options].some((option) => option.value === String(value))) select.value = value; };
         // every max length chip shows the memory it is expected to need (an estimate); the default is what the plan recommends (plan.recommended.max_length), else the first length; the URL maxLength wins
-        annotateLengths = () => annotateMaxLengths(maxLengthSelect, peek, peek.plan.vision && visionSetting() !== null, specMemoryOn());   // again whenever the speculative decoding switch / support changes
+        annotateLengths = () => annotateMaxLengths(maxLengthSelect, peek, peek.plan.vision && visionSetting() !== null, specMemoryOn(), parseLmHead((name) => query.get(name), true).asked ? "input" : undefined);   // again whenever the speculative decoding switch / support changes
         annotateLengths();
         want(maxLengthSelect, query.get("maxLength") ?? peek.plan.recommended?.max_length); maxLengthSelect.dispatchEvent(new Event("change"));
         if (query.get("maxLength") && maxLengthSelect.value !== query.get("maxLength")) {   // the package only has the lengths it was compiled with: say so instead of silently using another one
@@ -1775,8 +1777,9 @@ ${query.get("promptInstruction") ?? "Summarize the text above in two sentences."
         specPreparedFor = session;
         if (run.result.cached) { row.close(); return "ready"; }   // built earlier in this session: nothing to show (the first set-up time stays in Details)
         specSetup = run.result;
-        row.finish(specReadyText(run.result.buildMs)); showSpecSetup(run.result, buildOptions);
-        log("speculative_prepared", specPreparedLog(run.result, buildOptions), { build_ms: Math.round(run.result.buildMs), graphs: run.result.graphs, grouped: buildOptions.grouped, lm_head: buildOptions.lmHead, concurrency: buildOptions.concurrency });
+        const shown = { ...buildOptions, lmHead: run.result.lmHead ?? buildOptions.lmHead };   // what the runtime did (the session option lmHead=input shares the table; the verify build option specLmHead is the Qwen3-like experiment)
+        row.finish(specReadyText(run.result.buildMs)); showSpecSetup(run.result, shown);
+        log("speculative_prepared", specPreparedLog(run.result, shown), { build_ms: Math.round(run.result.buildMs), graphs: run.result.graphs, grouped: buildOptions.grouped, lm_head: shown.lmHead, concurrency: buildOptions.concurrency });
         return "ready";
     }
     // switching the option on with a loaded model: prepare now, as a pseudo generation (the Send button becomes Stop and cancels; Enter waits)

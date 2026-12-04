@@ -58,7 +58,7 @@ Build the graphs for an existing Gemma 4 package without touching its weights (t
 
     python -m m2w.cli rebuild-graphs <package> --spec-verify 4 8
 
-The memory cost is the extra lm_head: it bakes a private copy of the int8 embedding table (about the size of the decode lm_head's table, 0.7 GB for E4B) and is built on the first use of the option only. The page's memory estimate per max length adds it (derived from the package's embedding files) while the option is on and supported. While the verify graphs are being built (the preparation) the peak is higher than the steady state by more than the table copy, because the compiler needs its own working memory; on a machine with little free memory the preparation is where it fails first (the page then shows the error of the build).
+The memory cost is the extra lm_head: it bakes a private copy of the int8 embedding table (about the size of the decode lm_head's table, 0.7 GB for E4B) and is built on the first use of the option only. The session option `lmHead: 'input'` (below, "The output table as one set of device tensors") removes that copy. The page's memory estimate per max length adds it (derived from the package's embedding files) while the option is on and supported. While the verify graphs are being built (the preparation) the peak is higher than the steady state by more than the table copy, because the compiler needs its own working memory; on a machine with little free memory the preparation is where it fails first (the page then shows the error of the build).
 
 ### Qwen3.5
 
@@ -79,7 +79,7 @@ Only the states of the Gated DeltaNet layers depend on how many rows are valid. 
 
 * **Multimodal content is not in the text index.** The history the lookup searches is the prompt as the KV cache holds it, and the rows of pictures and videos are image-tower outputs, not words: a picture or a video gives no drafts, and a prompt that is mostly pictures has little to copy. Text around and after a picture is copied as usual (the rope delta of the picture is part of every row's position).
 * **Placeholders are never drafted.** A prompt with pictures or videos holds runs of the same placeholder id (`<|image_pad|>` / `<|video_pad|>`, one per image token) between the start / end markers. An n-gram of identical placeholders matches itself and its draft is always rejected, which would cost a pass for nothing. The runtime hands the shared `NgramIndex` the ids of the image, video, vision-start and vision-end tokens of the model: n-grams that contain one are never indexed or looked up, and a draft is cut before the first one. The other families pass no such set and behave as before.
-* **Memory.** The verify lm_head bakes its own copy of the int8 output table (the page's estimate adds it while the option is on and supported, derived from the package's embedding files). The linear states are not duplicated beyond what decode already holds (every state already has a spare). While the graphs are being built (the first use, or `prepareSpeculative`) the peak is higher than the steady state by more than the table copy (the compiler's own working memory); see Gemma 4 above.
+* **Memory.** The verify lm_head bakes its own copy of the int8 output table (the page's estimate adds it while the option is on and supported, derived from the package's embedding files). The linear states are not duplicated beyond what decode already holds (every state already has a spare). While the graphs are being built (the first use, or `prepareSpeculative`) the peak is higher than the steady state by more than the table copy (the compiler's own working memory); see Gemma 4 above. With the session option `lmHead: 'input'` there is no copy at all, see "The output table as one set of device tensors".
 * Snapshots of KV reuse (regenerate / edit) are taken during the prefill, from the committed state tensors, exactly as without the option; a pass never writes a tensor that a snapshot holds (the spare of a layer is never a frozen one).
 
 Everything that cannot run the option falls back to plain decoding without an error. `llm.speculativeSupport()` says beforehand whether the loaded session can use it and why not.
@@ -116,8 +116,8 @@ await llm.prepareSpeculative({ rows?: 8, grouped?: false, lmHead?: 'constant' | 
 * What costs what: every graph is a separate compile, and a group of several blocks compiles for much longer than the sum of its parts would suggest. Groups save dispatches per pass, but on the device tested the
   verify pass is not limited by dispatches, so single blocks (the default) give about the same speed for a fraction of the preparation time; `grouped: true` stays available. The lm_head of C rows is a graph of its own that bakes a PRIVATE COPY of the embedding table (~0.4 GB) as constants: WebNN constants cannot be shared
   between graphs, so this is device memory and compile time on top of the decode lm_head.
-* Experiments (off by default, compare on the device before using): `lmHead: 'input'` binds the embedding table to the verify lm_head as device tensors uploaded once (the package's `lm_head_input` graph)
-  instead of baking a copy into the graph: same memory for the table, no table in the compile; whether the NPU compiles and runs it as well as the constant form is not known. `concurrency` > 1 builds that many
+* Experiments (off by default, compare on the device before using): the BUILD option `lmHead: 'input'` of `prepareSpeculative` / the generate option (Qwen3-like runtime only, the page's `specLmHead=input`) binds the embedding table to the verify lm_head as device tensors uploaded once (the package's `lm_head_input` graph)
+  instead of baking a copy into the graph; the decode lm_head still bakes its own, so nothing is saved there (Gemma 4 and Qwen3.5 have the SESSION option `lmHead`, below, which does save the copy). `concurrency` > 1 builds that many
   graphs at the same time; it does not help on the NPU tested (the driver serialises the builds; nothing hangs), so the default is one at a time.
 
 * Stats, per generation (absent when the option was not given): `specActive`, `specNote` (why it was ignored), `specRows`, `specPrepared` (the graphs existed before this generation), `specBuildMs` / `specBuild` (what this generation had to build, see above), `specRounds` (verify passes), `specDrafted` / `specAccepted` (draft tokens
@@ -127,6 +127,24 @@ await llm.prepareSpeculative({ rows?: 8, grouped?: false, lmHead?: 'constant' | 
 * Tokens of a round are yielded together after the pass. `signal` is checked between rounds. A stop token inside an accepted run ends the answer at that token (the tokens after it are not yielded), and
   `maxNewTokens` cuts exactly.
 * KV reuse across turns is unchanged: the cache holds exactly the tokens that were fed (the accepted ones; rejected draft rows never count), so the next turn reuses them like after a plain answer.
+
+## The output table as one set of device tensors (session option `lmHead: 'input'`, Gemma 4 and Qwen3.5)
+
+WebNN constants cannot be shared between graphs, so with the default (`lmHead: 'constant'`) the decode lm_head and the verify lm_head each bake their own copy of the output table (int8 weight + a float16 scale per row; split into row blocks `lm_head_weight_<i>` /
+`lm_head_scale_<i>` below WebNN's tensor size limit): about 0.6 GB per copy for Gemma 4 and Qwen3.5. With `lmHead: 'input'` the table is **uploaded once as device tensors** and bound to BOTH graphs, which then have the table as graph inputs:
+
+* A session option (`SessionOptions.lmHead`, with `maxLength`, `variant` ...; `reconfigure` takes it too), default `'constant'` = exactly the behaviour and the graphs of before. On the chat page it is URL only (`lmHead=input`, an experiment, not a control).
+* The package carries the input form next to the constant one (additive, written by `m2w compile` / `rebuild-graphs`; the weights are not touched): `graphs.<variant>.lm_head_input` (the decode lm_head, 1 row, for every variant) and, with verify graphs,
+  `graphs.<variant>.verify.<max length>.<rows>.lm_head_input` next to `lm_head`. Same parts, names (`lm_head_weight_<i>` / `lm_head_scale_<i>`, role `weight`), shapes and data types as the constants of the constant graph; the rest of the graph is identical. A package built before has none.
+* At load the runtime uploads the table once (the host copy it keeps for the embedding of the prompt tokens stays), builds the DECODE lm_head from `lm_head_input` and binds the tensors at every dispatch; the constant decode lm_head is never built in this mode, so there is no baked copy at all, in the steady state and during the preparation.
+  The upload counts as weights time (`stats.weightsMs`, `stats.lmHeadUploadMs`). When speculative decoding prepares its verify lm_head it builds the C-row graph from the verify `lm_head_input` and binds the SAME tensors: no second upload, no second copy, and the C-row lm_head compiles without the table
+  (the preparation is shorter). `reconfigure` keeps the tensors while the next session reads the same split (the same variant family; another compute type can split the table differently and uploads its own set, releasing the old one), releases them when the next session is `'constant'`,
+  and `destroy()` releases them once.
+* Never an error: a package without the input graphs for the variant, or tensors that cannot be created, run `'constant'` with a `console.info` and `stats.lmHead: 'constant'` + `stats.lmHeadNote` (why). Input decode graph but no verify input graph: the verify lm_head bakes its own copy (note in `stats.lmHeadNote`).
+  `stats.lmHead` is `'input'` or `'constant'` (what is in effect), `stats.lmHeadUploadMs` the time of the upload. `prepareSpeculative` reports `lmHead` for the set it built.
+* The Qwen3-like runtime (Qwen3, Aion) ignores the option: its table is one part and the device check of the input form said no-go there; its `lmHead` BUILD option of the verify pass (above) is a separate experiment.
+* Memory hint: `expectedMemory({ ..., speculative: true, lmHead: 'input' })` adds nothing for the table copy when the package shares the table (`speculativeExtraBytes(plan, manifest, 'input')` = 0, `tableShared: true`); the table is counted once, in the weights. The page's tooltip says so (URL `lmHead=input`).
+* Same answers: the reference runners (`Gemma4Runner`, `Qwen35Runner`) are unchanged (the interpreter result is identical); `python/tests/test_lm_head_input_package.py` runs the input graphs of the package through the runners' own lm_head path and requires bit-identical logits.
 
 ## How the cache stays right
 

@@ -3,11 +3,11 @@
 // (generate takes the whole conversation: options.turns, the pictures of all its turns in options.images, a signal to stop).
 // What a package offers is fixed when it is compiled (max lengths, prefill chunks, graph variants = KV protocol x compute type x staging rows, blocks per graph): the page offers exactly that,
 // and a change of any session option rebuilds the graphs of the loaded model (LLM.reconfigure) while the weights stay on the device.
-import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversation, withoutPixels, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes } from "../../lib/runtime/index.js";
+import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversation, withoutPixels, tokenizerFromTransformersJs, kvBytes, expectedMemory, formatBytes, lmHeadInputSupport } from "../../lib/runtime/index.js";
 
 import { withTechnical, approxWords } from "./plain-text.js?v=8";
 import { alignGroups, usesConversation } from "./turn-script.js?v=7";
-import { specTurnText } from "./spec-text.js?v=8";
+import { specTurnText, parseLmHead, lmHeadSessionText } from "./spec-text.js?v=9";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);
@@ -25,14 +25,14 @@ export const clearPackageCache = (url) => new CachedSource(new UrlSource(url)).c
 
 const kvCacheMegabytes = (model, plan, maxLength) => kvBytes(model, plan, maxLength) / 2 ** 20;   // the runtime's formula (src/runtime/memory.ts): K + V, f16, double buffered, the layers that own a cache
 
-/** Mark every max length option with the memory it is expected to need (data-memory: "~5.1 GB") and a tooltip with the breakdown. An estimate, not a measurement: the browser hides the real RAM. `vision`: the image tower is loaded. `speculative`: speculative decoding is on and supported (adds the extra copy of the output table its checking pass keeps). */
-export function annotateMaxLengths(select, pkg, vision, speculative = false) {
+/** Mark every max length option with the memory it is expected to need (data-memory: "~5.1 GB") and a tooltip with the breakdown. An estimate, not a measurement: the browser hides the real RAM. `vision`: the image tower is loaded. `speculative`: speculative decoding is on and supported (adds the extra copy of the output table its checking pass keeps). `lmHead`: "input" when the page was opened with lmHead=input (experiment): a package that shares the output table between the decode step and the checking pass adds no copy. */
+export function annotateMaxLengths(select, pkg, vision, speculative = false, lmHead = undefined) {
     for (const option of select.options) {
-        const need = expectedMemory({ model: pkg.model, plan: pkg.plan, manifest: pkg.manifest, maxLength: +option.value, vision: !!vision && !!pkg.plan.vision, speculative: !!speculative });
-        const extra = need.speculativeBytes > 0;
+        const need = expectedMemory({ model: pkg.model, plan: pkg.plan, manifest: pkg.manifest, maxLength: +option.value, vision: !!vision && !!pkg.plan.vision, speculative: !!speculative, lmHead });
+        const extra = need.speculativeBytes > 0, shared = need.tableShared;   // shared: lmHead=input, the table is counted once (in the weights), speculative decoding adds none
         option.dataset.memory = `~${formatBytes(need.totalBytes)}`;
-        option.title = withTechnical(`A max length of ${need.maxLength} tokens (about ${approxWords(need.maxLength)} words) needs about ${formatBytes(need.totalBytes)} of memory in total${extra ? `, including ${formatBytes(need.speculativeBytes)} for speculative decoding (a second copy of the model's output table); the memory peaks higher for a moment while its graphs are prepared` : ""}. This is an estimate, not a measurement of your machine: pick what it can hold.`,
-            `device weights ${formatBytes(need.weightBytes)} + KV cache ${formatBytes(need.kvBytes)} + fixed overhead ${formatBytes(need.overheadBytes)} (browser, graph compiler, activations)${extra ? ` + speculative decoding: extra copy of the output table ${formatBytes(need.speculativeBytes)} (the verify pass bakes its own lm_head table)` : ""}; calibrated on measurements of one model, the browser hides the real RAM`);
+        option.title = withTechnical(`A max length of ${need.maxLength} tokens (about ${approxWords(need.maxLength)} words) needs about ${formatBytes(need.totalBytes)} of memory in total${extra ? `, including ${formatBytes(need.speculativeBytes)} for speculative decoding (a second copy of the model's output table); the memory peaks higher for a moment while its graphs are prepared` : shared ? ", with no extra copy of the model's output table for speculative decoding: it shares the one the decode step uses (lmHead=input)" : ""}. This is an estimate, not a measurement of your machine: pick what it can hold.`,
+            `device weights ${formatBytes(need.weightBytes)} + KV cache ${formatBytes(need.kvBytes)} + fixed overhead ${formatBytes(need.overheadBytes)} (browser, graph compiler, activations)${extra ? ` + speculative decoding: extra copy of the output table ${formatBytes(need.speculativeBytes)} (the verify pass bakes its own lm_head table)` : shared ? " + speculative decoding: 0 for the output table (lmHead=input: one set of device tensors bound to the decode and the verify lm_head, counted in the weights)" : ""}; calibrated on measurements of one model, the browser hides the real RAM`);
     }
 }
 
@@ -104,7 +104,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
     const tokenizer = await tokenizerFromTransformersJs(lib, pkg);
     log("tokenizer_loaded", "Tokenizer loaded (transformers.js, from the package)");
     const format = pkg.chatFormat, stop = new Set(pkg.model.eos_token_ids);
-    let llm = null, current = null;
+    let llm = null, current = null, lmHeadIgnoredLogged = false;
     // KV cache reuse across turns (docs/models/kv-reuse.md): the conversation is kept as the ids that were really fed (Conversation), so that every turn's prompt starts with what the KV cache holds and the runtime prefills only the new part.
     // `groups` is aligned 1:1 with the Conversation's turns: the page-turn ids each of them holds (a turn that was rendered from text together with its history holds all of them). The page's history continues the Conversation only
     // when it is exactly the first groups; a regenerate / edit of the last message pops the groups after it; anything else (dropped turns, a new chat, camera frames left out) renders the history from text once.
@@ -143,9 +143,12 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         const prefillBlocksPerGraph = options.prefillBlocksPerGraph || (blocksPerGraph === 1 || prefillGroups.includes(blocksPerGraph) ? blocksPerGraph : 1);
         const kvStyle = options.kvStyle, computeType = options.computeType, stagingRows = kvStyle === "staged" ? options.stagingRows : undefined;
         const kvInPlace = new URLSearchParams(location.search).get("kvInPlace") === "1";   // scatterND / tensorScatter write the cache into the same tensor that is the input (page option, fixed at load)
-        const key = [maxLength, chunkSizes.join("+"), blocksPerGraph, prefillBlocksPerGraph, kvStyle, stagingRows, computeType, kvInPlace].join("|");
+        // lmHead=input (experiment, URL only, fixed at load): the output table is uploaded once and shared by the decode and the verify lm_head (Gemma 4 / Qwen3.5 packages with lm_head_input graphs); anything else keeps the table baked into the graphs
+        const lmParam = parseLmHead((name) => new URLSearchParams(location.search).get(name), lmHeadInputSupport(pkg.plan).decode), lmHead = lmParam.option;
+        if (lmParam.note && !lmHeadIgnoredLogged) { lmHeadIgnoredLogged = true; log("lm_head_input_ignored", lmParam.note); }
+        const key = [maxLength, chunkSizes.join("+"), blocksPerGraph, prefillBlocksPerGraph, kvStyle, stagingRows, computeType, kvInPlace, lmHead].join("|");
         if (current && current.key === key) return current;
-        const session = { maxLength, chunkSizes, blocksPerGraph, prefillBlocksPerGraph, kvStyle, computeType, kvInPlace, ...(stagingRows ? { stagingRows } : {}), onProgress: (p) => {
+        const session = { maxLength, chunkSizes, blocksPerGraph, prefillBlocksPerGraph, kvStyle, computeType, kvInPlace, ...(lmHead ? { lmHead } : {}), ...(stagingRows ? { stagingRows } : {}), onProgress: (p) => {
             report(p);
             setStatus(p.stage === "download" ? `downloading weights ${Math.round(p.loaded / 2 ** 20)} / ${Math.round(p.total / 2 ** 20)} MB` : `${p.stage}${p.message ? ": " + p.message : ""}`);
         } };
@@ -170,9 +173,11 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
         current = { key, maxLength, chunkSize: llm.chunkSize, chunkSizes: llm.chunkSizes, blocksPerGraph, prefillBlocksPerGraph, buildMs, weightsMs, loadMs, variant,
             label: `${pkg.model.architecture}: max length ${maxLength}, chunk ${sizes}, ${kvText}, ${variant.compute_type}, blocks/graph ${blocksPerGraph}${prefillBlocksPerGraph !== 1 ? `/${prefillBlocksPerGraph}` : ""}` };
         if (!reused) setCell("sum-load", seconds(weightsMs), "download (or OPFS cache) + upload of the weights to the device");
-        log("session_ready", `Session ready: ${current.label}; ${reused ? "reconfigure" : "load"} ${seconds(reused ? buildMs : loadMs)} (weights ${seconds(weightsMs)}, graph build ${seconds(buildMs)})`,
+        const lmStats = llm.stats, lmText = lmHead ? lmHeadSessionText(lmStats, seconds) : "";
+        log("session_ready", `Session ready: ${current.label}; ${reused ? "reconfigure" : "load"} ${seconds(reused ? buildMs : loadMs)} (weights ${seconds(weightsMs)}, graph build ${seconds(buildMs)})${lmText}`,
             { max_length: maxLength, prefill_chunk_sizes: llm.chunkSizes, blocks_per_graph: blocksPerGraph, prefill_blocks_per_graph: prefillBlocksPerGraph, variant: variant.id, build_ms: Math.round(buildMs),
-              weights_ms: Math.round(weightsMs), load_ms: Math.round(loadMs), reconfigured: reused, package: url });
+              weights_ms: Math.round(weightsMs), load_ms: Math.round(loadMs), reconfigured: reused, package: url,
+              ...(lmHead ? { lm_head: lmStats.lmHead ?? "constant", ...(lmStats.lmHeadNote ? { lm_head_note: lmStats.lmHeadNote } : {}), ...(lmStats.lmHeadUploadMs !== undefined ? { lm_head_upload_ms: Math.round(lmStats.lmHeadUploadMs) } : {}) } : {}) });
         return current;
     }
 

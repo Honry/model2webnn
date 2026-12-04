@@ -1,0 +1,2 @@
+// Types for the tests of bench/raw/chat-package.js (the rest of the page engine is plain JavaScript without declarations).
+export declare function annotateMaxLengths(select: { options: ArrayLike<{ value: string; dataset: Record<string, string>; title: string }> }, pkg: { model: unknown; plan: unknown; manifest: unknown }, vision?: boolean, speculative?: boolean, lmHead?: 'constant' | 'input'): void;

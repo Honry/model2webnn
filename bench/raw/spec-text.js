@@ -9,6 +9,8 @@
 //   specStateText(spec, mode)     "on" / "off" / "not used (<why>)" for the Details row
 //   specPrepStep(event)           a runtime progress event { stage: "speculative", loaded, total } -> { loaded, total, numbers: { main, of }, caption }   specReadyText(ms)   specSetupTip(result)   specPreparedLog(result)
 //   runSpecPrep({ prepare, signal, onStep })   run the set-up with progress; -> { status: "ready" | "cancelled" | "unavailable", result? }   (result.cached: the graphs existed already, nothing was built)
+//   parseLmHead(get, supported)   the page option lmHead=input (experiment, URL only: the output table is one set of device tensors shared by the decode and the verify lm_head) -> { asked, usable, option, note }; `supported`: the package has the input graphs
+//   lmHeadSessionText(stats, seconds)   the part of the "Session ready" line that says how the runtime got the table (stats.lmHead / lmHeadNote / lmHeadUploadMs of the loaded model)
 export const SPEC_TIP = [
     "Guesses the next few words by copying from your prompt and the answer so far, and checks them all at once. Faster when the answer repeats text (code edits, rewrites, answers from a document); no change otherwise. Same answer as without it. Turning it off keeps the set-up for this session, so switching it on again is instant.",
     "Technical: Prompt-lookup speculative decoding: draft = continuation of the last matching 3-gram, verified in one multi-row pass; exact for greedy and for sampling. Qwen3.5: its linear-attention state cannot be rolled back, so a round that keeps only part of the draft runs its pass a second time with just the kept rows (counted as second passes).",
@@ -109,4 +111,15 @@ export async function runSpecPrep({ prepare, signal, onStep = () => {} } = {}) {
         if (signal?.aborted || error?.name === "AbortError") return { status: "cancelled" };
         throw error;
     }
+}
+
+// ---- the session option lmHead (experiment, URL only: ?lmHead=input)
+export const LMHEAD_IGNORED = "lmHead=input ignored: this package has no lm_head_input graphs (Gemma 4 / Qwen3.5 packages built with a current m2w have them); the output table stays baked into the graphs";
+export function parseLmHead(get, supported = false) {
+    const asked = String(get("lmHead") ?? "").toLowerCase() === "input", usable = asked && !!supported;
+    return { asked, usable, option: usable ? "input" : undefined, note: asked && !usable ? LMHEAD_IGNORED : "" };
+}
+export function lmHeadSessionText(stats, seconds = (ms) => `${(ms / 1000).toFixed(1)} s`) {
+    if (stats?.lmHead === "input") return `; output table as device tensors shared by the lm_head graphs (uploaded once, ${seconds(stats.lmHeadUploadMs ?? 0)})`;
+    return `; output table baked into the lm_head graphs${stats?.lmHeadNote ? ` (lmHead=input ignored: ${stats.lmHeadNote})` : ""}`;
 }

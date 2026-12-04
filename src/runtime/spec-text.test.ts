@@ -1,6 +1,6 @@
 // bench/raw/spec-text.js: the speculative decoding option of the chat page (URL, generate option, reasons, numbers).
 import { describe, expect, it } from 'vitest';
-import { SPEC_TIP, specBuildOptionsText, specPrepareOptions, parseSpecParams, runSpecPrep, specLine, specReruns, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specRerunCell, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
+import { SPEC_TIP, specBuildOptionsText, specPrepareOptions, parseSpecParams, runSpecPrep, specLine, specReruns, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specRerunCell, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText, lmHeadSessionText, parseLmHead, LMHEAD_IGNORED } from '../../bench/raw/spec-text.js';
 
 const get = (params: Record<string, string>) => (name: string) => params[name] ?? null;
 const spec = { active: true, rounds: 20, plainSteps: 12, drafted: 100, accepted: 71, tokensPerRound: 2.4 };
@@ -182,5 +182,29 @@ describe('build options of the verify graphs (URL experiments)', () => {
     expect(specBuildOptionsText({ grouped: true, lmHead: 'constant', concurrency: 1 })).toBe('grouped=1, lmHead=constant, concurrency=1');
     expect(specSetupTip(result, { grouped: false, lmHead: 'input', concurrency: 2 }).split(String.fromCharCode(10))[1]).toBe('Technical: verify c8 block x5 6.1 s; total 7.4 s; grouped=0, lmHead=input, concurrency=2');
     expect(specPreparedLog(result, { grouped: true, lmHead: 'constant', concurrency: 1 })).toBe('Speculative decoding prepared in 7.4 s (verify c8 block x5 6100 ms; grouped=1, lmHead=constant, concurrency=1)');
+  });
+});
+
+describe("the page option lmHead=input (experiment, URL only)", () => {
+  it('is off unless the URL says input; it is used only for a package that has the input graphs, else ignored with a note', () => {
+    expect(parseLmHead(get({}), true)).toEqual({ asked: false, usable: false, option: undefined, note: '' });
+    expect(parseLmHead(get({ lmHead: 'constant' }), true)).toEqual({ asked: false, usable: false, option: undefined, note: '' });
+    expect(parseLmHead(get({ lmHead: 'whatever' }), true).asked).toBe(false);
+    expect(parseLmHead(get({ lmHead: 'input' }), true)).toEqual({ asked: true, usable: true, option: 'input', note: '' });
+    expect(parseLmHead(get({ lmHead: 'INPUT' }), true).option).toBe('input');
+    const unsupported = parseLmHead(get({ lmHead: 'input' }), false);
+    expect(unsupported).toEqual({ asked: true, usable: false, option: undefined, note: LMHEAD_IGNORED });
+    expect(LMHEAD_IGNORED).toMatch(/ignored/);
+    expect(parseLmHead(get({ lmHead: 'input' })).usable).toBe(false);   // supported not given: not usable
+  });
+  it('is not the verify build option specLmHead of the Qwen3-like experiment', () => {
+    expect(parseSpecParams(get({ lmHead: 'input' })).lmHead).toBe('constant');
+    expect(parseLmHead(get({ specLmHead: 'input' }), true).asked).toBe(false);
+  });
+  it('the session line says how the runtime got the table: shared tensors with their upload time, or baked (with the reason when input was asked for)', () => {
+    const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+    expect(lmHeadSessionText({ lmHead: 'input', lmHeadUploadMs: 1500 }, seconds)).toBe('; output table as device tensors shared by the lm_head graphs (uploaded once, 1.5 s)');
+    expect(lmHeadSessionText({ lmHead: 'constant' }, seconds)).toBe('; output table baked into the lm_head graphs');
+    expect(lmHeadSessionText({ lmHead: 'constant', lmHeadNote: 'variant v has no lm_head_input graph' }, seconds)).toBe('; output table baked into the lm_head graphs (lmHead=input ignored: variant v has no lm_head_input graph)');
   });
 });
