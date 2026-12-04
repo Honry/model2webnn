@@ -13,14 +13,20 @@
 //      rewritten ONCE and both graphs see the new data (and only the rows of that part change), and restored
 //   4. SAVING (one table copy, MiB), VERDICT: GO when the input form builds, every CHECK passes, the shared checks pass and the input form is not slower than the constant one by more than 5 % (median chained, 1 row and 8 rows)
 // A graph that does not build is reported as BUILD FAILED <message> and the rest goes on.
+// PARTS variants (Qwen3-like: Qwen3, Aion; the manifest models `<package>@parts<n>`, e.g. models=qwen3-4b-pkg-i8@parts4,aion-2.3b-i8@parts4): the question is whether splitting the ONE table block (150k to 200k rows, a 1.5 GB
+//   dequantized intermediate) into n row blocks, each its own dequantize + gemm as Gemma 4 / Qwen3.5 do, makes the input form as fast as the constant form. Three forms per rows value: `base` = today's single-part constant
+//   graph (the baseline of the verdict), `constant` = the parts graph with the table baked, `input` = the parts graph with the table blocks as inputs. The table is generated ONCE as the single table (the base graph's tensors) and the parts
+//   are row blocks cut out of it (no extra copy), so every form holds the same numbers: CHECK lines input vs base (equal logits to today's graph) and parts constant vs base; the R line gives input / base (the verdict) and
+//   input / parts constant; GO = the same rule against the single-part constant baseline (builds, equal, shared tensors, input <= slow x base for 1 and 8 rows). `pconst=0` skips the parts constant graph (less memory, no parts-constant column).
 // URL: lmheadmode.html?dir=../packages/lmhead-mode-bench/&device=npu&models=qwen3-4b-pkg-i8
 //   dir      the directory with lmheadmode.json + graphs/ (default ../packages/lmhead-mode-bench/)
 //   device   npu | gpu | cpu (default npu)
-//   models   comma list of the model (package) names of the manifest, or all (default: every model whose name does not start with tiny; the tiny golden packages are the smoke test: models=tiny-package)
+//   models   comma list of the model (package) names of the manifest, or all (default: every model whose name does not start with tiny and is not a @parts variant; the tiny golden packages are the smoke test: models=tiny-package, models=tiny-package@parts2)
 //   rows     row counts to measure (default 1,8: the manifest has these; the shared checks need both)
 //   chain    dispatches per timed chain (default 8)      rounds  timed rounds per graph, interleaved (default 9)
 //   check    1 (default) | 0: the equality checks      shared  1 (default) | 0: the shared-tensor checks
-//   slow     the allowed ratio input / constant (default 1.05)
+//   slow     the allowed ratio input / constant (default 1.05; for the parts variants: input / the single-part constant)
+//   pconst   1 (default) | 0: parts variants only, whether the parts graph with the table baked is also built and timed
 import { loadGraph } from "../../lib/runtime/index.js";
 
 const query = new URLSearchParams(location.search);
@@ -28,7 +34,7 @@ const param = (name, fallback) => query.get(name) ?? fallback;
 const list = (name, fallback) => { const v = param(name, fallback); return v === "none" || v === "" ? [] : v.split(",").map(Number); };
 const dir = new URL(param("dir", "../packages/lmhead-mode-bench/"), location.href).href, deviceType = param("device", "npu");
 const modelsParam = param("models", ""), rowsWanted = list("rows", "1,8").sort((a, b) => a - b);
-const chain = +param("chain", 8), rounds = +param("rounds", 9), slowLimit = +param("slow", 1.05), check = param("check", "1") === "1", sharedCheck = param("shared", "1") === "1";
+const chain = +param("chain", 8), rounds = +param("rounds", 9), slowLimit = +param("slow", 1.05), check = param("check", "1") === "1", sharedCheck = param("shared", "1") === "1", partsConstant = param("pconst", "1") === "1";
 const byId = (id) => document.getElementById(id);
 const start = performance.now();
 const log = (message) => { byId("out").textContent += `[${((performance.now() - start) / 1000).toFixed(1).padStart(6)} s] ${message}\n`; console.log(message); fetch("/log", { method: "POST", body: JSON.stringify({ experiment: "lmheadmode", message }) }).catch(() => {}); };
@@ -56,8 +62,19 @@ function randomBytes(n, offset) {
 }
 /** the table of a model, in the tensors of the manifest: { data: name -> Uint8Array view (the bytes of the external constant / the device tensor), scale: name -> Float16Array } */
 function makeTable(m) {
-    const data = {}, scale = {};
+    if (!m.base_table) return makeTensors(m.table.tensors);
+    // parts variant: the SINGLE table (today's single-part tensors) is generated and the parts are row blocks cut out of it (views, no copy), so the baseline graph and the parts graphs hold the same numbers
+    const full = makeTensors(m.base_table.tensors), data = { ...full.data }, scale = { ...full.scale };
     for (const t of m.table.tensors) {
+        const source = m.base_table.tensors.find((b) => b.kind === t.kind), rowBytes = count(t.shape.slice(1)), first = t.row_start, n = t.shape[0];
+        if (t.kind === "scale") { scale[t.name] = full.scale[source.name].subarray(first, first + n); data[t.name] = new Uint8Array(scale[t.name].buffer, scale[t.name].byteOffset, scale[t.name].byteLength); }
+        else data[t.name] = full.data[source.name].subarray(first * rowBytes, (first + n) * rowBytes);
+    }
+    return { data, scale };
+}
+function makeTensors(tensors) {
+    const data = {}, scale = {};
+    for (const t of tensors) {
         const n = count(t.shape);
         if (t.kind === "weight") data[t.name] = randomBytes(n, t.part * 1000003);
         else if (t.kind === "scale") {   // 0.001 .. 0.004, a different value per table row (0 / NaN would make the device slower)
@@ -83,13 +100,13 @@ const destroyAll = (items) => items.forEach((t) => t?.destroy?.());
 
 // ---- one graph of a model
 async function buildForm(ctx, m, mode, rows, host) {
-    const entry = m.graphs[`C${rows}/${mode}`], label = `${m.package} C=${rows} ${mode}`;
+    const entry = m.graphs[`C${rows}/${mode}`], label = `${m.package} C=${rows} ${mode === "base" ? "single-part constant" : m.base_table && mode === "constant" ? "parts constant" : m.base_table ? "parts input" : mode}`;
     const doc = await (await fetch(new URL(entry.file, dir))).json();
     const t0 = performance.now();
     let graph;
     try {
         const builder = new MLGraphBuilder(ctx);
-        const { outputs } = loadGraph(builder, doc, mode === "constant" ? (c) => { const d = host.data[c.external]; if (!d) throw new Error(`no table data for the external '${c.external}'`); return d; } : undefined);
+        const { outputs } = loadGraph(builder, doc, mode !== "input" ? (c) => { const d = host.data[c.external]; if (!d) throw new Error(`no table data for the external '${c.external}'`); return d; } : undefined);
         graph = await builder.build(outputs);
     } catch (error) { log(`${label}: BUILD FAILED ${error?.message || error}`); return null; }
     const buildMs = performance.now() - t0;
@@ -103,10 +120,10 @@ async function runModel(ctx, name, m, summary) {
     const v = { builds: true, checks: true, shared: true, speed: true, notes: [] }, stats = {}, sharedStats = {};
     const fail = (key, note) => { v[key] = false; v.notes.push(note); };
     summary[name] = { stats, shared: sharedStats, tableMiB: +mib(tableBytes), verdict: null };
-    log(`MODEL ${name}: ${m.builder}, hidden ${E}, vocab ${V}, ${m.lm_head_format}, compute ${m.compute}, ${m.parts} table part(s) of ${m.block_rows} rows, ${m.table.tensors.length} table tensors, table ${mib(tableBytes)} MiB, softcap ${m.softcap || "none"}, rows ${rowsList.join(",")}`);
+    log(`MODEL ${name}: ${m.builder}, hidden ${E}, vocab ${V}, ${m.lm_head_format}, compute ${m.compute}, ${m.parts} table part(s) of ${m.block_rows} rows, ${m.table.tensors.length} table tensors, table ${mib(tableBytes)} MiB, softcap ${m.softcap || "none"}, rows ${rowsList.join(",")}${m.base_table ? ` | PARTS variant of ${m.source_package}: the table split into ${m.parts} row blocks (rows per part ${(m.block_rows_list || []).join("/")}); baseline = the single-part constant graph of today (1 table block of ${V} rows, ${m.base_table.tensors.length} tensors)` : ""}`);
     // 1. the table, in memory and ONCE in device tensors (the shared set)
     const host = makeTable(m), device = {}, inputs = {}, hidden = {}, hiddenAll = gaussHalf(Math.max(8, ...rowsList) * E, 0.5);
-    const constRef = {}, inputRef = {};
+    const constRef = {}, inputRef = {}, baseRef = {};
     const all = [];   // everything that must be destroyed before the next model
     const readLogits = async (f) => { await ctx.readTensor(f.logits, f.sink); return f.sink; };
     const dispatchForm = (f) => ctx.dispatch(f.graph, f.mode === "input" ? { final_hidden_states: hidden[f.rows], ...device } : { final_hidden_states: hidden[f.rows] }, { logits: f.logits });
@@ -132,8 +149,11 @@ async function runModel(ctx, name, m, summary) {
         } else if (sharedCheck) { log(`${name}: shared checks skipped (they need the input graphs of 1 and ${rowsList.length > 1 ? Math.max(...rowsList) : "more"} rows)`); fail("shared", "shared checks could not run"); }
     }
     async function rowsStep(rows) {
-        const input = inputs[rows], cons = await buildForm(ctx, m, "constant", rows, host);
+        const input = inputs[rows], cons = m.base_table && !partsConstant ? null : await buildForm(ctx, m, "constant", rows, host);
         if (cons) all.push(cons.graph, cons.logits);
+        const base = m.graphs[`C${rows}/base`] ? await buildForm(ctx, m, "base", rows, host) : null;   // parts variants: the single-part constant graph of today
+        if (base) all.push(base.graph, base.logits);
+        else if (m.graphs[`C${rows}/base`]) log(`${name} C=${rows}: the single-part constant baseline did not build, the ratio is taken against the parts constant graph`);
         if (input && cons && check) {
             const rowsReport = [], errors = [];
             if (rows === 1) {   // the reference: the logits of every base row from both forms
@@ -162,8 +182,30 @@ async function runModel(ctx, name, m, summary) {
             }
             if (errors.length) fail("checks", `C=${rows}: the logits of the input form differ from the constant form (rows ${errors.join(",")})`);
         }
-        // timing: constant and input interleaved, the order rotates
-        const forms = [cons, input].filter(Boolean);
+        if (input && base && check) {   // parts variants: the logits of the parts input form (and of the parts constant form) against the single-part constant graph of today
+            const errors = [], rowsReport = [], infoReport = [];
+            let worst = 1, infoWorst = 1;
+            if (rows === 1) {
+                baseRef[1] = []; inputRef[1] = inputRef[1] ?? [];
+                for (let i = 0; i < 8; i++) {
+                    baseRef[1].push((await logitsOf(base, rowData(i, 1))).slice());
+                    if (!inputRef[1][i]) inputRef[1][i] = (await logitsOf(input, rowData(i, 1))).slice();
+                    const c = compare(baseRef[1][i], inputRef[1][i]); worst = Math.min(worst, c.cos); if (!c.ok) errors.push(i); rowsReport.push(`row ${i} ${c.text}`);
+                    if (constRef[1]?.[i]) { const d = compare(baseRef[1][i], constRef[1][i]); infoWorst = Math.min(infoWorst, d.cos); infoReport.push(`row ${i} ${d.text}`); }
+                }
+                log(`CHECK ${name} C=1 parts input vs single-part constant (the graph of today), base rows 0..7: ${errors.length ? "MISMATCH" : "OK"} (worst cosine ${worst.toFixed(5)}) | ${rowsReport.join(" | ")}`);
+            } else {
+                const got = (await logitsOf(base, rowData(0, rows))).slice();
+                if (!inputRef[rows]) inputRef[rows] = (await logitsOf(input, rowData(0, rows))).slice();
+                const row = (a, i) => a.subarray(i * V, (i + 1) * V);
+                for (let i = 0; i < rows; i++) { const c = compare(row(got, i), row(inputRef[rows], i)); worst = Math.min(worst, c.cos); if (!c.ok) errors.push(i); rowsReport.push(`row ${i} ${c.text}`); }
+                log(`CHECK ${name} C=${rows} parts input vs single-part constant (the graph of today), rows 0..${rows - 1}: ${errors.length ? "MISMATCH" : "OK"} (worst cosine ${worst.toFixed(5)}) | ${rowsReport.join(" | ")}`);
+            }
+            if (infoReport.length) log(`CHECK ${name} C=${rows} parts constant vs single-part constant (info, the split itself): worst cosine ${infoWorst.toFixed(5)} | ${infoReport.join(" | ")}`);
+            if (errors.length) fail("checks", `C=${rows}: the logits of the parts input form differ from the single-part constant graph (rows ${errors.join(",")})`);
+        }
+        // timing: the baseline (parts variants), constant and input interleaved, the order rotates
+        const forms = [base, cons, input].filter(Boolean);
         if (forms.length) {
             ctx.writeTensor(hidden[rows], rowData(0, rows));
             const runChain = async (f, n) => { const s0 = performance.now(); for (let i = 0; i < n; i++) dispatchForm(f); await ctx.readTensor(f.logits, f.sink); return performance.now() - s0; };
@@ -184,15 +226,18 @@ async function runModel(ctx, name, m, summary) {
                 s.total = s.single + s.argmax; stats[rows][f.mode] = s;
                 log(`RESULT ${name} C=${String(rows).padStart(2)} ${f.mode.padEnd(8)} | build ${(f.buildMs / 1000).toFixed(1)} s | chained median ${fmt(s.chained, 3)} ms best ${fmt(s.best, 3)} ms per dispatch | dispatch + readback of ${rows} x ${V} logits ${fmt(s.single)} ms | host argmax of ${rows} row(s) ${fmt(s.argmax)} ms | single + argmax ${fmt(s.total)} ms | runs ${t.chained.map((x) => x.toFixed(2)).join(" ")}`);
             }
-            const c = stats[rows].constant, i = stats[rows].input;
+            const c = stats[rows].base || stats[rows].constant, i = stats[rows].input, pc = stats[rows].constant;   // c: the baseline (the single-part constant graph of a parts variant, else the constant graph)
             if (c && i) {
                 const ratio = i.chained / c.chained, ratioBest = i.best / c.best, ratioTotal = i.total / c.total;
-                log(`R ${name} C=${rows}: input / constant chained median x${fmt(ratio, 3)} (best x${fmt(ratioBest, 3)}) | single + argmax x${fmt(ratioTotal, 3)} | build constant ${fmt(c.build / 1000, 1)} s, input ${fmt(i.build / 1000, 1)} s (x${fmt(i.build / c.build, 2)})`);
+                if (stats[rows].base) {
+                    stats[rows].ratioParts = pc ? i.chained / pc.chained : NaN; stats[rows].partsConstant = pc ? pc.chained / c.chained : NaN;
+                    log(`R ${name} C=${rows}: parts input / single-part constant chained median x${fmt(ratio, 3)} (best x${fmt(ratioBest, 3)}) | single + argmax x${fmt(ratioTotal, 3)} | build single-part constant ${fmt(c.build / 1000, 1)} s, parts input ${fmt(i.build / 1000, 1)} s (x${fmt(i.build / c.build, 2)}) | parts input / parts constant x${fmt(stats[rows].ratioParts, 3)}${pc ? ` (best x${fmt(i.best / pc.best, 3)}, build constant ${fmt(pc.build / 1000, 1)} s)` : ""} | parts constant / single-part constant x${fmt(stats[rows].partsConstant, 3)}`);
+                } else log(`R ${name} C=${rows}: input / constant chained median x${fmt(ratio, 3)} (best x${fmt(ratioBest, 3)}) | single + argmax x${fmt(ratioTotal, 3)} | build constant ${fmt(c.build / 1000, 1)} s, input ${fmt(i.build / 1000, 1)} s (x${fmt(i.build / c.build, 2)})`);
                 stats[rows].ratio = ratio;
-                if (!(ratio <= slowLimit)) fail("speed", `C=${rows}: the input form is x${fmt(ratio, 3)} of the constant form (limit ${slowLimit})`);
+                if (!(ratio <= slowLimit)) fail("speed", `C=${rows}: the ${stats[rows].base ? `parts input form is x${fmt(ratio, 3)} of the single-part constant graph` : `input form is x${fmt(ratio, 3)} of the constant form`} (limit ${slowLimit})`);
             } else if (i && !c) log(`R ${name} C=${rows}: the constant graph did not build, only the input form was measured (no baseline)`);
         }
-        if (cons) { cons.graph.destroy?.(); cons.logits.destroy?.(); }   // the constant graph holds a copy of the table: gone before the next one is built
+        for (const f of [cons, base]) if (f) { f.graph.destroy?.(); f.logits.destroy?.(); }   // the constant graphs hold a copy of the table: gone before the next one is built
     }
     async function sharedStep() {
         const big = Math.max(...rowsList), one = inputs[1], many = inputs[big], gather = async (f, n) => { ctx.writeTensor(hidden[f.rows], rowData(0, n)); dispatchForm(f); return (await readLogits(f)).slice(); };
@@ -235,7 +280,8 @@ async function runModel(ctx, name, m, summary) {
     const reasons = [...v.notes];
     const verdict = v.builds && v.checks && v.shared && v.speed ? "GO" : "NO-GO";
     const ratios = rowsList.map((r) => `C=${r} x${fmt(stats[r]?.ratio, 3)}`).join(", ");
-    log(`VERDICT ${name}: ${verdict} (input / constant chained median: ${ratios}; limit x${slowLimit}; builds ${v.builds ? "yes" : "NO"}, equal logits ${v.checks ? "yes" : "NO"}, shared tensors ${v.shared ? "yes" : "NO"}) ${reasons.length ? `| ${reasons.join("; ")}` : ""} | saving ${mib(tableBytes)} MiB`);
+    const partsRatios = m.base_table ? ` | parts input / parts constant: ${rowsList.map((r) => `C=${r} x${fmt(stats[r]?.ratioParts, 3)}`).join(", ")}` : "";
+    log(`VERDICT ${name}: ${verdict} (${m.base_table ? "parts input / single-part constant" : "input / constant"} chained median: ${ratios}${partsRatios}; limit x${slowLimit}; builds ${v.builds ? "yes" : "NO"}, equal logits ${v.checks ? "yes" : "NO"}, shared tensors ${v.shared ? "yes" : "NO"}) ${reasons.length ? `| ${reasons.join("; ")}` : ""} | saving ${mib(tableBytes)} MiB`);
     summary[name].verdict = verdict; summary[name].flags = v;
     // 5. free everything before the next model
     destroyAll(all); all.length = 0;
@@ -249,7 +295,7 @@ async function runModel(ctx, name, m, summary) {
 
 async function main() {
     const manifest = await (await fetch(new URL("lmheadmode.json", dir))).json();
-    const names = Object.keys(manifest.models), wanted = modelsParam === "all" ? names : modelsParam ? modelsParam.split(",") : names.filter((n) => !n.startsWith("tiny")).length ? names.filter((n) => !n.startsWith("tiny")) : names;
+    const names = Object.keys(manifest.models), wanted = modelsParam === "all" ? names : modelsParam ? modelsParam.split(",") : names.filter((n) => !n.startsWith("tiny") && !n.includes("@")).length ? names.filter((n) => !n.startsWith("tiny") && !n.includes("@")) : names;
     const ctx = await navigator.ml.createContext({ deviceType });
     log(`lm_head table as input vs constant: models ${wanted.join(", ")} | device ${deviceType}, rows ${rowsWanted.join(",")}, chain ${chain}, ${rounds} rounds, check ${check ? 1 : 0}, shared ${sharedCheck ? 1 : 0}, limit x${slowLimit} | one model at a time: everything is destroyed before the next one`);
     const summary = {};

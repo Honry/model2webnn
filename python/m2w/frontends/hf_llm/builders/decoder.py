@@ -133,6 +133,26 @@ def lm_head_weight_specs(dims: DecoderDims, opt: "GraphOptions | None" = None) -
     return [("lm_head_weight", "int8", (dims.vocab, dims.hidden)), ("lm_head_scale", "float16", (dims.vocab, 1))]
 
 
+def lm_head_row_blocks(vocab: int, parts: int) -> list:
+    """Rows of each of the `parts` contiguous row blocks of the lm_head table (spike, see build_lm_head_graph(parts=...)): in units of 128 rows when the vocabulary is a multiple of 128 (the lm_head matmul wants that), every block
+    ceil(units / parts) units and the last one the rest (so it may be smaller; the first parts - 1 blocks start at i * block rows). parts must leave the last block non-empty."""
+    unit = 128 if vocab % 128 == 0 else 1
+    units = vocab // unit
+    if parts < 1 or parts > units:
+        raise ValueError(f"cannot split {vocab} lm_head rows into {parts} blocks")
+    per = -(-units // parts)
+    last = units - (parts - 1) * per
+    if last < 1:
+        raise ValueError(f"cannot split {vocab} lm_head rows into {parts} blocks of {per * unit} rows")
+    return [per * unit] * (parts - 1) + [last * unit]
+
+
+def lm_head_part_specs(dims: DecoderDims, opt: "GraphOptions | None", parts: int) -> list:
+    """lm_head_weight_specs split into `parts` row blocks, part-major: <name>_<i> (the naming of the Gemma 4 / Qwen3.5 lm_head parts) with the rows of block i."""
+    blocks = lm_head_row_blocks(dims.vocab, parts)
+    return [(f"{name}_{i}", dtype, (rows, shape[1])) for i, rows in enumerate(blocks) for name, dtype, shape in lm_head_weight_specs(dims, opt)]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # building context + small helpers
 # ---------------------------------------------------------------------------------------------------------------------
@@ -468,19 +488,35 @@ def build_tail_graph(dims: DecoderDims, opt: GraphOptions, *, seq: int, name: st
     return b.build()
 
 
-def build_lm_head_graph(dims: DecoderDims, opt: GraphOptions, *, weight_mode: str = "constant", name: str = "lm_head", rows: int = 1):
+def build_lm_head_graph(dims: DecoderDims, opt: GraphOptions, *, weight_mode: str = "constant", name: str = "lm_head", rows: int = 1, parts: "int | None" = None):
     """final_hidden_states f16 [1,rows,E] -> logits f16 [1,rows,V] (rows = 1: the decode / prefill graph; rows = C: the verify graphs of speculative decoding); weight int8 [V,E] per-row symmetric (default) or uint8 asymmetric: dequantizeLinear -> cast -> gemm(transposeB).
-    weight_mode "constant": the weights are external constants of the graph (as in the NPUW dump) | "input": graph inputs."""
+    weight_mode "constant": the weights are external constants of the graph (as in the NPUW dump) | "input": graph inputs.
+    parts (SPIKE, tools/lm_head_mode_bench_graphs.py; no package uses it): None / 1 = the one-block graph above; n > 1 = the table in n contiguous row blocks (lm_head_row_blocks), each its own dequantize + gemm, the logits
+    concatenated, the tensors named lm_head_weight_<i> / lm_head_scale_<i> (and lm_head_zero_point_<i> for uint8-asym) as the Gemma 4 / Qwen3.5 builder does."""
     b = GraphBuilder(name)
     c = Ctx(b, dims, opt)
     hidden = c.to_compute(c.declare("final_hidden_states", "float16", [1, rows, dims.hidden]))
-    w = {}
-    for wname, dtype, shape in lm_head_weight_specs(dims, opt):
-        w[wname] = c.declare(wname, dtype, shape, "weight") if weight_mode == "input" else b.constant(dtype, shape, external=wname)
-    # int8-sym: an all-zero int8 zero point (the optional zero point is dropped by some Chromium builds; this is what the hand-written graph does)
-    zero_point = w.get("lm_head_zero_point") or b.constant("int8", (dims.vocab, 1), fill=0, cache_key=("zp", "int8", dims.vocab))
-    dequantized = c.to_compute(b.dequantize_linear(w["lm_head_weight"], w["lm_head_scale"], zero_point))   # [V, E]
-    logits = b.gemm(b.reshape(hidden, [rows, dims.hidden]), dequantized, b_transpose=True)
+    if parts is None or parts == 1:
+        w = {}
+        for wname, dtype, shape in lm_head_weight_specs(dims, opt):
+            w[wname] = c.declare(wname, dtype, shape, "weight") if weight_mode == "input" else b.constant(dtype, shape, external=wname)
+        # int8-sym: an all-zero int8 zero point (the optional zero point is dropped by some Chromium builds; this is what the hand-written graph does)
+        zero_point = w.get("lm_head_zero_point") or b.constant("int8", (dims.vocab, 1), fill=0, cache_key=("zp", "int8", dims.vocab))
+        dequantized = c.to_compute(b.dequantize_linear(w["lm_head_weight"], w["lm_head_scale"], zero_point))   # [V, E]
+        logits = b.gemm(b.reshape(hidden, [rows, dims.hidden]), dequantized, b_transpose=True)
+    else:
+        per_part = len(lm_head_weight_specs(dims, opt))
+        specs = lm_head_part_specs(dims, opt, parts)
+        pieces = []
+        for i in range(parts):
+            w = {}
+            for wname, dtype, shape in specs[i * per_part:(i + 1) * per_part]:
+                w[wname.rsplit("_", 1)[0]] = c.declare(wname, dtype, shape, "weight") if weight_mode == "input" else b.constant(dtype, shape, external=wname)
+            block_rows = specs[i * per_part][2][0]   # the weight is the first spec of a block
+            zero_point = w.get("lm_head_zero_point") or b.constant("int8", (block_rows, 1), fill=0, cache_key=("zp", "int8", block_rows))
+            dequantized = c.to_compute(b.dequantize_linear(w["lm_head_weight"], w["lm_head_scale"], zero_point))
+            pieces.append(b.gemm(b.reshape(hidden, [rows, dims.hidden]), dequantized, b_transpose=True))
+        logits = b.concat(pieces, 1)
     b.output("logits", c.to_f16(b.reshape(logits, [1, rows, dims.vocab])))
     return b.build()
 

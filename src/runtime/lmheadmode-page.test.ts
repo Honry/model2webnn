@@ -87,3 +87,34 @@ it.skipIf(!has('lmhead-mode-bench-parts') || !lib)('the lmheadmode page with the
   expect(new Set(withTable.map((d) => d.graph)).size).toBe(2);
   expect(tables.every((t) => t.destroyed)).toBe(true);   // freed at the end of the model
 }, 120000);
+
+it.skipIf(!has('lmhead-mode-bench') || !lib)('the lmheadmode page with a Qwen3-like parts variant (2 uneven parts): baseline, parts constant and parts input, one tensor set bound to both input graphs', async () => {
+  const { logs, status, ctx } = await runPage(`?dir=../packages/lmhead-mode-bench/&models=tiny-package@parts2&${common}`);
+  expect(logs.filter((l) => /BUILD FAILED|RUN FAILED|ERROR|TABLE TENSORS FAILED|did not build/.test(l))).toEqual([]);
+  expect(status).toBe('done');
+  expect(logs.some((l) => l.startsWith('MODEL tiny-package@parts2') && /PARTS variant of tiny-package/.test(l) && /2 table part\(s\)/.test(l) && /rows per part 256\/128/.test(l))).toBe(true);
+  expect(logs.some((l) => l.startsWith('VERDICT tiny-package@parts2: GO') && /parts input \/ single-part constant/.test(l))).toBe(true);
+  for (const rows of [1, 8]) {
+    expect(logs.some((l) => l.startsWith(`CHECK tiny-package@parts2 C=${rows} input vs constant`) && /: OK/.test(l))).toBe(true);
+    expect(logs.some((l) => l.startsWith(`CHECK tiny-package@parts2 C=${rows} parts input vs single-part constant`) && /: OK/.test(l))).toBe(true);
+    expect(logs.some((l) => l.startsWith(`R tiny-package@parts2 C=${rows}:`) && /parts input \/ single-part constant/.test(l) && /parts input \/ parts constant/.test(l))).toBe(true);
+  }
+  expect(logs.some((l) => l.startsWith('CHECK tiny-package@parts2 C=1 parts constant vs single-part constant (info'))).toBe(true);
+  expect(logs.some((l) => l.startsWith('CHECK tiny-package@parts2 shared tensors, ONE set of 4 device tensors') && /restored: OK/.test(l))).toBe(true);
+  expect(logs.filter((l) => l.startsWith('RESULT tiny-package@parts2')).length).toBe(2 * 3 + 1);   // 2 rows x 3 forms + the shared chain
+  const tables = ctx.tensors.filter((t) => t.writable && t.shape.length === 2 && (t.dataType === 'int8' || (t.dataType === 'float16' && t.shape[1] === 1)));
+  expect(tables.map((t) => `${t.dataType} ${t.shape.join('x')}`)).toEqual(['int8 256x256', 'float16 256x1', 'int8 128x256', 'float16 128x1']);
+  const withTable = ctx.dispatches.filter((d) => 'lm_head_weight_0' in d.inputs);
+  expect(new Set(withTable.map((d) => d.graph)).size).toBe(2);
+  expect(new Set(withTable.map((d) => ['lm_head_weight_0', 'lm_head_weight_1', 'lm_head_scale_0', 'lm_head_scale_1'].map((n) => d.inputs[n].id).join())).size).toBe(1);
+  expect(ctx.dispatches.some((d) => 'lm_head_weight' in d.inputs)).toBe(false);   // the single-part baseline bakes its table
+}, 120000);
+
+it.skipIf(!has('lmhead-mode-bench-parts') || !lib)('the lmheadmode page with a Qwen3-like parts variant of 3 parts', async () => {
+  const { logs, status } = await runPage(`?dir=../packages/lmhead-mode-bench-parts/&models=tiny-package@parts3&${common}&pconst=0`);
+  expect(logs.filter((l) => /BUILD FAILED|RUN FAILED|ERROR|TABLE TENSORS FAILED|did not build/.test(l))).toEqual([]);
+  expect(status).toBe('done');
+  expect(logs.some((l) => l.startsWith('MODEL tiny-package@parts3') && /3 table part\(s\)/.test(l))).toBe(true);
+  expect(logs.some((l) => l.startsWith('VERDICT tiny-package@parts3: GO'))).toBe(true);
+  expect(logs.filter((l) => l.startsWith('RESULT tiny-package@parts3')).length).toBe(2 * 2 + 1);   // pconst=0: base + input only
+}, 120000);
