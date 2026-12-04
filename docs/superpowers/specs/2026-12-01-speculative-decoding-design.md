@@ -19,7 +19,7 @@
   sequence with and without speculation (tested), and the presence penalty set grows token by token.
 * **Preparation:** the verify graphs are built on first use or earlier by `llm.prepareSpeculative({ rows, grouped, lmHead, concurrency, onProgress, signal })` (idempotent, every step timed, progress events of stage
   `speculative`). Only the graphs a pass dispatches are built. Default: the single block graph (`grouped: false`); the groups of blocks (`grouped: true`) are an opt-in because they compile for much longer while
-  the pass is not dispatch-bound on the device tested. `lmHead: 'input'` (the embedding table as device tensors instead of a baked second copy) is an unverified experiment and stays off; `concurrency` > 1 does not
+  the pass is not dispatch-bound on the device tested. `lmHead: 'input'` (the embedding table as device tensors instead of a baked second copy) is an unverified experiment and stays off for the Qwen3-like runtime (Gemma 4 and Qwen3.5 have the session option `lmHead`, which is `'input'` by default there, see docs/models/speculative-decoding.md); `concurrency` > 1 does not
   help (the driver serialises builds).
 * **Stats:** `specActive / specNote / specRows / specRounds / specDrafted / specAccepted / specPlainSteps / tokensPerRound`; `decodeSteps` = tokens produced by decode passes, `steps[i].tokens`.
 * **Host cost of picking tokens:** a warm argmax over the float16 logits of one row is cheap in V8 (a plain loop over a `Float16Array`; reading the raw bits as integers was slower), so rows are drawn lazily
@@ -131,7 +131,7 @@ loop:  draft  = proposer.propose(history)                // [] -> an ordinary st
 5. **Qwen3.5 state recomputation** (above); **Gemma 4** per-layer embeddings and 262k vocabulary.
 6. **Numerical noise:** the verify pass computes a position in a batch of C rows, the decode step alone. Greedy output can differ from plain decoding where two top logits are within device noise (the same
    effect as chunk size 64 vs 256 in prefill): not exact, same quality class.
-7. **Memory:** extra graphs per C (build time, device memory for the weights baked in constants: the lm_head_rows graphs hold their own copy of the table unless the weights are inputs).
+7. **Memory:** extra graphs per C (build time, device memory for the weights baked in constants: the lm_head_rows graphs hold their own copy of the table unless the weights are inputs; Gemma 4 / Qwen3.5 later got the input form, which is now their default).
 
 ## Staged plan
 

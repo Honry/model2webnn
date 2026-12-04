@@ -41,7 +41,7 @@ Weights stay graph inputs, so a verify graph exists once per block kind (Qwen3 /
 
 **Lifecycle.** The verify graphs are built the first time the option is used (or by `prepareSpeculative()`), with progress and abort; the first use takes a while and the page says so. Unsupported cases (other KV styles, window caches, a package without the graphs) fall back to plain decoding with a stated reason, never an error.
 
-**Memory.** The verify lm_head keeps its own copy of the output table, and building the graphs needs working memory on top of that, so the peak during the preparation is higher than the steady state. The page adds the copy to its per-max-length memory hint.
+**Memory.** For Gemma 4 and Qwen3.5 the output table is uploaded once as device tensors and shared by the decode and the verify lm_head (session option `lmHead`, default `input`; URL `lmHead=constant` opts out and bakes a second copy as before), so speculative decoding adds no copy of the table there. Qwen3 and Aion keep the baked table: their verify lm_head has its own copy, and the page adds it to its per-max-length memory hint. Building the graphs needs working memory on top, so the peak during the preparation is higher than the steady state.
 
 ## On the page
 

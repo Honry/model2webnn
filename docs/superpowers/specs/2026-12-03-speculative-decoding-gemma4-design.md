@@ -47,7 +47,7 @@ The decode path of this runtime already has the pieces; a verify pass is the dec
   (about 80 lines moved, a few lines changed in each runtime). The Gemma host additionally calls `pleAhead` for the draft before the pass. Sampling, the presence of the last token, stop tokens, `maxNewTokens`, abort and the error
   handling behave as in phase 1 (the tests of phase 1 are the specification).
 * **Reuse of earlier turns:** unchanged: accepted tokens are committed to the prompt cache like decoded ones.
-* **Memory:** the C-row lm_head bakes a private copy of the int8 table (about the size of the decode lm_head); it is built on the first use of the option. The page memory hint (`weights + KV + 2 GiB`) gets the verify lm_head added when the option is on.
+* **Memory:** with `lmHead: 'constant'` the C-row lm_head bakes a private copy of the int8 table (about the size of the decode lm_head); it is built on the first use of the option. The default is now the session option `lmHead: 'input'` (see the follow-up under the risks): one set of device tensors, no copy. The page memory hint (`weights + KV + 2 GiB`) gets the verify lm_head added only when the copy exists (`lmHead=constant`, or a package without the input graphs).
 
 ## Page
 
@@ -69,7 +69,7 @@ stays the explanation.
 2. **Shared-KV mistakes** show up as wrong tokens only after a flush: tests across flushes with random caches.
 3. **PLE stalls:** a draft token whose PLE row left the LRU cache waits for a byte-range read; the prefetch hides it, long prompts can still miss.
 4. **Numerics:** a position inside a batch of C rows differs from the single-row decode by floating point noise (as for chunk sizes in prefill); greedy output is not guaranteed bit-identical.
-5. **Memory:** one more copy of the lm_head table while the option is on. Follow-up: the session option `lmHead: 'input'` (URL `lmHead=input`, experimental) uploads the table once as device tensors and binds them to the decode AND the verify lm_head (packages carry `lm_head_input` graphs next to `lm_head`: per variant and, in the verify entries, per C), so no copy is baked anywhere; see docs/models/speculative-decoding.md "The output table as one set of device tensors".
+5. **Memory:** one more copy of the lm_head table while the option is on (first version). Follow-up, now the DEFAULT (opt out with `lmHead: 'constant'` / URL `lmHead=constant`): the session option `lmHead: 'input'` uploads the table once as device tensors and binds them to the decode AND the verify lm_head (packages carry `lm_head_input` graphs next to `lm_head`: per variant and, in the verify entries, per C), so no copy is baked anywhere; see docs/models/speculative-decoding.md "The output table as one set of device tensors".
 
 ## Staged plan
 
