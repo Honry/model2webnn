@@ -48,7 +48,8 @@ export interface VerifyGraphs { head: string; block?: string; blocks?: Record<st
 export interface Qwen35VerifyGraphs extends VerifyGraphs { blocks: { linear_attention: string; full_attention: string } & Record<string, string>; linear_core: 'unrolled' | 'chunk' }
 /** the two control inputs of the linear verify blocks of a Qwen3.5 package (plan.speculative.controls; shapes in terms of `rows`): valid_mask [1,1,rows,1], conv_select [1,3,rows + 3,1], float16 (protocol.ts verifyControls builds them) */
 export interface VerifyControl { shape: (number | string)[]; dtype: string; description?: string }
-export interface VariantGraphs { lm_head: string; decode: Record<string, GraphTable>; prefill: Record<string, Record<string, GraphTable>>; verify?: Record<string, Record<string, VerifyGraphs>> }   // verify: max length -> rows -> graphs (staged variants of a package built with --spec-verify)
+/** `lm_head_input` (Gemma 4 and Qwen3.5 packages built with a current m2w): the same decode lm_head with the output table as graph INPUTS (lm_head_weight_<i> / lm_head_scale_<i>) for the session option lmHead 'input' */
+export interface VariantGraphs { lm_head: string; lm_head_input?: string; decode: Record<string, GraphTable>; prefill: Record<string, Record<string, GraphTable>>; verify?: Record<string, Record<string, VerifyGraphs>> }   // verify: max length -> rows -> graphs (staged variants of a package built with --spec-verify)
 export interface Plan {
   max_lengths: number[]; prefill_chunks: number[]; blocks_per_graph: number[]; prefill_blocks_per_graph: number[];
   variants: Variant[]; default_variant: string;

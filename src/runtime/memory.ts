@@ -1,5 +1,6 @@
 // A rough memory figure per max length: what the weights and the KV cache of a package are expected to need on the device. Browsers hide the real RAM (navigator.deviceMemory stops at 8 GB), so the page
 // shows this number as a hint on every max length and leaves the choice to the user. It is an ESTIMATE, not a measurement.
+import { lmHeadInputSupport, type LmHeadMode } from './llm-common.js';
 import type { ModelSpecJson, Plan, WeightsManifest } from './package.js';
 import { cacheRows, ringOf } from './protocol.js';
 
@@ -45,10 +46,12 @@ export function kvBytes(model: ModelSpecJson, plan: Plan | undefined, maxLength:
 /**
  * Bytes of the extra copy of the output table (the lm_head) that speculative decoding keeps: the verify pass bakes its OWN copy of the table as constants (WebNN constants cannot be shared between graphs).
  * Derived from the package: the 'embedding' files of the weights manifest are the lm_head table (and its scales; the tied embedding for tied models). 0 when the package has no verify graphs
- * (plan.speculative) or no such files: the flag is then ignored and the old number stays.
+ * (plan.speculative) or no such files: the flag is then ignored and the old number stays. 0 as well with the session option lmHead 'input' when the package can share the table (lmHeadInputSupport: the
+ * decode and the verify lm_head read ONE set of device tensors, nothing is baked: the table is counted once, in the weights).
  */
-export function speculativeExtraBytes(plan: Plan, manifest: WeightsManifest): number {
+export function speculativeExtraBytes(plan: Plan, manifest: WeightsManifest, lmHead?: LmHeadMode): number {
   if (!plan.speculative) return 0;
+  if (lmHead === 'input' && lmHeadInputSupport(plan).shared) return 0;
   let bytes = 0;
   for (const file of manifest.files) if (file.role === 'embedding') bytes += file.bytes;
   return bytes;
@@ -58,13 +61,16 @@ export interface MemoryNeed {
   maxLength: number; weightBytes: number; kvBytes: number; overheadBytes: number;
   /** speculative decoding: the extra copy of the output table (0 when the option is off or the size cannot be derived) */
   speculativeBytes: number;
+  /** lmHead 'input' with a package that shares the output table between the decode and the verify lm_head: speculative decoding adds no copy of it (speculativeBytes is 0 for that reason, not because it is off) */
+  tableShared: boolean;
   /** weights + KV cache + FIXED_OVERHEAD_BYTES + speculativeBytes */ totalBytes: number;
 }
-/** What a max length is expected to need: the device weights + the KV cache of that length + a fixed overhead. `vision`: the image tower is loaded. `speculative`: speculative decoding is on (adds the extra output table copy of its verify pass). */
-export function expectedMemory(input: { model: ModelSpecJson; plan: Plan; manifest: WeightsManifest; maxLength: number; vision?: boolean; speculative?: boolean }): MemoryNeed {
+/** What a max length is expected to need: the device weights + the KV cache of that length + a fixed overhead. `vision`: the image tower is loaded. `speculative`: speculative decoding is on (adds the extra output table copy of its verify pass, unless `lmHead` is 'input' and the package shares the table). */
+export function expectedMemory(input: { model: ModelSpecJson; plan: Plan; manifest: WeightsManifest; maxLength: number; vision?: boolean; speculative?: boolean; lmHead?: LmHeadMode }): MemoryNeed {
   const weightBytes = deviceWeightBytes(input.manifest, { vision: input.vision }), kv = kvBytes(input.model, input.plan, input.maxLength);
-  const speculativeBytes = input.speculative ? speculativeExtraBytes(input.plan, input.manifest) : 0;
-  return { maxLength: input.maxLength, weightBytes, kvBytes: kv, overheadBytes: FIXED_OVERHEAD_BYTES, speculativeBytes, totalBytes: weightBytes + kv + FIXED_OVERHEAD_BYTES + speculativeBytes };
+  const speculativeBytes = input.speculative ? speculativeExtraBytes(input.plan, input.manifest, input.lmHead) : 0;
+  const tableShared = !!input.speculative && input.lmHead === 'input' && speculativeExtraBytes(input.plan, input.manifest) > 0 && speculativeExtraBytes(input.plan, input.manifest, 'input') === 0;
+  return { maxLength: input.maxLength, weightBytes, kvBytes: kv, overheadBytes: FIXED_OVERHEAD_BYTES, speculativeBytes, tableShared, totalBytes: weightBytes + kv + FIXED_OVERHEAD_BYTES + speculativeBytes };
 }
 
 /** "5.1 GB" below 10 GB, "12 GB" above; "640 MB" below 1 GB. */

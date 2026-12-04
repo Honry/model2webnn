@@ -98,3 +98,35 @@ describe('the committed tiny packages', () => {
     expect(kvBytes(m, p, 128)).toBeGreaterThan(kvBytes(m, p, 64));
   });
 });
+
+describe("speculative decoding memory with lmHead 'input' (the table is shared by the decode and the verify lm_head)", () => {
+  const files = manifest(['layer', 2 * GB], ['embedding', 600 * MB], ['embedding', 1 * MB], ['ple_table', 3 * GB]);
+  /** a Gemma 4 style plan: one staged variant with the decode input graph and (when `verify` says so) a verify entry with / without the input graph */
+  const gemma = (verify: 'with' | 'without' | 'none', decode = true): Plan => ({
+    architecture_kind: 'gemma4', default_variant: 'v', max_lengths: [1024],
+    ...(verify === 'none' ? {} : { speculative: { method: 'lookup', verify_rows: [8] } }),
+    graphs: { v: { lm_head: 'a', ...(decode ? { lm_head_input: 'b' } : {}), decode: {}, prefill: {}, ...(verify === 'none' ? {} : { verify: { '1024': { '8': { head: 'h', tail: 't', lm_head: 'l', ...(verify === 'with' ? { lm_head_input: 'i' } : {}), blocks: {} } } } }) } },
+  } as unknown as Plan);
+  it('adds nothing for the table copy when the package shares it, and says so; the weights are unchanged and counted once', () => {
+    const constant = expectedMemory({ model: model(), plan: gemma('with'), manifest: files, maxLength: 1024, speculative: true });
+    const input = expectedMemory({ model: model(), plan: gemma('with'), manifest: files, maxLength: 1024, speculative: true, lmHead: 'input' });
+    expect(constant.speculativeBytes).toBe(601 * MB); expect(constant.tableShared).toBe(false);
+    expect(input.speculativeBytes).toBe(0); expect(input.tableShared).toBe(true);
+    expect(input.weightBytes).toBe(constant.weightBytes);
+    expect(constant.totalBytes - input.totalBytes).toBe(601 * MB);
+    expect(speculativeExtraBytes(gemma('with'), files, 'input')).toBe(0); expect(speculativeExtraBytes(gemma('with'), files, 'constant')).toBe(601 * MB); expect(speculativeExtraBytes(gemma('with'), files)).toBe(601 * MB);
+  });
+  it('is the same as before without the option, with speculative decoding off, or when the package cannot share the table', () => {
+    const base = (plan_: Plan, o: { speculative?: boolean; lmHead?: 'constant' | 'input' } = {}) => expectedMemory({ model: model(), plan: plan_, manifest: files, maxLength: 1024, ...o });
+    expect(base(gemma('with'), { speculative: false, lmHead: 'input' })).toEqual(base(gemma('with'), { speculative: false }));   // off: no copy either way, nothing to say
+    expect(base(gemma('with'), { speculative: false, lmHead: 'input' }).tableShared).toBe(false);
+    expect(base(gemma('with'), { speculative: true, lmHead: 'constant' })).toEqual(base(gemma('with'), { speculative: true }));
+    for (const unshared of [gemma('without'), gemma('with', false), { ...gemma('with'), architecture_kind: 'qwen3' } as unknown as Plan]) {   // no verify input graph, no decode input graph, the Qwen3-like runtime ignores the option
+      const on = base(unshared, { speculative: true, lmHead: 'input' });
+      expect(on).toEqual(base(unshared, { speculative: true }));
+      expect(on.speculativeBytes).toBe(601 * MB); expect(on.tableShared).toBe(false);
+    }
+    expect(base(gemma('none'), { speculative: true, lmHead: 'input' }).speculativeBytes).toBe(0);   // no verify graphs: no copy to save
+    expect(base(gemma('none'), { speculative: true, lmHead: 'input' }).tableShared).toBe(false);
+  });
+});

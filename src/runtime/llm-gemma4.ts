@@ -7,7 +7,8 @@
 //  * decode block groups (blocksPerGraph = K > 1, a package built with --blocks-per-graph K): the N - 1 BLOCKs in runs of K, one dispatch per run (plan.chain.block_groups); the inputs of a group graph
 //    are bound by NAME: residual / attention_output of its first block, <layer type>_rope_cos / _rope_sin / _attention_mask, and b<j>_ = the weights, per-layer input and caches of block j. Prefill has no groups.
 // Speculative decoding by prompt lookup (generate option `speculative`, docs/models/speculative-decoding.md; staged KV, no ring caches): a verify pass is the decode chain with C-row activations, the verify graphs
-// (HEAD, one block graph per attention kind, TAIL with all rows, the lm_head of C rows with its own baked copy of the embedding table) and a [R, C] selector pair; speculative.ts runs the loop over this class.
+// (HEAD, one block graph per attention kind, TAIL with all rows, the lm_head of C rows with its own baked copy of the embedding table, or with lmHead 'input' bound to the shared table tensors) and a [R, C] selector pair; speculative.ts runs the loop over this class.
+// Session option lmHead 'input' (llm-common.ts LmHeadMode): the output table is uploaded once as device tensors (LmTable) and bound to the decode lm_head and to every verify lm_head, which are the plan's lm_head_input graphs (the table as graph inputs); no copy is baked anywhere. Default 'constant'.
 // Python counterpart (the executable specification): python/m2w/reference/gemma4_runner.py.
 // Host cost of a decode step (what runs between two sampled tokens besides the device): the per-layer embedding row of a token is a byte-range read of a file (a network round trip on a served package), so the
 // dequantized rows are kept in an LRU cache (LoadOptions.pleCacheMiB), the generator asks for the row of a sampled token before it hands the token to the caller (the read overlaps the caller's work) and
@@ -19,7 +20,7 @@
 // their masks and the chunk / flush selectors are built for those rows, one selector pair per distinct cache size; the graphs already differ per kind, only the cache length of the sliding kinds changes.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { cosSinRowInto, invFreqFor } from './rope.js';
-import { checkTensorSize, downloadTracker, emptyStats, Prefetcher, type Built, type Stats } from './llm-common.js';
+import { checkTensorSize, downloadTracker, emptyStats, LmTable, lmHeadPart, Prefetcher, type Built, type LmHeadMode, type Stats } from './llm-common.js';
 import { pickToken, samplingOf, type Sampling } from './sampling.js';
 import { PromptCache } from './kv-reuse.js';
 import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, pickVerifyRows, speculativeLoop, type SpeculativeHost, type SpeculativeOptions, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeSupport } from './speculative.js';
@@ -50,7 +51,7 @@ interface DecodeBuffers { hidden: Half; masks: Record<string, Half>; ropeCos: Re
 
 /** The verify graphs of one row count C and what a pass needs on the device: activations of C rows, the staging selectors [R, C], the logits of C rows (built on first use, released with the session) */
 interface VerifySet {
-  rows: number; head: Built; blocks: Map<string, Built>; tail: Built; lmHead: Built; act: Activations; sel: Selectors; logits: ML; host: Half; hidden: Half; pleToken: Half;
+  rows: number; head: Built; blocks: Map<string, Built>; tail: Built; lmHead: Built; lmInput: boolean; act: Activations; sel: Selectors; logits: ML; host: Half; hidden: Half; pleToken: Half;   // lmInput: the lm_head reads the shared table tensors (lmHead 'input') instead of a copy of its own
   buildMs: number; graphs: { name: string; ms: number }[]; plan: DecodeDispatch[] | null;
 }
 
@@ -69,6 +70,7 @@ export class Gemma4LLM {
   private headExtra: Record<string, ML> = {};
   private finalGamma!: ML;
   private lmHead!: Built;
+  private lmWanted: LmHeadMode = 'constant'; private lmMode: LmHeadMode = 'constant'; private lmTable: LmTable | null = null;   // session option lmHead: asked for / in effect; the output table as device tensors ('input': one set shared by the decode and the verify lm_head)
   private decodeSet!: { head: Built; blocks: Map<string, Built>; tail: Built; flush: Map<string, Built>; groups: { first: number; blocks: number; built: Built }[] };
   private prefillSets = new Map<number, PrefillSet>();
   private kv = new Map<number, Cache>(); private kvSpare = new Map<number, Cache>(); private stg = new Map<number, Cache>(); private stgSpare = new Map<number, Cache>();
@@ -133,11 +135,11 @@ export class Gemma4LLM {
     if (o.blocksPerGraph === undefined && group > 1 && !(table.decode[key] as unknown as GemmaDecodeTable).block_groups?.[String(group)]) group = 1;
     const groupSizes = Object.keys((table.decode[key] as unknown as GemmaDecodeTable).block_groups ?? {}).join(', ') || 'none';
     if (group > 1 && !(table.decode[key] as unknown as GemmaDecodeTable).block_groups?.[String(group)]) throw new Error(`the package has no decode block groups of ${group} blocks (it has ${groupSizes})`);
-    return { maxLength: +key, variant, sizes, group, fixedTokens: o.prefillFixedTokens ?? 200 };
+    return { maxLength: +key, variant, sizes, group, fixedTokens: o.prefillFixedTokens ?? 200, lmHead: (o.lmHead === 'input' ? 'input' : 'constant') as LmHeadMode };
   }
 
   private adopt(c: ReturnType<Gemma4LLM['resolve']>) {
-    this.maxLength = c.maxLength; this.variant = c.variant; this.chunkSizes = c.sizes; this.P = c.maxLength - 1; this.R = c.variant.staging_rows ?? 0; this.style = c.variant.kv_style; this.ring = ringOf(this.pkg.plan); this.fixedTokens = c.fixedTokens; this.groupSize = c.group;
+    this.maxLength = c.maxLength; this.variant = c.variant; this.chunkSizes = c.sizes; this.P = c.maxLength - 1; this.R = c.variant.staging_rows ?? 0; this.style = c.variant.kv_style; this.ring = ringOf(this.pkg.plan); this.fixedTokens = c.fixedTokens; this.groupSize = c.group; this.lmWanted = c.lmHead;
   }
 
   /** rows of the K / V cache of a layer type (the ring for the sliding layers of a window package) */
@@ -182,6 +184,7 @@ export class Gemma4LLM {
     this.ple = { path: `weights/${pleFile.file}`, weightOffset: pleWeight.offset, width: pleWeight.shape[1], scale: new (globalThis as any).Float16Array(scales.buffer) };
     this.pleCapacity = Math.floor(((options.pleCacheMiB ?? 64) * 2 ** 20) / (this.ple.width * 2));   // rows of the dequantized float16 row cache (0: no cache, every token is a read)
 
+    await this.prepareLmHead();   // lmHead 'input': the table goes to the device now (it counts as weights time), before any graph is built
     await this.buildGraphs(progress, { weight: weightBytes, scale: new Uint8Array(scaleBytes) });
 
     const uploadShard = async (shard: ManifestFile, buffer: ArrayBuffer) => {
@@ -220,13 +223,31 @@ export class Gemma4LLM {
 
   /** the constants of an lm_head graph (decode and verify): the graph binds the table as row blocks lm_head_weight_<i> / lm_head_scale_<i> when it is too big for one WebNN tensor: contiguous views of the table */
   private lmHeadProvider(lmHead: { weight: Uint8Array; scale: Uint8Array }) {
-    return (c: { external?: string; shape?: number[] }) => {
-      const part = /^lm_head_(weight|scale)(?:_(\d+))?$/.exec(c.external ?? '');
-      if (!part) throw new Error(`the lm_head graph wants the external tensor '${c.external}' which this package does not have`);
-      const [, kind, index] = part, rows = (c.shape as number[])[0], first = index === undefined ? 0 : +index * rows, count = index === undefined ? undefined : rows;
-      const bytes = kind === 'weight' ? lmHead.weight : lmHead.scale, width = kind === 'weight' ? this.pkg.model.hidden : 2;
-      return count === undefined ? (kind === 'weight' ? bytes : new Uint8Array(bytes)) : new Uint8Array(bytes.buffer, bytes.byteOffset + first * width, count * width);
-    };
+    return (c: { external?: string; shape?: number[] }) => lmHeadPart(c.external ?? '', c.shape as number[], lmHead, this.pkg.model.hidden);
+  }
+
+  /** lmHead 'input' (session option): upload the output table ONCE as device tensors (kept across reconfigure as long as the variant's table inputs are the same, released with the model) and bind them to the decode
+   *  lm_head and to every verify lm_head; or say why this session runs the constant form (a package without the lm_head_input graphs, tensors that cannot be created): never an error. */
+  private async prepareLmHead(): Promise<void> {
+    const table = this.pkg.plan.graphs[this.variant.id];
+    let note: string | undefined;
+    if (this.lmWanted === 'input') {
+      if (!table.lm_head_input) note = `variant ${this.variant.id} has no lm_head_input graph (rebuild the package graphs with a current m2w)`;
+      else {
+        try {
+          const doc: GraphDoc = JSON.parse(await this.pkg.source.text(table.lm_head_input));
+          if (!this.lmTable?.matches(doc)) {
+            this.lmTable?.destroy(); this.lmTable = null;
+            const w = this.embed.weight, sc = this.embed.scale;
+            this.lmTable = await LmTable.upload(this.ctx, doc, { weight: new Uint8Array(w.buffer, w.byteOffset, w.byteLength), scale: new Uint8Array(sc.buffer, sc.byteOffset, sc.byteLength) }, this.pkg.model.hidden);
+          }
+        } catch (error) { note = `the table tensors could not be created (${(error as Error)?.message ?? error})`; }
+      }
+    }
+    if (note || this.lmWanted !== 'input') { this.lmTable?.destroy(); this.lmTable = null; }
+    this.lmMode = this.lmTable ? 'input' : 'constant';
+    if (note) console.info(`[lm_head input] ignored: ${note}; the lm_head graphs bake the table`);
+    this.stats.lmHead = this.lmMode; this.stats.lmHeadNote = note; this.stats.lmHeadUploadMs = this.lmTable?.uploadMs;
   }
 
   private async buildGraphs(progress: Progress, lmHead: { weight: Uint8Array; scale: Uint8Array }) {
@@ -257,7 +278,7 @@ export class Gemma4LLM {
         groups.push({ first: e.first_block, blocks: e.blocks, built: byGraph.get(e.graph) as Built });
       }
     }
-    this.lmHead = await build(table.lm_head, 'lm_head', external);
+    this.lmHead = this.lmMode === 'input' ? await build(table.lm_head_input as string, 'lm_head') : await build(table.lm_head, 'lm_head', external);   // 'input': the table inputs are bound at the dispatch, nothing is baked
     const flush = new Map<string, Built>();
     for (const [type, path] of Object.entries(decode.flush ?? {})) flush.set(type, await build(path, `kv flush ${type}`));   // only the staged protocol has flush graphs
     this.decodeSet = { head: await build(decode.head, 'decode head'), blocks: this.groupSize > 1 ? new Map() : await blocks(decode.blocks, 'decode'), tail: await build(decode.tail, 'decode tail'), flush, groups };
@@ -277,6 +298,7 @@ export class Gemma4LLM {
     const config = this.resolve(options);
     this.releaseSession();
     this.adopt(config);
+    await this.prepareLmHead();
     const scale = this.embed;
     await this.buildGraphs(progress, { weight: new Uint8Array(scale.weight.buffer, scale.weight.byteOffset, scale.weight.byteLength), scale: new Uint8Array(scale.scale.buffer.slice(0)) });
     await this.allocateState();
@@ -429,7 +451,7 @@ export class Gemma4LLM {
     if (!lastChunk) return;
     dispatch(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], per_layer_input: a.ples[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma },
       { final_hidden_states: a.finalHidden });
-    dispatch(this.lmHead, { final_hidden_states: a.finalHidden }, { logits: this.logitsTensor });
+    dispatch(this.lmHead, { final_hidden_states: a.finalHidden, ...this.lmTable?.tensors }, { logits: this.logitsTensor });
   }
 
   /** the input / output records of one dispatch: the names the graph declares, looked up in `inputs` / `outputs` (a missing one is an error); `Ref`s are filled in again before every dispatch (`dynamic`) */
@@ -509,7 +531,7 @@ export class Gemma4LLM {
     }
     add(this.decodeSet.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], per_layer_input: a.ples[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma },
       { final_hidden_states: a.finalHidden }, []);
-    add(this.lmHead, { final_hidden_states: a.finalHidden }, { logits: this.logitsTensor }, []);
+    add(this.lmHead, { final_hidden_states: a.finalHidden, ...this.lmTable?.tensors }, { logits: this.logitsTensor }, []);
     return out;
   }
 
@@ -727,14 +749,16 @@ export class Gemma4LLM {
   }
 
   /** Build the verify graphs of `rows` rows (HEAD, one block graph per attention kind, TAIL with all rows, the lm_head of `rows` rows) and allocate what a pass needs (activations, selectors, logits). Every graph build is
-   *  timed (set.graphs: name + ms; the allocation too); progress { stage: 'speculative', message, loaded, total } after every step. The lm_head bakes its own copy of the embedding table: this is why the set is
+   *  timed (set.graphs: name + ms; the allocation too); progress { stage: 'speculative', message, loaded, total } after every step. The lm_head bakes its own copy of the embedding table (not with the session option lmHead 'input': it binds the shared table tensors): this is why the set is
    *  built on first use only. concurrency > 1 builds that many graphs at the same time (default 1). A failed or aborted build leaves nothing behind. */
   private async buildVerify(rows: number, o: { concurrency?: number; progress?: Progress; signal?: AbortSignal } = {}): Promise<VerifySet> {
     const files = (this.pkg.plan.graphs[this.variant.id].verify as Record<string, Record<string, VerifyGraphs>>)[String(this.maxLength)][String(rows)], started = performance.now();
     const kinds = [...new Set(this.kinds.slice(1))], blockFiles = files.blocks as Record<string, string>;
+    const lmInput = this.lmMode === 'input' && !!files.lm_head_input;   // lmHead 'input': this verify lm_head reads the shared table tensors, no second copy is baked
+    if (this.lmMode === 'input' && !lmInput) this.noteLmHead('this package has no verify lm_head_input graph: the verify lm_head bakes a copy of the table');
     const tasks: { name: string; path: string; key: string }[] = [{ name: `verify c${rows} head`, path: files.head, key: 'head' }];
     for (const kind of kinds) tasks.push({ name: `verify c${rows} block ${kind}`, path: blockFiles[kind], key: `block ${kind}` });
-    tasks.push({ name: `verify c${rows} tail`, path: files.tail, key: 'tail' }, { name: `verify c${rows} lm_head`, path: files.lm_head, key: 'lm_head' });
+    tasks.push({ name: `verify c${rows} tail`, path: files.tail, key: 'tail' }, { name: `verify c${rows} lm_head`, path: lmInput ? files.lm_head_input as string : files.lm_head, key: 'lm_head' });
     const log: { name: string; ms: number }[] = [], created: ML[] = [], total = tasks.length + 1, built = new Map<string, Built>();
     let done = 0;
     const report = (message: string) => o.progress?.({ stage: 'speculative', message, loaded: done, total });
@@ -742,7 +766,7 @@ export class Gemma4LLM {
     const w = this.embed.weight, sc = this.embed.scale, external = this.lmHeadProvider({ weight: new Uint8Array(w.buffer, w.byteOffset, w.byteLength), scale: new Uint8Array(sc.buffer, sc.byteOffset, sc.byteLength) });
     const buildTask = async (task: { name: string; path: string; key: string }) => {
       aborted();
-      const { built: graph, ms } = await this.compileGraph(task.path, task.key === 'lm_head' ? external : undefined);
+      const { built: graph, ms } = await this.compileGraph(task.path, task.key === 'lm_head' && !lmInput ? external : undefined);
       created.push(graph.graph);
       log.push({ name: task.name, ms });
       built.set(task.key, graph);
@@ -764,7 +788,7 @@ export class Gemma4LLM {
       log.push({ name: `verify c${rows} tensors`, ms: performance.now() - allocStart });
       done++; report('allocated the activations of a verify pass');
       const buildMs = performance.now() - started, get = (key: string) => built.get(key) as Built;
-      const set: VerifySet = { rows, head: get('head'), blocks: new Map(kinds.map((k) => [k, get(`block ${k}`)] as [string, Built])), tail: get('tail'), lmHead: get('lm_head'), act, sel, logits,
+      const set: VerifySet = { rows, head: get('head'), blocks: new Map(kinds.map((k) => [k, get(`block ${k}`)] as [string, Built])), tail: get('tail'), lmHead: get('lm_head'), lmInput, act, sel, logits,
         host: newHalf(C * s.vocab_padded), hidden: newHalf(C * s.hidden), pleToken: newHalf(C * this.N * (s.ple_dim as number)), buildMs, graphs: log, plan: null };
       this.builtGraphs.push(...created);
       for (const entry of log) if (!/tensors/.test(entry.name)) this.stats.graphBuilds.push({ label: `speculative ${entry.name}`, ms: entry.ms });
@@ -782,18 +806,25 @@ export class Gemma4LLM {
   /** Build (once) the verify graphs that generate({ speculative }) will use, so the first answer does not wait for them (nothing is built unless this is called or the option is used). Idempotent: a set that
    *  exists is reused (cached: true, nothing built). Not supported (no verify graphs, not the staged protocol, a window package): { supported: false, reason }, nothing happens. Progress: { stage: 'speculative',
    *  message, loaded, total } after every step. Rejects with the abort reason when `signal` fires (nothing is left behind). The weights and the KV cache are not touched; reconfigure() releases the graphs.
-   *  `grouped` and `lmHead` are options of the Qwen3-like runtime and are ignored here (single blocks, the table baked into the lm_head). */
+   *  `grouped` and `lmHead` of these options are options of the Qwen3-like runtime and are ignored here (single blocks); the table of the verify lm_head follows the SESSION option lmHead (the shared device tensors with 'input', else a copy baked into the graph). */
   async prepareSpeculative(options: SpeculativePrepareOptions = {}): Promise<SpeculativePrepared> {
     if (this.busy) throw new Error('a generation is running on this model');
     const support = this.speculativeSupport();
     if (!support.supported) return { supported: false, reason: support.reason, cached: false, buildMs: 0, graphs: [] };
     const rows = pickVerifyRows(support.rows, options.rows ?? DEFAULT_SPECULATIVE_ROWS) as number, known = this.verifySets.get(rows);
-    if (known) return { supported: true, rows, grouped: false, lmHead: 'constant', cached: true, buildMs: 0, graphs: [] };
+    if (known) return { supported: true, rows, grouped: false, lmHead: known.lmInput ? 'input' : 'constant', cached: true, buildMs: 0, graphs: [] };
     this.busy = true;   // the build allocates state tensors: not while a generation runs
     try {
       const started = performance.now(), set = await this.buildVerify(rows, { concurrency: options.concurrency, progress: options.onProgress, signal: options.signal });
-      return { supported: true, rows, grouped: false, lmHead: 'constant', cached: false, buildMs: performance.now() - started, graphs: set.graphs };
+      return { supported: true, rows, grouped: false, lmHead: set.lmInput ? 'input' : 'constant', cached: false, buildMs: performance.now() - started, graphs: set.graphs };
     } finally { this.busy = false; }
+  }
+
+  /** say (once) why the verify lm_head does not share the table although lmHead 'input' was asked for */
+  private noteLmHead(note: string) {
+    if (this.stats.lmHeadNote?.includes(note)) return;
+    this.stats.lmHeadNote = [this.stats.lmHeadNote, note].filter(Boolean).join('; ');
+    console.info(`[lm_head input] ${note}`);
   }
 
   /** What generate() does with its `speculative` option: null = plain decoding was asked for, { note } = asked for but ignored (say why), else the verify set to use (and what this generate had to build for it) */
@@ -834,7 +865,7 @@ export class Gemma4LLM {
     }
     out.push(this.dispatchRecord(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], per_layer_input: a.ples[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma },
       { final_hidden_states: a.finalHidden }, []));
-    out.push(this.dispatchRecord(set.lmHead, { final_hidden_states: a.finalHidden }, { logits: set.logits }, []));
+    out.push(this.dispatchRecord(set.lmHead, { final_hidden_states: a.finalHidden, ...(set.lmInput ? this.lmTable?.tensors : {}) }, { logits: set.logits }, []));
     return out;
   }
 
@@ -906,6 +937,7 @@ export class Gemma4LLM {
       if (!logits) return;   // aborted during the prefill: nothing was yielded
       this.stats = { ...emptyStats(), loadMs: this.stats.loadMs, buildMs: this.stats.buildMs, weightsMs: this.stats.weightsMs, prefillMs: performance.now() - t,
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: tokens.length, graphBuilds: this.stats.graphBuilds,
+        lmHead: this.stats.lmHead, lmHeadNote: this.stats.lmHeadNote, lmHeadUploadMs: this.stats.lmHeadUploadMs,
         cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled,
         ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specPrepared: !speculative.built, specBuildMs: speculative.built?.buildMs ?? 0, specBuild: speculative.built?.graphs ?? [], specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
       this.pleCounts = { hits: 0, reads: 0 };
@@ -941,6 +973,7 @@ export class Gemma4LLM {
     this.pleCache.clear();
     for (const t of this.weightTensors) t.destroy?.();
     this.weightTensors = []; this.weights = [];
+    this.lmTable?.destroy(); this.lmTable = null;
   }
 }
 

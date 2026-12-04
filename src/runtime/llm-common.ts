@@ -1,5 +1,6 @@
 // Pieces shared by the LLM runtimes (llm.ts: Qwen3-like decoders, llm-gemma4.ts: Gemma 4).
-import type { PackageSource, Progress } from './package.js';
+import type { GraphDoc } from './ir-loader.js';
+import type { ModelPackage, PackageSource, Progress } from './package.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type ML = any;
@@ -55,6 +56,8 @@ export interface Stats {
   graphBuilds: { label: string; ms: number }[];   // builder.build() time of every graph of the current session ("decode head", "prefill c256 block", "lm_head", ...)
   /** KV reuse across turns: tokens in the cache before this prompt, the leading tokens of the prompt that it held (not prefilled again) and the tokens prefilled (promptTokens = reused + prefilled) */
   cachedTokens?: number; reusedTokens?: number; prefillTokens?: number;
+  /** Gemma 4 / Qwen3.5 session option lmHead: how the lm_head graphs got the output table ('input' = one set of device tensors shared by the decode and the verify lm_head, 'constant' = baked into the graphs), the reason when 'input' was asked for and the session runs 'constant' instead, and the time of the one table upload */
+  lmHead?: LmHeadMode; lmHeadNote?: string; lmHeadUploadMs?: number;
   pleHits?: number; pleReads?: number;   // Gemma 4: decode steps whose per-layer embedding row was in memory / had to be read from the table file (so far in this generation)
   videoTokens?: number; videoGroups?: number;   // Qwen3.5 with a video: its tokens (all temporal groups) in the prompt, and the groups the tower ran on (their time is part of visionMs too)
   /** Speculative decoding (generate option `speculative`; absent when it was not asked for): active false = ignored, specNote says why. Per generation: verify rounds, draft tokens proposed / accepted, plain decode steps
@@ -88,4 +91,67 @@ export class Prefetcher {
     return this.tasks.get(index) as Promise<ArrayBuffer>;
   }
   release(index: number) { this.tasks.delete(index); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------- the output table as graph inputs (session option lmHead)
+/** How the lm_head graphs get the output table: 'constant' (default) = baked into every lm_head graph (decode, and the verify graph of speculative decoding keeps a second copy); 'input' = the table is uploaded ONCE
+ *  as device tensors and bound to the decode lm_head and to the verify lm_head (graphs with the table as inputs, plan graphs.<variant>.lm_head_input and verify.<L>.<C>.lm_head_input). Gemma 4 and Qwen3.5 packages
+ *  only; the Qwen3-like runtime ignores it (its table is one big part: measured NO-GO). A package or session that cannot use it runs 'constant' (Stats.lmHead says which, Stats.lmHeadNote why). */
+export type LmHeadMode = 'constant' | 'input';
+declare module './llm.js' {
+  interface SessionOptions { lmHead?: LmHeadMode }   // Gemma4LLM / Qwen35LLM only (see LmHeadMode)
+}
+
+/** The bytes of a table part of an lm_head graph: the constants `lm_head_weight[_i]` / `lm_head_scale[_i]` of the constant form and the inputs of the same names of the input form are contiguous row blocks of the
+ *  table (`shape[0]` rows each; without a suffix: the whole table). `hidden` = the width of a weight row. */
+export function lmHeadPart(name: string, shape: number[], table: { weight: Uint8Array; scale: Uint8Array }, hidden: number): Uint8Array {
+  const part = /^lm_head_(weight|scale)(?:_(\d+))?$/.exec(name);
+  if (!part) throw new Error(`the lm_head graph wants the external tensor '${name}' which this package does not have`);
+  const [, kind, index] = part, rows = shape[0], first = index === undefined ? 0 : +index * rows, count = index === undefined ? undefined : rows;
+  const bytes = kind === 'weight' ? table.weight : table.scale, width = kind === 'weight' ? hidden : 2;
+  return count === undefined ? (kind === 'weight' ? bytes : new Uint8Array(bytes)) : new Uint8Array(bytes.buffer, bytes.byteOffset + first * width, count * width);
+}
+
+/** the table inputs of an input-mode lm_head graph (role 'weight': lm_head_weight_<i> / lm_head_scale_<i>) */
+export const lmHeadTableInputs = (doc: GraphDoc) => doc.inputs.filter((i) => i.role === 'weight');
+
+/** Is the lmHead 'input' mode possible with this package and variant: a Gemma 4 / Qwen3.5 package with the variant's decode lm_head_input graph (and, when the variant has verify graphs, one for every verify graph, so that
+ *  speculative decoding shares the table too: `shared`)? Pure function of the plan: pages use it to decide what to show before a model is loaded. */
+export function lmHeadInputSupport(plan: ModelPackage['plan'], variantId?: string): { decode: boolean; shared: boolean } {
+  const table = plan.graphs?.[variantId ?? plan.default_variant];
+  const decode = (plan.architecture_kind === 'gemma4' || plan.architecture_kind === 'qwen35') && !!table?.lm_head_input;
+  const verify = Object.values(table?.verify ?? {}).flatMap((rows) => Object.values(rows));
+  return { decode, shared: decode && verify.every((f) => !!f.lm_head_input) };
+}
+
+/** The output table as device tensors (one set, named like the table inputs of the input-mode lm_head graphs): written once, bound to the decode lm_head and to every verify lm_head, destroyed once. */
+export class LmTable {
+  private destroyed = false;
+  private constructor(readonly tensors: Record<string, ML>, readonly signature: string, readonly bytes: number, readonly uploadMs: number) {}
+  /** create and fill the tensors of the table inputs of `doc` (an lm_head_input graph); what was created is destroyed again when one step fails */
+  static async upload(ctx: ML, doc: GraphDoc, table: { weight: Uint8Array; scale: Uint8Array }, hidden: number): Promise<LmTable> {
+    const started = performance.now(), tensors: Record<string, ML> = {};
+    let bytes = 0;
+    try {
+      for (const input of lmHeadTableInputs(doc)) {
+        checkTensorSize(input.dataType, input.shape, `lm_head table part ${input.name}`);
+        const data = lmHeadPart(input.name, input.shape, table, hidden), tensor = await ctx.createTensor({ dataType: input.dataType, shape: input.shape, writable: true, readable: false });
+        tensors[input.name] = tensor;
+        ctx.writeTensor(tensor, data);
+        bytes += data.byteLength;
+      }
+    } catch (error) {
+      for (const t of Object.values(tensors)) t.destroy?.();
+      throw error;
+    }
+    return new LmTable(tensors, LmTable.signatureOf(doc), bytes, performance.now() - started);
+  }
+  /** the names, data types and shapes of the table inputs of a graph: two graphs with the same signature read the same tensors */
+  static signatureOf(doc: GraphDoc): string { return lmHeadTableInputs(doc).map((i) => `${i.name}:${i.dataType}[${i.shape}]`).join(';'); }
+  matches(doc: GraphDoc): boolean { return !this.destroyed && this.signature === LmTable.signatureOf(doc); }
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const t of Object.values(this.tensors)) t.destroy?.();
+  }
 }

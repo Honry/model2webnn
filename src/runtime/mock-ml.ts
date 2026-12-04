@@ -124,3 +124,17 @@ export class MockContext {
 export function installMockBuilder() {
   (globalThis as any).MLGraphBuilder = class extends MockBuilder { constructor(context: MockContext) { super(context); } };
 }
+
+// ---- checks of the lmHead 'input' mode (Gemma 4 / Qwen3.5 packages with a single-part table, as the tiny golden packages have): the output table as ONE set of device tensors
+/** the tensors of the output table the runtime created on a context: the int8 weight [vocab, hidden] and the float16 scale [vocab, 1] (writable, uploaded) */
+export function tableTensors(context: MockContext, vocab: number, hidden: number): MockTensor[] {
+  return context.tensors.filter((t) => t.writable && ((t.dataType === 'int8' && t.shape.join() === [vocab, hidden].join()) || (t.dataType === 'float16' && t.shape.join() === [vocab, 1].join())));
+}
+/** the dispatches of lm_head graphs (the ones with a `logits` output), by the rows they produce: 1 = decode / prefill, C > 1 = a verify pass */
+export function lmHeadDispatches(context: MockContext, rows?: number): DispatchRecord[] {
+  return context.dispatches.filter((d) => 'logits' in d.outputs && (rows === undefined ? true : d.outputs.logits.shape[1] === rows));
+}
+/** how many table parts (the int8 weight [vocab, hidden] and the float16 scale [vocab, 1]) were BAKED into graphs as constants: the calls of a spy on MockBuilder.prototype.constant */
+export function bakedTableConstants(calls: unknown[][], vocab: number, hidden: number): number {
+  return calls.filter(([d]) => { const o = d as MockOperand; return (o.dataType === 'int8' && o.shape.join() === [vocab, hidden].join()) || (o.dataType === 'float16' && o.shape.join() === [vocab, 1].join()); }).length;
+}
