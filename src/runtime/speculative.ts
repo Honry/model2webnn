@@ -9,8 +9,8 @@ import type { Stats, StepTiming } from './llm-common.js';
  *  RECENT earlier occurrence are the draft (up to rows - 1 of them); one verify pass over [last token, draft] decides how many of them the model would have produced itself. */
 export type SpeculativeOptions = ({ method: 'lookup'; rows?: number; ngram?: number; rerun?: SpeculativeRerun } & SpeculativeBuildOptions) | false;
 
-/** Qwen3.5 only (the other families ignore it): what a verify round that kept fewer rows than it fed dispatches again to rebuild the Gated DeltaNet states. 'full' (default for now) = the whole pass again (HEAD + every block, option (a));
- *  'linear' = only HEAD and the blocks of the linear layers, from the inputs the first pass produced for them (option (a'): about 1.1 instead of 1.6 decode steps per second pass at 4 rows). The default will become 'linear' after the device runs. */
+/** Qwen3.5 only (the other families ignore it): what a verify round that kept fewer rows than it fed dispatches again to rebuild the Gated DeltaNet states. 'linear' (the default) = only HEAD and the blocks of the linear layers,
+ *  from the inputs the first pass produced for them (option (a')); 'full' = the whole pass again (HEAD + every block, option (a)), kept for comparison. */
 export type SpeculativeRerun = 'full' | 'linear';
 
 /** How the verify graphs are built when the option has to build them (prepareSpeculative takes the same): grouped true = the groups of blocks of the session's size instead of the single block graph (the default:

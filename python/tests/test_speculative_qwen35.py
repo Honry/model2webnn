@@ -232,6 +232,7 @@ def test_the_cli_help_says_qwen35_is_supported(capsys):
 
 
 # ---------------------------------------------------------------------------------------------------- the reference runner
+# the helpers below ask for the mode "full" unless a test says otherwise: the library's default is "linear" (see default_runner), and most tests here are about the full re-run
 def package_runner(variant="staged-r8-float32", rows=8, group=1, rerun="full"):
     return Qwen35Runner.from_package(GOLDEN, SPEC, variant=variant, max_length=MAX_LENGTH, chunk_sizes=[16, 32], decode_group=group, spec_rows=rows, rerun=rerun)
 
@@ -767,10 +768,27 @@ def test_the_dispatch_count_of_a_linear_rerun_follows_the_layer_types():
     assert linear_rerun_dispatches(["full_attention" if i % 4 == 3 else "linear_attention" for i in range(32)]) == 24   # Qwen3.5-4B: HEAD + 23 linear blocks (the full mode: 32)
 
 
-def test_the_rerun_mode_is_validated_and_defaults_to_full():
-    assert package_runner().rerun == "full" and package_runner(rerun="linear").rerun == "linear"
+def default_runner(variant="staged-r8-float32", rows=8):
+    """a runner built WITHOUT the rerun option: what the library gives when nobody asks for a mode"""
+    return Qwen35Runner.from_package(GOLDEN, SPEC, variant=variant, max_length=MAX_LENGTH, chunk_sizes=[16, 32], spec_rows=rows)
+
+
+def test_the_rerun_mode_is_validated_and_defaults_to_linear():
+    assert default_runner().rerun == "linear" and package_runner(rerun="linear").rerun == "linear" and package_runner().rerun == "full"   # package_runner() asks for the full mode (the tests above are about it)
+    opt = D.with_options(D.GraphOptions(**{k: v for k, v in PLAN["profile"].items() if k in D.GraphOptions.__dataclass_fields__}), kv_style="staged", compute_type="float32", staging_rows=32)
+    assert Qwen35Runner(SPEC, GOLDEN / "weights", max_length=MAX_LENGTH, chunk_sizes=(16, 32), opt=opt, spec_rows=8).rerun == "linear"   # the constructor too
     with pytest.raises(ValueError, match="rerun must be one of"):
         package_runner(rerun="partial")
+
+
+def test_a_speculative_run_without_the_rerun_option_dispatches_the_linear_rerun_and_matches_the_full_mode():
+    tokens = prompts()["repeated"]
+    default, full = default_runner(), package_runner(rerun="full")
+    got, stats = default.generate_speculative(tokens, 48, ngram=1)
+    want, want_stats = full.generate_speculative(tokens, 48, ngram=1)
+    assert got == want and stats == want_stats and default.reruns == full.reruns > 0
+    assert default.rerun_dispatches == default.reruns * LINEAR_RERUN and full.rerun_dispatches == full.reruns * FULL_RERUN   # HEAD + the linear blocks, not HEAD + every block
+    assert_identical_states(full, default)
 
 
 def assert_identical_states(a, b):

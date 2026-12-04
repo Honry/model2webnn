@@ -85,7 +85,7 @@ function scenario(hits: number[], promptLength = 50, seed = 12345) {
   });
   return { prompt, answer, at: (k: number) => answer[k] ?? 200 + (k % 7) };   // past the script: a token that matches nothing
 }
-const lookup = { method: 'lookup' as const };
+const lookup = { method: 'lookup' as const, rerun: 'full' as const };   // most tests here are about the 'full' re-run (HEAD + every block): they ask for it; the default is 'linear' (see the section about it)
 const SHORT = scenario([0, 1, 2, 3], 36);           // 36 + 30 = 66 rows
 const LONG = scenario([4, 5, 6, 7], 48);            // 48 + 46 = 94 rows
 const asZeros = (data: ArrayBufferView) => new Uint8Array(data.buffer, data.byteOffset, data.byteLength).every((b) => b === 0);
@@ -125,7 +125,7 @@ describe('Qwen3.5 speculative decoding: the answer is the plain answer', () => {
     install(plain.llm, plain.context, { n: prompt.length, at }); install(spec.llm, spec.context, { n: prompt.length, at });
     const want = await generate(plain.llm, prompt, { maxNewTokens: answer.length });
     const w = watch(spec.llm, spec.context);
-    const got = await generate(spec.llm, prompt, { maxNewTokens: answer.length, speculative: { method: 'lookup', rows: 8 } });
+    const got = await generate(spec.llm, prompt, { maxNewTokens: answer.length, speculative: { ...lookup, rows: 8 } });
     expect(want).toEqual(answer);
     expect(got).toEqual(want);
     const x = internals(spec.llm), y = internals(plain.llm);
@@ -210,7 +210,7 @@ describe('Qwen3.5 speculative decoding: the answer is the plain answer', () => {
     install(plain.llm, plain.context, { n: prompt.length, at }); install(spec.llm, spec.context, { n: prompt.length, at });
     const want = await generate(plain.llm, prompt, { maxNewTokens: answer.length });
     const w = watch(spec.llm, spec.context);
-    expect(await generate(spec.llm, prompt, { maxNewTokens: answer.length, speculative: { method: 'lookup', rows: 4 } })).toEqual(want);
+    expect(await generate(spec.llm, prompt, { maxNewTokens: answer.length, speculative: { ...lookup, rows: 4 } })).toEqual(want);
     expect(spec.llm.stats.specRows).toBe(4);
     expect((spec.llm.stats.steps as any[]).every((t) => t.tokens <= 4)).toBe(true);
     expect(w.rounds.map((r) => [r.valid, r.n])).toEqual([[4, 1], [4, 2], [4, 3], [4, 4]]);   // blocks 0 .. 3: the draft is 3 tokens; only the last round takes every row
@@ -412,12 +412,12 @@ describe("Qwen3.5 speculative decoding: the second pass over the linear layers o
     expect(sc.answer.length).toBeGreaterThan(20);
     for (const other of [full, linear, none]) expect(other.out).toEqual(sc.answer);
     const fs = full.llm.stats, ls = linear.llm.stats;
-    expect(fs.specRerun).toBe('full'); expect(ls.specRerun).toBe('linear'); expect(none.llm.stats.specRerun).toBe('full');   // the default is 'full'
+    expect(fs.specRerun).toBe('full'); expect(ls.specRerun).toBe('linear'); expect(none.llm.stats.specRerun).toBe('linear');   // the default is 'linear'
     expect(fs.specReruns).toBeGreaterThan(0);
     for (const key of ['specRounds', 'specReruns', 'specDrafted', 'specAccepted', 'specPlainSteps', 'tokensPerRound', 'flushes', 'decodeSteps'] as const) expect(ls[key], key).toEqual(fs[key]);
     expect(fs.specRerunDispatches).toBe((fs.specReruns as number) * N);                   // HEAD + 5 blocks
     expect(ls.specRerunDispatches).toBe((ls.specReruns as number) * HEAD_AND_LINEAR);     // HEAD + 3 linear blocks
-    expect(none.llm.stats.specRerunDispatches).toBe(fs.specRerunDispatches);
+    expect(none.llm.stats.specRerunDispatches).toBe(ls.specRerunDispatches);
     const a = internals(full.llm), b = internals(linear.llm);
     expect(b.cache.tokens).toEqual(a.cache.tokens);
     expect([b.position, b.base, b.filled]).toEqual([a.position, a.base, a.filled]);
@@ -527,14 +527,14 @@ describe("Qwen3.5 speculative decoding: the second pass over the linear layers o
     for (const d of spec.context.dispatches.slice(before)) for (const t of Object.values(d.outputs)) expect(frozen.has(t)).toBe(false);
   });
 
-  it('an unknown mode falls back to full (with a note); without the option there are no re-run stats at all', async () => {
+  it('an unknown mode falls back to linear, the default (with a note); without the option there are no re-run stats at all', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { prompt, answer, at } = SHORT;
     const m = await load();
     install(m.llm, m.context, { n: prompt.length, at });
     expect(await generate(m.llm, prompt, { maxNewTokens: answer.length, speculative: { method: 'lookup', rows: 4, rerun: 'partial' as any } })).toEqual(answer);
-    expect(m.llm.stats.specRerun).toBe('full');
-    expect(m.llm.stats.specRerunDispatches).toBe((m.llm.stats.specReruns as number) * N);
+    expect(m.llm.stats.specRerun).toBe('linear');
+    expect(m.llm.stats.specRerunDispatches).toBe((m.llm.stats.specReruns as number) * HEAD_AND_LINEAR);
     expect(info).toHaveBeenCalledWith(expect.stringContaining("unknown rerun mode 'partial'"));
     install(m.llm, m.context, { n: prompt.length, at });
     await generate(m.llm, prompt, { maxNewTokens: 10 });
@@ -793,7 +793,7 @@ describe('Qwen3.5 verify inputs recomputed from the protocol functions and the w
         if (x.base !== base + c) problems.push(`flush(${c}) moved the base from ${base} to ${x.base}`);
         return undefined;
       };
-      expect(await generate(llm, prompt, { maxNewTokens: answer.length, speculative: { method: 'lookup', rows } })).toEqual(answer);
+      expect(await generate(llm, prompt, { maxNewTokens: answer.length, speculative: { ...lookup, rows } })).toEqual(answer);
       expect(problems).toEqual([]);
       expect(passes.length).toBeGreaterThanOrEqual(4);
       if (rows === 8) expect(passes.some((p) => p.filled + 1 + p.draft.length > R)).toBe(true);   // a partial flush happened in front of a pass
@@ -1402,10 +1402,10 @@ describe.skipIf(!hasReal)('real package qwen35-4b-vl-pkg on the validating mock'
     const seeded = (seed: number) => { let s = seed >>> 0; return () => { s = (Math.imul(s ^ (s >>> 15), 2246822507) + 3266489917) >>> 0; return (s >>> 8) / 2 ** 24; }; };
     for (const sampling of [{ temperature: 0 }, { temperature: 0.7, topK: 20, topP: 0.8 }]) {
       const runs: { out: number[]; cache: number[]; stats: any }[] = [];
-      for (const speculative of [false, true, 'linear'] as const) {   // off, on (the full re-run), on with the re-run over the linear layers only
+      for (const speculative of [false, true, 'linear'] as const) {   // off, on with the full re-run (asked for), on with the re-run over the linear layers only
         llm.resetCache();
         const random = vi.spyOn(Math, 'random').mockImplementation(seeded(5)), out: number[] = [];
-        for await (const token of llm.generate(prompt, { maxNewTokens: 300, stopTokens: [], ...sampling, ...(speculative ? { speculative: { method: 'lookup', rows: 8, ...(speculative === 'linear' ? { rerun: 'linear' as const } : {}) } } : {}) })) out.push(token);
+        for await (const token of llm.generate(prompt, { maxNewTokens: 300, stopTokens: [], ...sampling, ...(speculative ? { speculative: { method: 'lookup', rows: 8, rerun: speculative === 'linear' ? 'linear' as const : 'full' as const } } : {}) })) out.push(token);
         random.mockRestore();
         runs.push({ out, cache: [...llm.cache.tokens], stats: { ...llm.stats } });
       }

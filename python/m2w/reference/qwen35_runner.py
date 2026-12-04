@@ -13,7 +13,7 @@ Speculative decoding (spec_rows > 0, staged protocol; docs/models/speculative-de
 the VERIFY graphs of spec_rows rows (the decode chain with C-row activations: head / one block per kind / all-rows tail / C-row lm_head; the full attention layers write the rows into the staging buffer, the main
 cache is read-only). The states of the Gated DeltaNet layers are READ from the current state tensors and WRITTEN to spare ones: nothing is committed. commit(fed) keeps the first len(fed) rows: all rows
 fed accepted -> the spare states become the states (swap); fewer -> the SAME pass is run again from the unchanged states with only the first len(fed) rows valid (controls valid_mask / conv_select), then
-swapped. The re-run has two modes (option rerun): "full" (option (a), the default) dispatches the whole chain again (head + every block); "linear" (option (a')) dispatches only the head and the blocks whose
+swapped. The re-run has two modes (option rerun): "full" (option (a)) dispatches the whole chain again (head + every block); "linear" (option (a'), the default) dispatches only the head and the blocks whose
 attention half is a Gated DeltaNet layer, each with the inputs it had in the first pass (verify() keeps them: the residual / attention_output that entered the block), because only the linear states depend on
 how many rows are valid: the first n rows of every activation of the first pass are already right and the full attention layers wrote their staging rows. The rope positions of the rows are decode's (the
 rope_delta of image / video positions included). generate_speculative() is the greedy loop (reference.speculative).
@@ -127,7 +127,7 @@ RERUN_MODES = ("full", "linear")
 
 class Qwen35Runner:
     def __init__(self, spec: ModelSpec, weights_dir, *, max_length: int = 128, chunk_sizes=(16,), staging_rows: int = 8, opt: Optional[D.GraphOptions] = None,
-                 graphs: Optional[dict] = None, prefill_fixed_tokens: int = 200, blocks_per_graph: int = 1, spec_rows: int = 0, rerun: str = "full"):
+                 graphs: Optional[dict] = None, prefill_fixed_tokens: int = 200, blocks_per_graph: int = 1, spec_rows: int = 0, rerun: str = "linear"):
         if rerun not in RERUN_MODES:
             raise ValueError(f"rerun must be one of {RERUN_MODES}, not {rerun!r}")
         self.spec = spec
@@ -178,7 +178,7 @@ class Qwen35Runner:
 
     @classmethod
     def from_package(cls, package, spec: ModelSpec, *, variant: Optional[str] = None, max_length: int = 0, chunk_sizes=None, prefill_fixed_tokens: int = 200,
-                     decode_group: int = 1, spec_rows: int = 0, rerun: str = "full") -> "Qwen35Runner":
+                     decode_group: int = 1, spec_rows: int = 0, rerun: str = "linear") -> "Qwen35Runner":
         package = Path(package)
         plan = json.loads((package / "plan.json").read_text(encoding="utf-8"))
         info = next(v for v in plan["variants"] if v["id"] == (variant or plan["default_variant"]))

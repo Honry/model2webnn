@@ -16,7 +16,7 @@
 // Speculative decoding by prompt lookup (generate option `speculative`, docs/models/speculative-decoding.md, docs/superpowers/specs/2026-12-04-speculative-decoding-qwen35-design.md; staged KV): a verify pass is the decode
 // chain with C-row activations over the verify graphs (HEAD, one block per kind, TAIL with all rows, the lm_head of C rows); the Gated DeltaNet layers READ their states from the current tensors and WRITE the states after ALL
 // fed rows into the spare ones (they cannot be rolled back), controls valid_mask / conv_select. commitVerify(fed): all rows accepted -> swap the states; fewer -> the SAME pass runs again with only the
-// accepted rows valid, then swap (stats.specReruns counts these). The re-run has two modes (option `rerun`): 'full' (option (a), the default: HEAD + every block again) and 'linear' (option (a'): ONLY HEAD and the blocks
+// accepted rows valid, then swap (stats.specReruns counts these). The re-run has two modes (option `rerun`): 'full' (option (a): HEAD + every block again) and 'linear' (option (a'), the default: ONLY HEAD and the blocks
 // whose attention half is a Gated DeltaNet layer, each reading the residual / attention_output the first pass produced for it; the activations are per-layer tensors (act.residuals[l] / attentionOutputs[l]), so the
 // first pass keeps every block's inputs for free, and the re-run writes the outputs nobody needs into a scratch pair (VerifySet.scratch) so that it never overwrites an input of a later re-run dispatch;
 // stats.specRerunDispatches counts the dispatches spent on re-runs). The full attention layers write the rows into the staging buffer like Gemma / Qwen3 (partial flush(count) when it has no room). speculative.ts runs the loop.
@@ -856,8 +856,8 @@ export class Qwen35LLM {
     const support = this.speculativeSupport();
     if (!support.supported) { console.info(`[speculative decoding] ignored: ${support.reason}`); return { note: support.reason as string }; }
     const rows = pickVerifyRows(support.rows, option.rows ?? DEFAULT_SPECULATIVE_ROWS) as number, ngram = Math.max(1, Math.floor(option.ngram ?? DEFAULT_SPECULATIVE_NGRAM)), known = this.verifySets.get(rows);
-    const wanted = option.rerun, rerun: RerunMode = wanted === 'linear' ? 'linear' : 'full';   // default 'full' (option (a)) until the device runs of 'linear' (option (a')) are in
-    if (wanted !== undefined && wanted !== 'full' && wanted !== 'linear') console.info(`[speculative decoding] unknown rerun mode '${String(wanted)}': using 'full'`);
+    const wanted = option.rerun, rerun: RerunMode = wanted === 'full' ? 'full' : 'linear';   // default 'linear' (option (a')); 'full' (option (a)) only when asked for
+    if (wanted !== undefined && wanted !== 'full' && wanted !== 'linear') console.info(`[speculative decoding] unknown rerun mode '${String(wanted)}': using 'linear'`);
     if (known) return { set: known, ngram, rerun, built: null };
     const set = await this.buildVerify(rows, { concurrency: option.buildConcurrency, progress, signal });
     return { set, ngram, rerun, built: { buildMs: set.buildMs, graphs: set.graphs } };
@@ -918,7 +918,7 @@ export class Qwen35LLM {
    *  the logits of all rows (row i at i * vocab_padded: the distribution after the i-th row). The rows are in the staging buffer afterwards, the new linear states in the SPARE state tensors, but NOTHING is committed:
    *  commitVerify() keeps the accepted rows. The rope position of row i is decode's (position + the rope delta of picture / video positions + i). A staging buffer that has no room for the rows is flushed first, only its filled rows.
    *  `rerun` says how commitVerify() would run the pass again (see enqueueVerify): the inputs of every linear block are kept in either case (they are per-layer tensors, nothing is copied). */
-  private async verifyPass(set: VerifySet, token: number, draft: number[], rerun: RerunMode = 'full'): Promise<Half> {
+  private async verifyPass(set: VerifySet, token: number, draft: number[], rerun: RerunMode = 'linear'): Promise<Half> {
     const s = this.pkg.model, { P, R } = this, C = set.rows, a = set.act, ctx = this.ctx, valid = 1 + draft.length, hidden = s.hidden;
     if (valid > C) throw new Error(`a verify pass of ${valid} rows does not fit the verify graphs of ${C} rows`);
     if (this.position + valid > P) throw new Error('the KV cache has no room for the verify pass');
