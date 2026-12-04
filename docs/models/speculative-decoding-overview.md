@@ -15,6 +15,13 @@ A decode step feeds one token through the whole model and reads all the weights 
 The answer is the same as without it (greedy: identical up to floating-point noise, because a position inside a batch of rows is computed slightly differently from a single row). With sampling, each draw is the draw plain decoding would make, so the distribution is unchanged.
 It pays when a verify pass costs less than the tokens it yields, so it helps on copy-heavy answers (rewriting or proofreading text, code edits, quoting the prompt or a document) and does nothing for new text: without a draft the runtime takes ordinary decode steps and the only cost is the index lookup.
 
+## When a round speculates
+
+*The session can use the option* (otherwise plain decoding with the reason, never an error): the caller asked (page switch or `spec=lookup`); the package has verify graphs (`plan.speculative`); the KV update is `staged`; the cache is not a sliding-window ring; verify graphs exist for the loaded max length with `rows` not larger than the staging buffer. The first use builds the verify graphs.
+
+*This step has a draft* (checked after every token): the last `ngram` tokens (default 3) occurred earlier in prompt + answer, followed by at least one token; none of them is a placeholder id (Qwen3.5 pictures / videos); the draft is limited by the rows, the tokens still allowed and the free cache rows.
+Otherwise the step is an ordinary decode step. When a draft exists a verify pass always runs: there is no acceptance estimate and no back-off after rejected drafts. Details: [speculative-decoding.md](speculative-decoding.md), "When a round speculates".
+
 ## How it is built
 
 **Verify graphs** (the compiler writes them, `m2w compile --spec-verify 4 8` or `m2w rebuild-graphs <package> --spec-verify 4 8`): the decode blocks with C rows in the *staged KV* form. The main cache is read-only in the pass, the C new K/V rows go into the existing staging buffer through a selector, and the mask is causal inside the staging rows.
