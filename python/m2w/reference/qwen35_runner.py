@@ -13,7 +13,10 @@ Speculative decoding (spec_rows > 0, staged protocol; docs/models/speculative-de
 the VERIFY graphs of spec_rows rows (the decode chain with C-row activations: head / one block per kind / all-rows tail / C-row lm_head; the full attention layers write the rows into the staging buffer, the main
 cache is read-only). The states of the Gated DeltaNet layers are READ from the current state tensors and WRITTEN to spare ones: nothing is committed. commit(fed) keeps the first len(fed) rows: all rows
 fed accepted -> the spare states become the states (swap); fewer -> the SAME pass is run again from the unchanged states with only the first len(fed) rows valid (controls valid_mask / conv_select), then
-swapped. The rope positions of the rows are decode's (the rope_delta of image / video positions included). generate_speculative() is the greedy loop (reference.speculative).
+swapped. The re-run has two modes (option rerun): "full" (option (a), the default) dispatches the whole chain again (head + every block); "linear" (option (a')) dispatches only the head and the blocks whose
+attention half is a Gated DeltaNet layer, each with the inputs it had in the first pass (verify() keeps them: the residual / attention_output that entered the block), because only the linear states depend on
+how many rows are valid: the first n rows of every activation of the first pass are already right and the full attention layers wrote their staging rows. The rope positions of the rows are decode's (the
+rope_delta of image / video positions included). generate_speculative() is the greedy loop (reference.speculative).
 """
 from __future__ import annotations
 
@@ -119,10 +122,16 @@ class Qwen35PackageReader(Gemma4PackageReader):
         return out
 
 
+RERUN_MODES = ("full", "linear")
+
+
 class Qwen35Runner:
     def __init__(self, spec: ModelSpec, weights_dir, *, max_length: int = 128, chunk_sizes=(16,), staging_rows: int = 8, opt: Optional[D.GraphOptions] = None,
-                 graphs: Optional[dict] = None, prefill_fixed_tokens: int = 200, blocks_per_graph: int = 1, spec_rows: int = 0):
+                 graphs: Optional[dict] = None, prefill_fixed_tokens: int = 200, blocks_per_graph: int = 1, spec_rows: int = 0, rerun: str = "full"):
+        if rerun not in RERUN_MODES:
+            raise ValueError(f"rerun must be one of {RERUN_MODES}, not {rerun!r}")
         self.spec = spec
+        self.rerun = rerun   # speculative decoding: what commit() dispatches again when it keeps fewer rows than the pass fed: "full" = head + every block (option (a)), "linear" = head + the linear blocks (option (a'))
         self.group = blocks_per_graph   # decode block groups (the prefill chain always runs one dispatch per block)
         self.opt = opt or D.GraphOptions(kv_style="staged", staging_rows=staging_rows)
         self.R, self.P = self.opt.staging_rows, max_length - 1
@@ -169,7 +178,7 @@ class Qwen35Runner:
 
     @classmethod
     def from_package(cls, package, spec: ModelSpec, *, variant: Optional[str] = None, max_length: int = 0, chunk_sizes=None, prefill_fixed_tokens: int = 200,
-                     decode_group: int = 1, spec_rows: int = 0) -> "Qwen35Runner":
+                     decode_group: int = 1, spec_rows: int = 0, rerun: str = "full") -> "Qwen35Runner":
         package = Path(package)
         plan = json.loads((package / "plan.json").read_text(encoding="utf-8"))
         info = next(v for v in plan["variants"] if v["id"] == (variant or plan["default_variant"]))
@@ -198,7 +207,7 @@ class Qwen35Runner:
             graphs["verify"] = {"head": load(files["head"]), "tail": load(files["tail"]), "lm_head": load(files["lm_head"]), "blocks": {k: load(p) for k, p in files["blocks"].items()}}
         opt = D.GraphOptions(**{**{k: v for k, v in plan["profile"].items() if k in D.GraphOptions.__dataclass_fields__}, "compute_type": info["compute_type"], "kv_style": info["kv_style"],
                                 "staging_rows": info.get("staging_rows", 64), "scatter_index_type": info.get("scatter_index_type", "int32")})
-        runner = cls(spec, package / "weights", max_length=L, chunk_sizes=sizes, opt=opt, prefill_fixed_tokens=prefill_fixed_tokens, blocks_per_graph=decode_group, graphs=graphs, spec_rows=spec_rows)
+        runner = cls(spec, package / "weights", max_length=L, chunk_sizes=sizes, opt=opt, prefill_fixed_tokens=prefill_fixed_tokens, blocks_per_graph=decode_group, graphs=graphs, spec_rows=spec_rows, rerun=rerun)
         if "vision" in plan and spec.vision:
             from .qwen35_vision import Qwen35VisionRunner
 
@@ -242,6 +251,7 @@ class Qwen35Runner:
         self.rope_delta = 0
         self._pending = None   # a verify pass that commit() has not seen yet: its spare states and its inputs (for the re-run with fewer rows)
         self.passes = self.reruns = 0   # speculative decoding: verify passes run (re-runs included) / re-runs of a pass with only the accepted rows valid
+        self.rerun_dispatches = 0       # the graph dispatches spent on re-runs: N (head + N - 1 blocks) per re-run in mode "full", head + the linear blocks in mode "linear"
 
     @property
     def cache_full(self) -> bool:
@@ -249,9 +259,11 @@ class Qwen35Runner:
         return self.position + (self.pad if self.style == "tensorScatter" else 0) >= self.P
 
     # ----------------------------------------------------------------------------------------------- one forward pass
-    def _chain(self, graphs: dict, decode: bool, hidden, rope, masks, selectors, controls, last: bool, lm_head=None, spare=None):
+    def _chain(self, graphs: dict, decode: bool, hidden, rope, masks, selectors, controls, last: bool, lm_head=None, spare=None, save=None, rerun=None):
         """One forward pass over HEAD, the BLOCKs and (last chunk / decode) TAIL + lm_head. `lm_head` (the lm_head graph of a verify pass, C rows; `graphs` = the verify graphs: the decode chain with C-row
-        activations, single blocks): the result is the logits of every row [C, vocab]. `spare` = (conv, rec) dicts: the new states of the linear layers go there instead of replacing the current ones (verify passes)."""
+        activations, single blocks): the result is the logits of every row [C, vocab]. `spare` = (conv, rec) dicts: the new states of the linear layers go there instead of replacing the current ones (verify passes).
+        `save` (a dict, verify passes): filled with layer -> (residual, attention_output) that entered the block of every linear layer (its inputs; the head's input is `hidden`). `rerun` (such a dict, the
+        option (a') re-run): only the head and the linear blocks are dispatched, each with ITS saved inputs, nothing else (no full attention block, tail or lm_head); returns None."""
         s, N = self.spec, self.spec.num_layers
         shared_inputs = {"rope_cos", "rope_sin", "attention_mask", "staging_rows_to_keep", "staging_row_selector", "rows_to_keep", "row_selector", "kv_indices", "kv_write_index"}
         staged_decode = decode and self.style == "staged"
@@ -276,6 +288,14 @@ class Qwen35Runner:
             else:
                 self.k[layer], self.v[layer] = out["updated_key"], out["updated_value"]
 
+        if rerun is not None:
+            if self.kinds[0] == "linear_attention":
+                store(0, run(graphs["head"], {"hidden_states": hidden, **feeds_for(0)}))
+            for i in range(N - 1):
+                if self.kinds[i + 1] == "linear_attention":
+                    residual, attention = rerun[i + 1]
+                    store(i + 1, run(graphs["blocks"]["linear_attention"], {"residual": residual, "attention_output": attention, **self._weights(i, self.ffn_names), **feeds_for(i + 1)}))
+            return None
         out = run(graphs["head"], {"hidden_states": hidden, **feeds_for(0)})
         store(0, out)
         residual, attention = out["residual"], out["attention_output"]
@@ -295,6 +315,8 @@ class Qwen35Runner:
                 self.trace.append(residual)   # a group has no boundary values inside: one trace entry per group
         else:
             for i in range(N - 1):
+                if save is not None and self.kinds[i + 1] == "linear_attention":
+                    save[i + 1] = (residual, attention)   # (the arrays are never changed in place: the references keep the values)
                 out = run(graphs["blocks"][self.kinds[i + 1]], {"residual": residual, "attention_output": attention, **self._weights(i, self.ffn_names), **feeds_for(i + 1)})
                 store(i + 1, out)
                 residual, attention = out["next_residual"], out["next_attention_output"]
@@ -427,7 +449,8 @@ class Qwen35Runner:
         """The VERIFY pass of speculative decoding: the rows [token] + draft (at most spec_rows) in ONE chain over the verify graphs; returns the logits of every real row [1 + len(draft), vocab] (row i = the
         distribution after consuming row i). The full attention layers write the rows into the staging buffer (flushed first, partially, when it has no room); the linear layers READ their states from the
         current state tensors and WRITE the states after the real rows into spare ones (padding rows of a short draft repeat the last real row and are not valid: valid_mask 0). NOTHING is committed:
-        commit() keeps the accepted rows. The rows have the rope positions of decode steps (position + rope_delta + i)."""
+        commit() keeps the accepted rows. The rows have the rope positions of decode steps (position + rope_delta + i). The inputs that every linear block had in this pass are kept
+        (`_pending["saved"]`) for the re-run of the mode "linear"."""
         s, P, R, C = self.spec, self.P, self.R, self.spec_rows
         valid = 1 + len(draft)
         if not C or valid > C:
@@ -444,16 +467,18 @@ class Qwen35Runner:
         masks = protocol.verify_masks(s, P, R, C, self.base, self.filled, valid)
         keep, selector = protocol.verify_selectors(R, C, self.filled, valid)
         pass_inputs = {"hidden": hidden, "rope": rope, "masks": masks, "selectors": {"staging_rows_to_keep": keep, "staging_row_selector": selector}, "valid": valid}
-        spare = ({}, {})
-        rows = self._chain(self.g["verify"], True, hidden, rope, masks, pass_inputs["selectors"], protocol.verify_controls(C, valid), True, lm_head=self.g["verify"]["lm_head"], spare=spare)
+        spare, saved = ({}, {}), {}
+        rows = self._chain(self.g["verify"], True, hidden, rope, masks, pass_inputs["selectors"], protocol.verify_controls(C, valid), True, lm_head=self.g["verify"]["lm_head"], spare=spare, save=saved)
         self.passes += 1
-        self._pending = {**pass_inputs, "spare": spare}
+        self._pending = {**pass_inputs, "spare": spare, "saved": saved}
         return rows[:valid]
 
     def commit(self, fed: list) -> None:
         """After verify(): the first len(fed) rows of the pass are really in the sequence (the pending token and the accepted draft tokens). All the rows that were fed: the spare states are swapped in. Fewer: the
-        same pass runs again from the states before it with only the first len(fed) rows valid (the staging rows it writes are the same for the accepted rows; the others are masked and overwritten later),
-        then its states are swapped in. The staging rows, `filled`, `position` and the prompt cache advance by len(fed), as decode steps would."""
+        same pass runs again from the states before it with only the first len(fed) rows valid, then its states are swapped in. Mode "full": the whole chain again (head + every block; the staging rows it
+        writes are the same for the accepted rows, the others are masked and overwritten later). Mode "linear": only the head and the linear blocks, each with the inputs it had in the first pass (the first n
+        rows of those are right whatever the rest of the pass fed; the full attention layers keep the staging rows of the first pass). The staging rows, `filled`, `position` and the prompt cache advance by
+        len(fed), as decode steps would."""
         p = self._pending
         if p is None:
             raise ValueError("commit() without a verify() pass")
@@ -462,8 +487,13 @@ class Qwen35Runner:
             raise ValueError(f"cannot commit {n} rows of a pass of {p['valid']} rows")
         spare = p["spare"]
         if n < p["valid"]:   # the states of the pass are the states after ALL its rows: run it again, only the accepted rows valid
-            spare = ({}, {})
-            self._chain(self.g["verify"], True, p["hidden"], p["rope"], p["masks"], p["selectors"], protocol.verify_controls(self.spec_rows, n), False, spare=spare)
+            spare, controls = ({}, {}), protocol.verify_controls(self.spec_rows, n)
+            if self.rerun == "linear":
+                self._chain(self.g["verify"], True, p["hidden"], p["rope"], p["masks"], p["selectors"], controls, False, spare=spare, rerun=p["saved"])
+                self.rerun_dispatches += len(p["saved"]) + (1 if self.kinds[0] == "linear_attention" else 0)   # the head + the linear blocks
+            else:
+                self._chain(self.g["verify"], True, p["hidden"], p["rope"], p["masks"], p["selectors"], controls, False, spare=spare)
+                self.rerun_dispatches += self.spec.num_layers   # the head + N - 1 blocks
             self.passes += 1
             self.reruns += 1
         self.conv, self.rec = spare   # swap: new dicts (the snapshots of the prompt keep their arrays)

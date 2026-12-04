@@ -2,7 +2,8 @@
 graphs.<variant>.verify, `m2w rebuild-graphs --spec-verify`; the weights and the image tower graphs stay as they were), what it refuses, the default graphs that must not change, and the reference runner
 (Qwen35Runner: verify / commit with the re-run of the pass / generate_speculative) whose speculative greedy generation must equal the plain greedy one: with the states of the Gated DeltaNet layers read from
 the current tensors, written to spare ones and swapped by the commit; at every accepted count 0 .. C - 1 (a re-run exactly when fewer rows than were fed are accepted), across flushes of the staging buffer,
-with short drafts (padding rows), stop tokens and max_new_tokens inside a run, the next turn, regenerate / edit with the linear-state snapshots, and a prompt with a picture (non-zero rope delta)."""
+with short drafts (padding rows), stop tokens and max_new_tokens inside a run, the next turn, regenerate / edit with the linear-state snapshots, and a prompt with a picture (non-zero rope delta).
+The last section is option (a'): rerun="linear" (the second pass dispatches HEAD + the linear blocks only, from the inputs the first pass produced) against rerun="full" and sequential decode steps."""
 import hashlib
 import json
 import shutil
@@ -230,15 +231,15 @@ def test_the_cli_help_says_qwen35_is_supported(capsys):
 
 
 # ---------------------------------------------------------------------------------------------------- the reference runner
-def package_runner(variant="staged-r8-float32", rows=8, group=1):
-    return Qwen35Runner.from_package(GOLDEN, SPEC, variant=variant, max_length=MAX_LENGTH, chunk_sizes=[16, 32], decode_group=group, spec_rows=rows)
+def package_runner(variant="staged-r8-float32", rows=8, group=1, rerun="full"):
+    return Qwen35Runner.from_package(GOLDEN, SPEC, variant=variant, max_length=MAX_LENGTH, chunk_sizes=[16, 32], decode_group=group, spec_rows=rows, rerun=rerun)
 
 
-def staged_runner(staging_rows, rows=8, compute="float32"):
+def staged_runner(staging_rows, rows=8, compute="float32", rerun="full"):
     """graphs built from the options with a staging buffer that the package does not have (r16 / r32)"""
     opt = D.GraphOptions(**{k: v for k, v in PLAN["profile"].items() if k in D.GraphOptions.__dataclass_fields__})
     opt = D.with_options(opt, kv_style="staged", compute_type=compute, staging_rows=staging_rows)
-    return Qwen35Runner(SPEC, GOLDEN / "weights", max_length=MAX_LENGTH, chunk_sizes=(16, 32), opt=opt, spec_rows=rows)
+    return Qwen35Runner(SPEC, GOLDEN / "weights", max_length=MAX_LENGTH, chunk_sizes=(16, 32), opt=opt, spec_rows=rows, rerun=rerun)
 
 
 def prompts():
@@ -747,3 +748,242 @@ def test_mutant_a_commit_that_swaps_the_first_pass_instead_of_the_rerun_is_caugh
     monkeypatch.setattr(Qwen35Runner, "commit", first_pass)
     with pytest.raises(AssertionError):
         run_state_equivalence()
+
+
+# ---------------------------------------------------------------------------------------------------- option (a'): the second pass over the linear layers only
+LINEAR_BLOCKS = [i for i in range(1, SPEC.num_layers) if SPEC.layer_kind(i) == "linear_attention"]   # the blocks whose attention half is a Gated DeltaNet layer (the tiny model: 1, 3, 4)
+LINEAR_RERUN = 1 + len(LINEAR_BLOCKS)   # HEAD (layer 0 is linear) + the linear blocks: 4 for the tiny model
+FULL_RERUN = SPEC.num_layers            # HEAD + N - 1 blocks: 6
+
+
+def linear_rerun_dispatches(layer_types):
+    """the dispatches of a re-run of the mode linear: HEAD when layer 0 is linear + one block per linear layer 1 .. N - 1"""
+    return int(layer_types[0] == "linear_attention") + sum(t == "linear_attention" for t in layer_types[1:])
+
+
+def test_the_dispatch_count_of_a_linear_rerun_follows_the_layer_types():
+    assert (linear_rerun_dispatches(SPEC.layer_types), LINEAR_RERUN, FULL_RERUN) == (4, 4, 6)   # tiny: layers L L F L L F
+    assert linear_rerun_dispatches(["full_attention" if i % 4 == 3 else "linear_attention" for i in range(32)]) == 24   # Qwen3.5-4B: HEAD + 23 linear blocks (the full mode: 32)
+
+
+def test_the_rerun_mode_is_validated_and_defaults_to_full():
+    assert package_runner().rerun == "full" and package_runner(rerun="linear").rerun == "linear"
+    with pytest.raises(ValueError, match="rerun must be one of"):
+        package_runner(rerun="partial")
+
+
+def assert_identical_states(a, b):
+    """bit for bit, not up to a tolerance: the conv state and the recurrent state of every Gated DeltaNet layer"""
+    assert a.conv.keys() == b.conv.keys() and a.rec.keys() == b.rec.keys() and len(a.conv) > 0
+    for i in a.conv:
+        np.testing.assert_array_equal(a.conv[i], b.conv[i], err_msg=f"conv state of layer {i}")
+        np.testing.assert_array_equal(a.rec[i], b.rec[i], err_msg=f"recurrent state of layer {i}")
+
+
+@pytest.mark.parametrize("rows,valid", [(8, 8), (8, 5), (8, 2), (4, 4), (4, 3), (4, 2)])
+@pytest.mark.parametrize("variant", ["staged-r8-float32", "staged-r8-float16"])
+def test_a_linear_rerun_gives_the_states_logits_and_staging_rows_of_the_full_rerun_and_of_n_decode_steps(rows, valid, variant):
+    """verify of `valid` rows, commit of n = 1 .. valid rows in both modes: identical states (bit for bit), identical next logits, identical staging rows of the accepted tokens, and the states of n sequential
+    decode steps; a re-run happens for n < valid only and costs HEAD + the linear blocks (linear) / HEAD + every block (full)"""
+    tokens = prompts()["random"]
+    seq = [11, 22, 33, 44, 55, 66, 77, 88][:valid] + [99]
+    for n in range(1, valid + 1):
+        full, linear = package_runner(variant, rows), package_runner(variant, rows, rerun="linear")
+        want = sequential_states(tokens, seq, n, rows, variant)
+        for runner in (full, linear):
+            runner.prefill(tokens)
+            runner.verify(seq[0], seq[1:valid])
+            runner.commit(seq[:n])
+        again = n < valid
+        assert (full.reruns, linear.reruns) == (int(again), int(again)) and (full.passes, linear.passes) == (1 + again, 1 + again), (valid, n)
+        assert (full.rerun_dispatches, linear.rerun_dispatches) == ((FULL_RERUN, LINEAR_RERUN) if again else (0, 0)), (valid, n)
+        assert_identical_states(full, linear)
+        assert linear.position == want.position and linear.filled == want.filled and linear.cache.tokens == want.cache.tokens
+        for layer in want.k:
+            np.testing.assert_array_equal(linear.sk[layer][:, :, :n], full.sk[layer][:, :, :n])
+            np.testing.assert_array_equal(linear.sv[layer][:, :, :n], full.sv[layer][:, :, :n])
+        got_linear, got_full, expected = linear.step(seq[n]), full.step(seq[n]), want.step(seq[n])
+        np.testing.assert_array_equal(got_linear, got_full)
+        if variant.endswith("float32"):   # (float16: a position inside a batch of rows differs from a single row by more than the tolerance of these checks; the two modes still agree bit for bit)
+            assert_same_states(want, linear)
+            assert_same_argmax(got_linear, expected)
+            np.testing.assert_allclose(got_linear, expected, atol=2e-2, rtol=2e-2)
+
+
+def spy_on_run(monkeypatch):
+    """every dispatch of the reference runner: (graph, the feeds, the outputs)"""
+    real, log = qwen35_runner.run, []
+
+    def spy(graph, feeds, **kwargs):
+        out = real(graph, feeds, **kwargs)
+        log.append((graph, feeds, out))
+        return out
+
+    monkeypatch.setattr(qwen35_runner, "run", spy)
+    return log
+
+
+@pytest.mark.parametrize("rows,valid,n", [(8, 8, 3), (8, 5, 4), (4, 4, 1)])
+def test_the_linear_rerun_dispatches_head_and_the_linear_blocks_only_each_with_its_saved_inputs(monkeypatch, rows, valid, n):
+    """the second pass: HEAD, then the linear blocks in layer order (the tiny model: blocks 1, 3, 4; block 3 contains the feed-forward half of the full attention layer 2); no full attention block, no tail, no
+    lm_head. Every block gets the arrays the FIRST pass produced for it (the outputs of the dispatch before it in the first pass), HEAD the same hidden rows, all of them the controls of n rows and the old
+    states; the outputs are the new states that are swapped in once"""
+    tokens = prompts()["random"]
+    seq = [11, 22, 33, 44, 55, 66, 77, 88][:valid]
+    runner = package_runner(rows=rows, rerun="linear")
+    runner.prefill(tokens)
+    log = spy_on_run(monkeypatch)
+    runner.verify(seq[0], seq[1:])
+    first = list(log)
+    verify = runner.g["verify"]
+    assert [id(g) for g, _, _ in first] == [id(verify["head"]), *(id(verify["blocks"][SPEC.layer_kind(i + 1)]) for i in range(SPEC.num_layers - 1)), id(verify["tail"]), id(verify["lm_head"])]
+    before = (dict(runner.conv), dict(runner.rec))
+    del log[:]
+    runner.commit(seq[:n])
+    assert len(log) == LINEAR_RERUN == runner.rerun_dispatches
+    assert [id(g) for g, _, _ in log] == [id(verify["head"])] + [id(verify["blocks"]["linear_attention"])] * len(LINEAR_BLOCKS)
+    assert log[0][1]["hidden_states"] is first[0][1]["hidden_states"]
+    for (_, feeds, _), layer in zip(log[1:], LINEAR_BLOCKS):   # in the first pass the block of layer L is first[L], fed with the outputs of first[L - 1]
+        produced, keys = first[layer - 1][2], ("residual", "attention_output") if layer == 1 else ("next_residual", "next_attention_output")
+        assert feeds["residual"] is produced[keys[0]] and feeds["attention_output"] is produced[keys[1]], layer
+        assert feeds["residual"] is first[layer][1]["residual"] and feeds["attention_output"] is first[layer][1]["attention_output"], layer
+    controls = protocol.verify_controls(rows, n)
+    for (_, feeds, out), layer in zip(log, [0, *LINEAR_BLOCKS]):
+        assert feeds["conv_state"] is before[0][layer] and feeds["recurrent_state"] is before[1][layer]   # the states from before the pass
+        np.testing.assert_array_equal(feeds["valid_mask"], controls["valid_mask"])
+        np.testing.assert_array_equal(feeds["conv_select"], controls["conv_select"])
+        assert out["new_conv_state"] is runner.conv[layer] and out["new_recurrent_state"] is runner.rec[layer]   # swapped in once, exactly these arrays
+        assert runner.conv[layer] is not before[0][layer]
+    assert set(runner.conv) == set(before[0]) == {0, *LINEAR_BLOCKS}
+
+
+def test_the_pass_keeps_the_inputs_of_every_linear_block():
+    def saved_by(first):
+        runner = package_runner(rows=4, rerun="linear")
+        runner.prefill(prompts()["random"])
+        runner.verify(first, [6, 7, 8])
+        return runner._pending["saved"]
+
+    saved = saved_by(5)
+    assert sorted(saved) == LINEAR_BLOCKS and all(r.shape == a.shape == (1, 4, SPEC.hidden) for r, a in saved.values())   # per-block tensors of the C rows
+    np.testing.assert_array_equal(saved_by(5)[3][0], saved[3][0])        # deterministic: the same pass saves the same inputs
+    assert not np.array_equal(saved_by(9)[3][0], saved[3][0])            # another first token: other inputs
+
+
+@pytest.mark.parametrize("make", [lambda rerun: package_runner(rerun=rerun), lambda rerun: package_runner(rows=4, rerun=rerun), lambda rerun: staged_runner(32, rerun=rerun), lambda rerun: package_runner("staged-r8-float16", rerun=rerun)],
+                         ids=["r8", "rows4", "r32", "float16"])
+@pytest.mark.parametrize("name", ["random", "repeated", "short"])
+def test_speculative_greedy_with_a_linear_rerun_equals_plain_greedy_and_the_full_rerun(make, name):
+    tokens = prompts()[name]
+    plain_runner = make("full")
+    plain, logits = plain_runner.generate(tokens, 48)
+    runs = {}
+    for rerun in ("full", "linear"):
+        runner = make(rerun)
+        got, stats = runner.generate_speculative(tokens, 48, ngram=1)
+        assert_same_up_to_ties(plain, logits, got)
+        assert stats["rounds"] > 0 and runner.passes == stats["rounds"] + runner.reruns
+        assert runner.rerun_dispatches == runner.reruns * (LINEAR_RERUN if rerun == "linear" else FULL_RERUN)
+        runs[rerun] = (runner, got, stats)
+    (full, full_tokens, full_stats), (linear, linear_tokens, linear_stats) = runs["full"], runs["linear"]
+    assert linear_tokens == full_tokens and linear_stats == full_stats and linear.reruns == full.reruns   # the same rounds, the same text
+    assert linear.cache.tokens == full.cache.tokens
+    assert_identical_states(full, linear)   # after the whole answer, bit for bit
+    assert_same_states(plain_runner, linear)
+    if full.reruns:
+        assert linear.rerun_dispatches < full.rerun_dispatches
+
+
+@pytest.mark.parametrize("wrong_at", [None, 0, 2, 5])
+def test_a_rejection_at_a_row_with_the_linear_rerun_gives_the_plain_tokens_and_the_dispatches_of_the_rerun(wrong_at):
+    tokens = prompts()["random"]
+    plain_runner = package_runner()
+    plain, _ = plain_runner.generate(tokens, 40)
+    runner = package_runner(rerun="linear")
+    rounds = counting(runner)
+    got, stats = runner.generate_speculative(tokens, 40, drafter=oracle(len(tokens), plain, wrong_at))
+    assert got == plain and stats["rounds"] > 3
+    assert runner.reruns == sum(1 for fed, kept in rounds if kept < fed)
+    assert runner.rerun_dispatches == runner.reruns * LINEAR_RERUN and runner.passes == stats["rounds"] + runner.reruns
+    assert_same_states(plain_runner, runner)
+
+
+def test_a_picture_in_the_prompt_with_the_linear_rerun():
+    """the rope delta of the picture positions: the saved inputs of the linear blocks are those of rows with decode's positions"""
+    patches = image(0)
+    plain_runner = package_runner()
+    plain, _ = plain_runner.generate(IMAGE_PROMPT, 36, images=[patches])
+    for wrong_at in (None, 0, 2, 5):
+        runner = package_runner(rerun="linear")
+        got, stats = runner.generate_speculative(IMAGE_PROMPT, 36, drafter=oracle(len(IMAGE_PROMPT), plain, wrong_at), images=[patches])
+        assert runner.rope_delta == -2 and stats["rounds"] > 3 and got == plain, wrong_at
+        assert_same_states(plain_runner, runner)
+
+
+def test_the_next_turn_regenerate_and_edit_after_a_speculative_turn_with_the_linear_rerun():
+    """KV reuse after a turn whose rejected rounds were re-run over the linear layers only: the states the turn leaves are the ones the next turn continues from, the snapshots are those of a plain turn"""
+    turn1 = prompts()["long"]
+    plain_runner, runner = package_runner(), package_runner(rerun="linear")
+    plain, _ = plain_runner.generate(turn1, 12)
+    got, stats = runner.generate_speculative(turn1, 12, drafter=oracle(len(turn1), plain, 2))
+    assert got == plain and stats["rounds"] > 1 and runner.reruns > 0
+    assert snapshot_positions(runner) == snapshot_positions(plain_runner)
+    assert_same_states(plain_runner, runner)
+    follow_up = turn1 + got[:-1] + [31, 32, 33]
+    fresh, fresh_logits = package_runner().generate(follow_up, 10)
+    again, _ = runner.generate_speculative(follow_up, 10, drafter=oracle(len(follow_up), fresh, 1))
+    assert_same_up_to_ties(fresh, fresh_logits, again)
+    assert runner.reused == len(turn1) + len(got) - 1
+    regenerated, want = runner.prefill(follow_up), plain_runner.prefill(follow_up, reuse=False)
+    assert runner.reused > 0
+    np.testing.assert_allclose(regenerated, want, atol=2e-2, rtol=2e-2)
+    edited = turn1 + got[:-1] + [(31 + 5) % 250 + 3, 32, 33] + again[:2]
+    np.testing.assert_allclose(runner.prefill(edited), package_runner().prefill(edited, reuse=False), atol=2e-2, rtol=2e-2)
+
+
+def run_linear_rerun_equivalence(rows=8, valid=6, n=2, tamper=None):
+    """two rounds in the mode linear (the second keeps n of `valid` rows): the states after them are those of the sequential decode steps. `tamper(saved, previous)` may change what the second pass saved
+    (`previous` = what the first round saved) before the commit"""
+    tokens = prompts()["random"]
+    first_round, seq = [5, 6, 7, 8], [11, 22, 33, 44, 55, 66, 77, 88][:valid]
+    runner = package_runner(rows=rows, rerun="linear")
+    runner.prefill(tokens)
+    runner.verify(first_round[0], first_round[1:])
+    previous = dict(runner._pending["saved"])
+    runner.commit(first_round)
+    runner.verify(seq[0], seq[1:])
+    if tamper:
+        tamper(runner._pending["saved"], previous)
+    runner.commit(seq[:n])
+    want = sequential_states(tokens, first_round + seq + [99], len(first_round) + n, rows)
+    assert_same_states(want, runner)
+    np.testing.assert_allclose(runner.step(seq[n]), want.step(seq[n]), atol=2e-2, rtol=2e-2)
+
+
+def test_the_linear_rerun_check_passes_on_the_real_runner():
+    run_linear_rerun_equivalence()
+    run_linear_rerun_equivalence(rows=4, valid=4, n=1)
+
+
+def test_mutant_a_linear_block_re_run_with_the_inputs_of_the_previous_round_is_caught():
+    def previous_round(saved, previous):
+        saved[3] = previous[3]   # the block of layer 3 sees what it was fed one round earlier
+
+    with pytest.raises(AssertionError):
+        run_linear_rerun_equivalence(tamper=previous_round)
+
+
+def test_mutant_a_linear_block_with_the_inputs_of_another_block_is_caught():
+    def swapped(saved, _previous):
+        saved[3], saved[4] = saved[4], saved[3]
+
+    with pytest.raises(AssertionError):
+        run_linear_rerun_equivalence(tamper=swapped)
+
+
+def test_mutant_a_linear_rerun_that_forgets_a_linear_block_is_caught():
+    def forgotten(saved, _previous):
+        del saved[4]   # the runner has no inputs for the block of layer 4: it cannot rewrite that state
+
+    with pytest.raises((AssertionError, KeyError)):
+        run_linear_rerun_equivalence(tamper=forgotten)
