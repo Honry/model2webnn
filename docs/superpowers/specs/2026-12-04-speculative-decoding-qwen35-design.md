@@ -8,7 +8,9 @@ Status: design, 2026-12-04. Builds on [phase 1](2026-12-01-speculative-decoding-
 > Python reference: `Qwen35Runner.verify / commit / generate_speculative` with the re-run of the pass, tests in `python/tests/test_speculative_qwen35.py`; the golden tiny Qwen3.5 package has the verify graphs.
 > Runtime: `Qwen35LLM` has `speculativeSupport / prepareSpeculative / verifyPass / commitVerify` (`llm-qwen35.ts`, tests `llm-qwen35.speculative.test.ts` on the validating mock and the real package), `stats.specReruns` counts the rounds whose pass ran a second time, the shared `NgramIndex` takes the placeholder guard,
 > `protocol.ts verifyControls` has a golden vector shared with Python, the chat page offers the option for Qwen3.5 packages that report support (still off by default) and shows the second passes, the real 4B package is rebuilt with `--spec-verify 4 8`.
-> What is left is the user's validation on the device (greedy A/B, speed, the re-run share on real prompts, memory and the preparation peak) and the decision about options (a') / (c).
+> What is left is the user's validation on the device (greedy A/B, speed, the re-run share on real prompts, memory and the preparation peak) and the decision about option (c).
+>
+> **Status (2026-12-04, later): option (a') is built behind an option, the default stays (a).** `Qwen35Runner(rerun="linear")` (Python oracle, counter `rerun_dispatches`) and `speculative: { method: 'lookup', rerun: 'linear' }` / URL `specRerun=linear` (TS runtime, `stats.specRerunDispatches`, `stats.specRerun`) re-dispatch only HEAD and the linear blocks (24 dispatches for the 4B instead of 32) from the inputs the first pass produced; the verify graphs are unchanged. The default of `rerun` flips to `'linear'` after the user's NPU run of the A/B (tokens, fingerprints and second-pass cost). Details: [docs/models/speculative-decoding.md](../../models/speculative-decoding.md), "The two re-run modes".
 
 ## Go / no-go (done)
 
@@ -27,8 +29,9 @@ The other 8 layers are normal attention with a KV cache and behave like every ot
 * All drafted rows accepted (the common case on copy-heavy answers): swap the buffers, done. One pass.
 * Fewer rows accepted (n of the `1 + draft` fed rows): run the SAME pass again from the old states with `valid_mask` = the first n rows and the matching `conv_select`, then swap. The full-attention layers write the same staging rows again (identical values for the accepted rows; the rest is masked and overwritten later).
   A rejected round costs two passes. The re-run is skipped when n equals the number of fed rows.
-* Options (a') (re-dispatch only HEAD + the linear blocks) and (c) (a small state-advance graph, exists in the builder as an experiment) are more efficient (about 10 to 35 % more speed-up at the same acceptance) and are NOT part of this phase; they need the
-  per-layer inputs of the first pass to be kept. Build (a) first, count the re-run rate on real prompts, upgrade only if it matters.
+* Options (a') (re-dispatch only HEAD + the linear blocks) and (c) (a small state-advance graph, exists in the builder as an experiment) are more efficient (about 10 to 35 % more speed-up at the same acceptance) and were NOT part of the first step; they need the
+  per-layer inputs of the first pass to be kept. Build (a) first, count the re-run rate on real prompts, upgrade only if it matters. (a') has been added since as the `rerun: 'linear'` option (see the status above): the runtime already has one residual /
+  attention-output tensor per layer in the verify chain, so the inputs are kept without a copy; the re-run's unused outputs go to a scratch pair.
 * Drafting guard (needed here more than anywhere: at low acceptance every option loses): propose a draft only when the n-gram match is long enough (the shared index `ngram` default 3, rows 8) and back off after rejected drafts; the shared loop's behaviour is the starting point,
   any Qwen3.5 specific tuning needs measurements.
 
