@@ -1,6 +1,6 @@
 // bench/raw/spec-text.js: the speculative decoding option of the chat page (URL, generate option, reasons, numbers).
 import { describe, expect, it } from 'vitest';
-import { SPEC_TIP, specBuildOptionsText, specPrepareOptions, parseSpecParams, runSpecPrep, specLine, specReruns, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
+import { SPEC_TIP, specBuildOptionsText, specPrepareOptions, parseSpecParams, runSpecPrep, specLine, specReruns, specPrepStep, specPreparedLog, specReadyText, specSetupTip, specOptionOf, specRerunCell, specPreloadReason, specRates, specReasonText, specStateText, specTip, specTurnText } from '../../bench/raw/spec-text.js';
 
 const get = (params: Record<string, string>) => (name: string) => params[name] ?? null;
 const spec = { active: true, rounds: 20, plainSteps: 12, drafted: 100, accepted: 71, tokensPerRound: 2.4 };
@@ -13,12 +13,23 @@ describe('URL parameters', () => {
     expect(parseSpecParams(get({ spec: 'off' })).mode).toBe('off');
     expect(parseSpecParams(get({ spec: 'lookup', specRows: '16', specNgram: '0' }))).toEqual({ mode: 'lookup', rows: 8, ngram: undefined, grouped: undefined, lmHead: 'constant', concurrency: 1 });
   });
+  it('specRerun=linear|full chooses what a Qwen3.5 round that kept only part of its guesses runs again; not given or anything else: the runtime decides', () => {
+    expect(parseSpecParams(get({ spec: 'lookup' })).rerun).toBeUndefined();
+    expect(parseSpecParams(get({ spec: 'lookup', specRerun: 'linear' })).rerun).toBe('linear');
+    expect(parseSpecParams(get({ spec: 'lookup', specRerun: 'FULL' })).rerun).toBe('full');
+    expect(parseSpecParams(get({ spec: 'lookup', specRerun: 'partial' })).rerun).toBeUndefined();
+    expect(parseSpecParams(get({ spec: 'lookup', specRerun: '' })).rerun).toBeUndefined();
+  });
 });
 
 describe('the generate option', () => {
   it('only with Prompt lookup chosen AND a supported session', () => {
     expect(specOptionOf({ mode: 'lookup', supported: true, rows: 8 })).toEqual({ method: 'lookup', rows: 8 });
     expect(specOptionOf({ mode: 'lookup', supported: true, rows: 4, ngram: 2 })).toEqual({ method: 'lookup', rows: 4, ngram: 2 });
+    expect(specOptionOf({ mode: 'lookup', supported: true, rows: 8, rerun: 'linear' })).toEqual({ method: 'lookup', rows: 8, rerun: 'linear' });   // passed on to the runtime (Qwen3.5 uses it, the others ignore it)
+    expect(specOptionOf({ mode: 'lookup', supported: true, rows: 8, rerun: 'full' })).toEqual({ method: 'lookup', rows: 8, rerun: 'full' });
+    expect('rerun' in (specOptionOf({ mode: 'lookup', supported: true, rows: 8, rerun: undefined }) as object)).toBe(false);   // not asked for: not passed
+    expect(specOptionOf({ mode: 'lookup', supported: false, rerun: 'linear' })).toBe(false);
     expect(specOptionOf({ mode: 'lookup', supported: false })).toBe(false);
     expect(specOptionOf({ mode: 'off', supported: true })).toBe(false);
     expect(specOptionOf()).toBe(false);
@@ -70,6 +81,26 @@ describe('the numbers', () => {
     expect(technical).toMatch(/second passes = verify rounds that kept fewer rows than they fed/);
     expect(specLine(spec)).not.toMatch(/second pass/); expect(specTip(spec)).not.toMatch(/second pass/);
     expect(SPEC_TIP).toMatch(/Qwen3\.5: .*second time/);
+  });
+  it("Qwen3.5 with the second pass over the linear layers only: said in the line, the log line, the Details cell and the tooltip; the full mode reads as before", () => {
+    const q = { ...spec, reruns: 9, rerun: 'linear' as const, rerunDispatches: 36 };
+    expect(specReruns(q)).toEqual({ count: 9, rounds: 20, linear: true, dispatches: 36 });
+    expect(specReruns({ ...q, rerun: 'full' })).toEqual({ count: 9, rounds: 20, dispatches: 36 });
+    expect(specReruns({ ...spec, reruns: 9, rerun: 'full' })).toEqual({ count: 9, rounds: 20 });
+    expect(specLine(q)).toBe('tokens per round 2.4 · draft hit rate 71 % · 38 % plain steps · 9 rounds needed a second pass (linear layers only)');
+    expect(specLine({ ...q, reruns: 1 })).toBe('tokens per round 2.4 · draft hit rate 71 % · 38 % plain steps · 1 round needed a second pass (linear layers only)');
+    expect(specTurnText(q)).toBe('spec: 2.4 tokens/round, 71 % hit, 9 second passes (linear layers only)');
+    expect(specTurnText({ ...q, reruns: 1 })).toBe('spec: 2.4 tokens/round, 71 % hit, 1 second pass (linear layers only)');
+    expect(specTurnText({ ...q, reruns: 0 })).toBe('spec: 2.4 tokens/round, 71 % hit, 0 second passes (linear layers only)');
+    expect(specRerunCell(specReruns(q) as any)).toBe('9 of 20 rounds (linear layers only)');
+    expect(specRerunCell(specReruns({ ...q, rerun: 'full' }) as any)).toBe('9 of 20 rounds');
+    const [plain, technical] = specTip(q).split(String.fromCharCode(10));
+    expect(plain).toBe(specTip({ ...q, rerun: 'full', rerunDispatches: undefined }).split(String.fromCharCode(10))[0]);   // the plain sentence does not change
+    expect(technical).toMatch(/only through the linear-attention layers/); expect(technical).toMatch(/36 graph dispatches in all/);
+    expect(specTip({ ...q, rerun: 'full' }).split(String.fromCharCode(10))[1]).not.toMatch(/only through the linear/);
+    expect(specLine({ ...spec, reruns: 9, rerun: 'full' })).toBe(specLine({ ...spec, reruns: 9 }));   // the full mode (and the stats of older runtimes) read as before
+    expect(specTurnText({ ...spec, reruns: 9, rerun: 'full' })).toBe(specTurnText({ ...spec, reruns: 9 }));
+    expect(specLine({ ...spec, rerun: 'linear' })).not.toMatch(/second pass/);   // the families that do not count second passes never say it
   });
   it('nothing when it was not active; no rate without drafts', () => {
     expect(specLine({ active: false, note: 'x' })).toBe('');

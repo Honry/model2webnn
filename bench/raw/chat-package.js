@@ -7,7 +7,7 @@ import { loadModel, CachedSource, UrlSource, openPackage, buildPrompt, Conversat
 
 import { withTechnical, approxWords } from "./plain-text.js?v=8";
 import { alignGroups, usesConversation } from "./turn-script.js?v=7";
-import { specTurnText } from "./spec-text.js?v=7";
+import { specTurnText } from "./spec-text.js?v=8";
 
 const TRANSFORMERS_URL = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const packagesUrl = new URL("../packages/", import.meta.url);
@@ -277,7 +277,7 @@ export async function loadPackageModel(ui, { url, deviceType, vision = null }) {
             conversation.commit(ids, endedBy === null ? generated : [...generated, endedBy]);
             groups.push(continued ? [turns[turns.length - 1].id] : turns.map((turn) => turn.id));   // one Conversation turn: this page turn, or (rendered from text) the whole history with it
         }
-        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, reusedTokens: llm.stats.reusedTokens ?? 0, cachedTokens: llm.stats.cachedTokens ?? 0, prefillTokens: llm.stats.prefillTokens ?? total, reuse: !(quiet || options.reuse === false), continued, spec: llm.stats.specActive === undefined ? undefined : { active: llm.stats.specActive, note: llm.stats.specNote, rows: llm.stats.specRows, rounds: llm.stats.specRounds, drafted: llm.stats.specDrafted, accepted: llm.stats.specAccepted, plainSteps: llm.stats.specPlainSteps, tokensPerRound: llm.stats.tokensPerRound, reruns: llm.stats.specReruns }, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
+        const summary = { text: answer, promptTokens: total, imageTokens: llm.stats.imageTokens ?? 0, videoTokens: llm.stats.videoTokens ?? 0, reusedTokens: llm.stats.reusedTokens ?? 0, cachedTokens: llm.stats.cachedTokens ?? 0, prefillTokens: llm.stats.prefillTokens ?? total, reuse: !(quiet || options.reuse === false), continued, spec: llm.stats.specActive === undefined ? undefined : { active: llm.stats.specActive, note: llm.stats.specNote, rows: llm.stats.specRows, rounds: llm.stats.specRounds, drafted: llm.stats.specDrafted, accepted: llm.stats.specAccepted, plainSteps: llm.stats.specPlainSteps, tokensPerRound: llm.stats.tokensPerRound, reruns: llm.stats.specReruns, rerun: llm.stats.specRerun, rerunDispatches: llm.stats.specRerunDispatches }, generated: generated.length, stopped, capacity: session.maxLength - 1, images: imageInfos, videos: videoInfos };
         if (stopped && !generated.length) {   // stopped during the prefill: no tokens, nothing to report but the prompt
             log("generation_stopped", `Generation stopped during the prefill after ${seconds(performance.now() - start)}`, { max_length: session.maxLength, prompt_tokens: total });
             setStatus("ready");
