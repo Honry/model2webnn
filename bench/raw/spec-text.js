@@ -1,6 +1,6 @@
 // The speculative decoding option of the chat page (prompt lookup; docs/models/speculative-decoding.md): the pure parts, unit-tested (no DOM).
 //
-//   parseSpecParams(get)          the URL: spec=lookup|off (default off), specRows=4|8 (default 8), specNgram=1..8 (optional), specRerun=linear|full (Qwen3.5 only, optional: not given = the runtime's default, today full) -> { mode, rows, ngram, rerun }
+//   parseSpecParams(get)          the URL: spec=lookup|off (default off), specRows=4|8 (default 8), specNgram=1..8 (optional), specRerun=linear|full (Qwen3.5 only, optional: not given = the runtime's default, linear) -> { mode, rows, ngram, rerun }
 //   specOptionOf({ mode, supported, rows, ngram, rerun })   the `speculative` option for generate(): { method: 'lookup', rows, ngram?, rerun? } only when the control says Prompt lookup AND the session supports it, else false
 //   specReasonText(reason)        the runtime's reason why it cannot run, in plain words (the control is greyed out with it)
 //   specPreloadReason({ architecture, hasVerifyGraphs, kvStyle, windowed })   the same decision before the model is loaded, from the package files

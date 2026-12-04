@@ -29,8 +29,8 @@
 //   followups=<message 1>|<message 2>|...   the follow-up messages (default texts when only turns is given); every turn logs "turn i/n: TTFT .. · tokens/s · prompt .. (reused .., prefilled ..) + output .." in the result block
 //   promptInstruction=<text>   with promptFile: the instruction written after the file text (default: Summarize the text above in two sentences.)
 //   spec=lookup|off   speculative decoding by prompt lookup (experimental, default off; Qwen3, Aion, Gemma 4 and Qwen3.5 packages built with verify graphs, staged KV update, no window caches)   specRows=4|8 (default 8)   specNgram=1..8 (default 3)
-//   specRerun=full|linear   Qwen3.5 only: what a round that kept only part of its guesses runs again to rebuild the linear-attention states: full = the whole pass again (the default for now), linear = only the head and the
-//                           linear-attention layers, from what the first pass computed (cheaper; the default will become linear once it has been checked on the device); the other families ignore it
+//   specRerun=linear|full   Qwen3.5 only: what a round that kept only part of its guesses runs again to rebuild the linear-attention states: linear = only the head and the linear-attention
+//                           layers, from what the first pass computed (cheaper; the default), full = the whole pass again (kept for comparison); the other families ignore it
 //   lmHead=input   (experiment, URL only; Gemma 4 and Qwen3.5 packages built with lm_head_input graphs, else ignored with a note in the log) the model's output table is uploaded ONCE as device tensors and bound to the decode lm_head and to the speculative decoding
 //                  verify lm_head: one copy instead of two (the 8-row lm_head compiles without the table, so the set-up is shorter); default: the table is baked into each lm_head graph (constant). The memory hint of the max lengths follows.
 //   (experiments, URL only; the set-up and the answers use the same options)   specGrouped=0|1 (not given: the runtime default, today 0; 1 = the verify blocks compiled in groups)   specLmHead=input|constant (default constant)
@@ -42,7 +42,7 @@
 //   weightFormat|wf = int4 (default) | float16 (build-time dequantization, see above)    dequantizeAt = device|host
 import { AutoTokenizer, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 import { CFG, ropeRows } from "./layer.js?v=20261119x";
-import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=34";
+import { listPackages, peekPackage, loadPackageModel, setupPackageControls, clearPackageCache, annotateMaxLengths } from "./chat-package.js?v=35";
 import { looksLikeMemoryError, nextSmallerLength, chooseGrid, imageTokenCount } from "../../lib/runtime/index.js";
 import { buildPromptOfTokens, minLengthForPrompt } from "./prompt-text.js?v=7";
 import { cacheCapacity, answerReserve, reserveRows, autoMaxNewTokens, rowsUsed, contextText, contextParts, cacheText, liveSpeed, contextLevel, contextPreview, contextNote, CONTEXT_FULL_HINT, CACHE_ALMOST_FULL_NOTE, CACHE_CUT_NOTE, lastPositionHint } from "./context-math.js?v=7";
@@ -56,7 +56,7 @@ import { createCameraUi } from "./camera-ui.js?v=6";
 import { createFileAttach } from "./file-attach.js?v=4";
 import { createVideoAttach } from "./video-attach.js?v=3";
 import { SAMPLE_FPS, noRoomText } from "./video-plan.js?v=1";
-import { parseLmHead, parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specReruns, specRerunCell, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=9";
+import { parseLmHead, parseSpecParams, specOptionOf, specPreloadReason, specReasonText, specReruns, specRerunCell, specLine, specTip, specStateText, specTurnText, runSpecPrep, specReadyText, specSetupTip, specPreparedLog, specPrepareOptions } from "./spec-text.js?v=10";
 import { parseFollowups, followupAction, reuseSplit, reuseSummary, reuseDetail, reuseTipText, firstPromptText, reuseReason, reuseAvailability, turnLine } from "./turn-script.js?v=7";
 import { composeUserText, rejection } from "./file-kinds.js?v=2";
 import { createLiveUi } from "./live-ui.js?v=15";
