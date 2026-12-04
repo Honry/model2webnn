@@ -65,6 +65,8 @@ export interface Stats {
   specPrepared?: boolean; specBuildMs?: number; specBuild?: { name: string; ms: number }[]; specRounds?: number; specDrafted?: number; specAccepted?: number; specPlainSteps?: number; tokensPerRound?: number;
   /** Qwen3.5: the verify rounds that accepted fewer rows than they fed and therefore ran their pass a second time (the Gated DeltaNet states cannot be rolled back); 0 when every round took all its rows */
   specReruns?: number;
+  /** Qwen3.5: the graph dispatches spent on those second passes (HEAD + every block in the 'full' mode, HEAD + the blocks of the linear layers in the 'linear' mode) and the mode of this generation (generate option speculative.rerun) */
+  specRerunDispatches?: number; specRerun?: 'full' | 'linear';
   imageTokens?: number; visionMs?: number; visionBuildMs?: number;   // Qwen3.5 with images: image tokens in the prompt, time of the image tower (inside prefillMs), time spent building the graphs of a grid preset on its first use (inside prefillMs, not in visionMs)
 }
 export const emptyStats = (): Stats => ({ loadMs: 0, buildMs: 0, weightsMs: 0, prefillMs: 0, prefillChunks: 0, promptTokens: 0, decodeSteps: 0, decodeMs: 0, tpotMs: 0, stepMs: [], steps: [], flushes: 0, prefillPlan: [], graphBuilds: [] });

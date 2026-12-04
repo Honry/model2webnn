@@ -13,8 +13,11 @@
 //    are bound by NAME: residual / attention_output of its first block, the shared controls of the full attention layers, and b<j>_ = the weights and the state / caches of block j. Prefill has no groups.
 // Speculative decoding by prompt lookup (generate option `speculative`, docs/models/speculative-decoding.md, docs/superpowers/specs/2026-12-04-speculative-decoding-qwen35-design.md; staged KV): a verify pass is the decode
 // chain with C-row activations over the verify graphs (HEAD, one block per kind, TAIL with all rows, the lm_head of C rows); the Gated DeltaNet layers READ their states from the current tensors and WRITE the states after ALL
-// fed rows into the spare ones (they cannot be rolled back), controls valid_mask / conv_select. commitVerify(fed): all rows accepted -> swap the states; fewer -> the SAME pass runs again (HEAD + blocks) with only the
-// accepted rows valid, then swap (stats.specReruns counts these). The full attention layers write the rows into the staging buffer like Gemma / Qwen3 (partial flush(count) when it has no room). speculative.ts runs the loop.
+// fed rows into the spare ones (they cannot be rolled back), controls valid_mask / conv_select. commitVerify(fed): all rows accepted -> swap the states; fewer -> the SAME pass runs again with only the
+// accepted rows valid, then swap (stats.specReruns counts these). The re-run has two modes (option `rerun`): 'full' (option (a), the default: HEAD + every block again) and 'linear' (option (a'): ONLY HEAD and the blocks
+// whose attention half is a Gated DeltaNet layer, each reading the residual / attention_output the first pass produced for it; the activations are per-layer tensors (act.residuals[l] / attentionOutputs[l]), so the
+// first pass keeps every block's inputs for free, and the re-run writes the outputs nobody needs into a scratch pair (VerifySet.scratch) so that it never overwrites an input of a later re-run dispatch;
+// stats.specRerunDispatches counts the dispatches spent on re-runs). The full attention layers write the rows into the staging buffer like Gemma / Qwen3 (partial flush(count) when it has no room). speculative.ts runs the loop.
 // Python counterpart (the executable specification): python/m2w/reference/qwen35_runner.py.
 // KV protocols (variant.kv_style, kv-protocol.ts) of the full attention layers: staged (staging buffer + flush graph), onehot / scatterND / tensorScatter (the attention graphs write the new rows into the
 // main cache). The Gated DeltaNet layers do not care: a pad row of a chunk (in front of the last chunk; with tensorScatter in front of the whole prompt, a chunk may be all padding) is a no-op of the
@@ -46,10 +49,13 @@ type Snapshot = Map<number, LinearState>;   // linear layer -> the state tensors
 /** The verify graphs of one row count C and what a pass needs on the device: activations of C rows, the staging selectors [R, C], the two controls of the linear blocks, the logits of C rows (built on first use, released with the session) */
 interface VerifySet {
   rows: number; head: Built; blocks: Map<string, Built>; tail: Built; lmHead: Built; act: Activations; sel: Selectors; validMask: ML; convSelect: ML; logits: ML; host: Half; hidden: Half;
+  scratch: { residual: ML; attention: ML };   // the outputs of the dispatches of a 'linear' re-run that nothing reads (a block's residual / attention_output): the saved inputs of the first pass must not be overwritten
   buildMs: number; graphs: { name: string; ms: number }[];
 }
-/** a verify pass that commitVerify() has not seen yet: its set and the rows it fed */
-interface PendingPass { set: VerifySet; valid: number }
+/** a verify pass that commitVerify() has not seen yet: its set, the rows it fed and how a re-run would be done */
+interface PendingPass { set: VerifySet; valid: number; rerun: RerunMode }
+/** what commitVerify dispatches again when fewer rows were kept than fed: 'full' = HEAD + every block (option (a)), 'linear' = HEAD + the blocks of the Gated DeltaNet layers (option (a')) */
+type RerunMode = 'full' | 'linear';
 
 export class Qwen35LLM {
   /** debugging (bench/raw/qwen35check.html): create the per-layer residual tensors readable so that debugTrace() can read them back; set BEFORE load */
@@ -776,10 +782,11 @@ export class Qwen35LLM {
       const sel = { keep: await this.writable('float16', [1, 1, R, 1]), select: await this.writable('float16', [1, 1, R, C]) };
       const validMask = await this.writable('float16', [1, 1, C, 1]), convSelect = await this.writable('float16', [1, 3, C + 3, 1]);
       const logits = await this.createTensor('float16', [1, C, s.vocab_padded], { readable: true });
+      const scratch = { residual: await this.createTensor('float16', [1, C, s.hidden]), attention: await this.createTensor('float16', [1, C, s.hidden]) };
       log.push({ name: `verify c${rows} tensors`, ms: performance.now() - allocStart });
       done++; report('allocated the activations of a verify pass');
       const buildMs = performance.now() - started, get = (key: string) => built.get(key) as Built;
-      const set: VerifySet = { rows, head: get('head'), blocks: new Map(kinds.map((k) => [k, get(`block ${k}`)] as [string, Built])), tail: get('tail'), lmHead: get('lm_head'), act, sel, validMask, convSelect, logits,
+      const set: VerifySet = { rows, head: get('head'), blocks: new Map(kinds.map((k) => [k, get(`block ${k}`)] as [string, Built])), tail: get('tail'), lmHead: get('lm_head'), act, sel, validMask, convSelect, logits, scratch,
         host: newHalf(C * s.vocab_padded), hidden: newHalf(C * s.hidden), buildMs, graphs: log };
       this.builtGraphs.push(...created);
       for (const entry of log) if (!/tensors/.test(entry.name)) this.stats.graphBuilds.push({ label: `speculative ${entry.name}`, ms: entry.ms });
@@ -812,14 +819,16 @@ export class Qwen35LLM {
   }
 
   /** What generate() does with its `speculative` option: null = plain decoding was asked for, { note } = asked for but ignored (say why), else the verify set to use (and what this generate had to build for it) */
-  private async resolveSpeculative(option: SpeculativeOptions | undefined, progress?: Progress, signal?: AbortSignal): Promise<{ set: VerifySet; ngram: number; built: { buildMs: number; graphs: { name: string; ms: number }[] } | null } | { note: string } | null> {
+  private async resolveSpeculative(option: SpeculativeOptions | undefined, progress?: Progress, signal?: AbortSignal): Promise<{ set: VerifySet; ngram: number; rerun: RerunMode; built: { buildMs: number; graphs: { name: string; ms: number }[] } | null } | { note: string } | null> {
     if (!option) return null;
     const support = this.speculativeSupport();
     if (!support.supported) { console.info(`[speculative decoding] ignored: ${support.reason}`); return { note: support.reason as string }; }
     const rows = pickVerifyRows(support.rows, option.rows ?? DEFAULT_SPECULATIVE_ROWS) as number, ngram = Math.max(1, Math.floor(option.ngram ?? DEFAULT_SPECULATIVE_NGRAM)), known = this.verifySets.get(rows);
-    if (known) return { set: known, ngram, built: null };
+    const wanted = option.rerun, rerun: RerunMode = wanted === 'linear' ? 'linear' : 'full';   // default 'full' (option (a)) until the device runs of 'linear' (option (a')) are in
+    if (wanted !== undefined && wanted !== 'full' && wanted !== 'linear') console.info(`[speculative decoding] unknown rerun mode '${String(wanted)}': using 'full'`);
+    if (known) return { set: known, ngram, rerun, built: null };
     const set = await this.buildVerify(rows, { concurrency: option.buildConcurrency, progress, signal });
-    return { set, ngram, built: { buildMs: set.buildMs, graphs: set.graphs } };
+    return { set, ngram, rerun, built: { buildMs: set.buildMs, graphs: set.graphs } };
   }
 
   /** The token ids a draft must never contain (and an n-gram of the history must not contain): the placeholders of pictures and videos. A prompt with images holds runs of the same pad id (a run matches itself and its
@@ -829,13 +838,20 @@ export class Qwen35LLM {
     return new Set([v?.image_token_id, v?.video_token_id, v?.vision_start_token_id, v?.vision_end_token_id].filter((t): t is number => typeof t === 'number'));
   }
 
-  /** One verify pass dispatch chain (decode with C-row activations): HEAD, one block per layer with the graph of its kind, and (complete) TAIL + lm_head, N + 2 dispatches in all. The Gated DeltaNet layers READ the current
-   *  states and WRITE the spare ones: NOT swapped here (commitVerify swaps them once per round, after the re-run if there is one); the full attention layers write their staging buffer into its spare and swap it
-   *  as a decode step does (a re-run of the pass reads the staging buffer the pass wrote: the rows of the accepted part are the same values again). complete false = the re-run: HEAD + the blocks only. */
-  private enqueueVerify(set: VerifySet, complete: boolean) {
+  /** One verify pass dispatch chain (decode with C-row activations): HEAD, one block per layer with the graph of its kind, and (mode 'pass') TAIL + lm_head, N + 2 dispatches in all. The Gated DeltaNet layers READ the
+   *  current states and WRITE the spare ones: NOT swapped here (commitVerify swaps them once per round, after the re-run if there is one); the full attention layers write their staging buffer into its spare and swap it
+   *  as a decode step does (a re-run of the pass reads the staging buffer the pass wrote: the rows of the accepted part are the same values again).
+   *  mode 'full' = the re-run of option (a): HEAD + every block again (no TAIL, no lm_head), N dispatches.
+   *  mode 'linear' = the re-run of option (a'): ONLY HEAD and the blocks whose attention half is a Gated DeltaNet layer (the only layers whose state depends on how many rows are valid); a block reads the residual /
+   *  attention_output the FIRST pass wrote for it (act.residuals[layer] / attentionOutputs[layer]: per-layer tensors, so they are still there; the rows below the kept count are right whatever was valid in the
+   *  pass), the old states, the controls of the kept rows, and writes the spare states again; its other outputs go to the scratch pair so that no saved input is ever overwritten. No full attention block runs
+   *  (the staging rows of the pass stay as they are: the rows of the kept part are right, the rest is masked and overwritten later). Returns the number of dispatches. */
+  private enqueueVerify(set: VerifySet, mode: 'pass' | RerunMode): number {
     const a = set.act, N = this.N, plan = this.pkg.plan, attentionNames = plan.weights.attention as Record<string, string[]>, ffnNames = plan.weights.ffn;
     const selectors = { staging_rows_to_keep: set.sel.keep, staging_row_selector: set.sel.select }, controls = { valid_mask: set.validMask, conv_select: set.convSelect };
-    const dispatch = (graph: Built, inputs: Record<string, ML>, outputs: Record<string, ML>) => this.ctx.dispatch(graph.graph, this.bind(graph, inputs), this.bind(graph, outputs, true));
+    let dispatched = 0;
+    const dispatch = (graph: Built, inputs: Record<string, ML>, outputs: Record<string, ML>) => { this.ctx.dispatch(graph.graph, this.bind(graph, inputs), this.bind(graph, outputs, true)); dispatched++; };
+    const linearOnly = mode === 'linear', scratch = set.scratch;
     const attentionInputs = (layer: number) => {
       const kind = this.kinds[layer], names = attentionNames[kind];
       if (kind === 'linear_attention') { const st = this.state.get(layer) as LinearState; return { conv_state: st.conv, recurrent_state: st.rec, ...controls, ...this.pick(names, layer) }; }
@@ -850,22 +866,27 @@ export class Qwen35LLM {
       return { updated_key: (this.stgSpare.get(layer) as Cache).key, updated_value: (this.stgSpare.get(layer) as Cache).value };
     };
     const afterwards = (layer: number) => { if (this.kinds[layer] !== 'linear_attention') this.swap(this.stg, this.stgSpare, layer); };
-    dispatch(set.head, { hidden_states: a.hidden, ...attentionInputs(0) }, { residual: a.residuals[0], attention_output: a.attentionOutputs[0], ...stateOutputs(0) });
-    afterwards(0);
+    if (!linearOnly || this.kinds[0] === 'linear_attention') {
+      dispatch(set.head, { hidden_states: a.hidden, ...attentionInputs(0) }, { residual: linearOnly ? scratch.residual : a.residuals[0], attention_output: linearOnly ? scratch.attention : a.attentionOutputs[0], ...stateOutputs(0) });
+      afterwards(0);
+    }
     for (let layer = 0; layer < N - 1; layer++) {
+      if (linearOnly && this.kinds[layer + 1] !== 'linear_attention') continue;   // (a'): the full attention layers keep what the first pass wrote
       dispatch(set.blocks.get(this.kinds[layer + 1]) as Built, { residual: a.residuals[layer], attention_output: a.attentionOutputs[layer], ...this.pick(ffnNames, layer), ...attentionInputs(layer + 1) },
-        { next_residual: a.residuals[layer + 1], next_attention_output: a.attentionOutputs[layer + 1], ...stateOutputs(layer + 1) });
+        { next_residual: linearOnly ? scratch.residual : a.residuals[layer + 1], next_attention_output: linearOnly ? scratch.attention : a.attentionOutputs[layer + 1], ...stateOutputs(layer + 1) });
       afterwards(layer + 1);
     }
-    if (!complete) return;
+    if (mode !== 'pass') return dispatched;
     dispatch(set.tail, { residual: a.residuals[N - 1], attention_output: a.attentionOutputs[N - 1], ...this.pick(ffnNames, N - 1), final_norm_gamma: this.finalGamma }, { final_hidden_states: a.finalHidden });
     dispatch(set.lmHead, { final_hidden_states: a.finalHidden }, { logits: set.logits });
+    return dispatched;
   }
 
   /** One verify pass: the rows [token] + draft (the unused rows of the graph repeat the last real row and are not valid: valid_mask 0) through the verify graphs in ONE chain over the main cache and the staging buffer; returns
    *  the logits of all rows (row i at i * vocab_padded: the distribution after the i-th row). The rows are in the staging buffer afterwards, the new linear states in the SPARE state tensors, but NOTHING is committed:
-   *  commitVerify() keeps the accepted rows. The rope position of row i is decode's (position + the rope delta of picture / video positions + i). A staging buffer that has no room for the rows is flushed first, only its filled rows. */
-  private async verifyPass(set: VerifySet, token: number, draft: number[]): Promise<Half> {
+   *  commitVerify() keeps the accepted rows. The rope position of row i is decode's (position + the rope delta of picture / video positions + i). A staging buffer that has no room for the rows is flushed first, only its filled rows.
+   *  `rerun` says how commitVerify() would run the pass again (see enqueueVerify): the inputs of every linear block are kept in either case (they are per-layer tensors, nothing is copied). */
+  private async verifyPass(set: VerifySet, token: number, draft: number[], rerun: RerunMode = 'full'): Promise<Half> {
     const s = this.pkg.model, { P, R } = this, C = set.rows, a = set.act, ctx = this.ctx, valid = 1 + draft.length, hidden = s.hidden;
     if (valid > C) throw new Error(`a verify pass of ${valid} rows does not fit the verify graphs of ${C} rows`);
     if (this.position + valid > P) throw new Error('the KV cache has no room for the verify pass');
@@ -882,8 +903,8 @@ export class Qwen35LLM {
     const { validMask, convSelect } = verifyControls(C, valid);
     ctx.writeTensor(set.validMask, validMask); ctx.writeTensor(set.convSelect, convSelect);
     const t1 = performance.now();
-    this.enqueueVerify(set, true);
-    this.pending = { set, valid };
+    this.enqueueVerify(set, 'pass');
+    this.pending = { set, valid, rerun };
     const t2 = performance.now();
     await ctx.readTensor(set.logits, set.host);
     this.lastStep = { hostMs: t1 - t0, enqueueMs: t2 - t1 + flushMs, waitMs: performance.now() - t2 };
@@ -891,8 +912,10 @@ export class Qwen35LLM {
   }
 
   /** After a verify pass: the first fed.length rows (the pending token and the accepted draft tokens) are really in the sequence. All the rows that were fed: the spare states become the states (swap). Fewer: the pass
-   *  states are those after ALL its rows, so the SAME pass (HEAD + blocks, the inputs are still on the device) runs again from the unchanged states with only the first fed.length rows valid, then its states are swapped
-   *  in (stats.specReruns). The staging rows, `filled`, `position` and the prompt cache advance by fed.length, as decode steps would. The snapshots of KV reuse are not touched (they are frozen during the prefill). */
+   *  states are those after ALL its rows, so the pass runs again from the unchanged states with only the first fed.length rows valid, then its states are swapped in (stats.specReruns; stats.specRerunDispatches counts
+   *  the dispatches of the re-runs). Mode 'full' (option (a)): the SAME pass again, HEAD + every block, the inputs are still on the device. Mode 'linear' (option (a')): only HEAD and the blocks of the Gated DeltaNet
+   *  layers, each from the inputs the first pass produced for it (see enqueueVerify). The staging rows, `filled`, `position` and the prompt cache advance by fed.length, as decode steps would. The snapshots of KV
+   *  reuse are not touched (they are frozen during the prefill). */
   private commitVerify(fed: number[]) {
     const pass = this.pending, n = fed.length;
     if (!pass) throw new Error('commitVerify() without a verify pass');
@@ -900,8 +923,9 @@ export class Qwen35LLM {
     if (n < pass.valid) {
       const t = performance.now(), { validMask, convSelect } = verifyControls(pass.set.rows, n);
       this.ctx.writeTensor(pass.set.validMask, validMask); this.ctx.writeTensor(pass.set.convSelect, convSelect);
-      this.enqueueVerify(pass.set, false);
+      const dispatched = this.enqueueVerify(pass.set, pass.rerun);
       this.stats.specReruns = (this.stats.specReruns ?? 0) + 1;
+      this.stats.specRerunDispatches = (this.stats.specRerunDispatches ?? 0) + dispatched;
       this.lastStep = { ...this.lastStep, enqueueMs: this.lastStep.enqueueMs + performance.now() - t };
     }
     for (const layer of this.state.keys()) this.swapLinear(layer);
@@ -911,7 +935,7 @@ export class Qwen35LLM {
   }
 
   /** The host of the shared decode loop of speculative decoding (speculative.ts speculativeLoop): this session with the verify set `set`, and the sampler of the running generation (every pick extends `seen`, the presence penalty set) */
-  private speculativeHost(set: VerifySet, sampling: Sampling, seen: Set<number>): SpeculativeHost {
+  private speculativeHost(set: VerifySet, rerun: RerunMode, sampling: Sampling, seen: Set<number>): SpeculativeHost {
     const llm = this, vocab = this.pkg.model.vocab;
     return {
       stats: this.stats, vocab, stride: this.pkg.model.vocab_padded,
@@ -919,7 +943,7 @@ export class Qwen35LLM {
       get room() { return llm.P - llm.position; },
       get lastStep() { return llm.lastStep; },
       step: (token) => this.step(token),
-      verifyPass: (token, draft) => this.verifyPass(set, token, draft),
+      verifyPass: (token, draft) => this.verifyPass(set, token, draft, rerun),
       commitVerify: (fed) => this.commitVerify(fed),
       sample: (logits) => { const token = pickToken(logits, vocab, sampling, seen); seen.add(token); return token; },
     };
@@ -939,11 +963,11 @@ export class Qwen35LLM {
         prefillChunks: this.stats.prefillPlan.length, prefillPlan: this.stats.prefillPlan, promptTokens: this.stats.promptTokens, graphBuilds: this.stats.graphBuilds,
         cachedTokens: this.reuseInfo.cached, reusedTokens: this.reuseInfo.reused, prefillTokens: this.reuseInfo.prefilled,
         ...(options.images?.length || options.videos?.length ? { imageTokens: this.stats.imageTokens, videoTokens: this.stats.videoTokens, videoGroups: this.stats.videoGroups, visionMs: this.stats.visionMs, visionBuildMs: this.stats.visionBuildMs } : {}),
-        ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specPrepared: !speculative.built, specBuildMs: speculative.built?.buildMs ?? 0, specBuild: speculative.built?.graphs ?? [], specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, specReruns: 0, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
+        ...(!speculative ? {} : 'set' in speculative ? { specActive: true, specRows: speculative.set.rows, specPrepared: !speculative.built, specBuildMs: speculative.built?.buildMs ?? 0, specBuild: speculative.built?.graphs ?? [], specRounds: 0, specDrafted: 0, specAccepted: 0, specPlainSteps: 0, specReruns: 0, specRerunDispatches: 0, specRerun: speculative.rerun, tokensPerRound: 0 } : { specActive: false, specNote: speculative.note }) };
       t = performance.now();
       const seen = new Set<number>(), sampling = samplingOf(options, this.pkg.plan.recommended?.sampling);   // seen: the tokens generated so far (presence penalty)
       if (speculative && 'set' in speculative) {   // the history of the lookup is the prompt as the cache holds it (pictures / videos expanded); the placeholders are never matched
-        yield* speculativeLoop(this.speculativeHost(speculative.set, sampling, seen), { rows: speculative.set.rows, ngram: speculative.ngram, tokens: this.cache.tokens.slice(), first: logits, stop, max, signal: options.signal, start: t, excluded: this.placeholders() });
+        yield* speculativeLoop(this.speculativeHost(speculative.set, speculative.rerun, sampling, seen), { rows: speculative.set.rows, ngram: speculative.ngram, tokens: this.cache.tokens.slice(), first: logits, stop, max, signal: options.signal, start: t, excluded: this.placeholders() });
         return;
       }
       for (let i = 0; i < max; i++) {
@@ -963,7 +987,8 @@ export class Qwen35LLM {
         this.stats.tpotMs = this.stats.decodeMs / this.stats.decodeSteps;
       }
     } catch (error) {
-      this.resetCache();   // a failed prefill / step leaves the cache and the states in an unknown state: the next prompt is prefilled in full
+      this.resetCache();   // a failed prefill / step / verify pass / re-run leaves the cache and the states in an unknown state: the next prompt is prefilled in full
+      this.pending = null;
       throw error;
     } finally { this.busy = false; }
   }

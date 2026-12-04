@@ -98,9 +98,9 @@ function watch(llm: Qwen35LLM, context: MockContext) {
   const flush = x.flush.bind(x); x.flush = (count?: number) => { flushes.push(count ?? x.R); return flush(count); };
   const pass = x.verifyPass.bind(x), commit = x.commitVerify.bind(x);
   let open: any = null;
-  x.verifyPass = async (set: any, token: number, draft: number[]) => {
+  x.verifyPass = async (set: any, token: number, draft: number[], rerun?: string) => {
     const swapsBefore = swaps, dispatchesBefore = context.dispatches.length, states = new Map<number, any>([...x.state.entries()].map(([l, st]: any) => [l, st]));
-    const out = await pass(set, token, draft);
+    const out = await pass(set, token, draft, rerun);
     const all = context.dispatches.slice(dispatchesBefore);
     open = { valid: 1 + draft.length, n: 0, passSwaps: swaps - swapsBefore, commitSwaps: 0, pass: all.slice(-(N + 2)), rerun: [], before: states, after: new Map(), afterStg: new Map(), at: context.dispatches.length };
     return out;
@@ -344,6 +344,204 @@ describe('Qwen3.5 speculative decoding: the answer is the plain answer', () => {
   });
 });
 
+// Option (a'): the second pass of a round that kept fewer rows than it fed dispatches HEAD and the blocks of the linear layers only (the tiny package: layers L L F L L F: HEAD + the blocks of layers 1, 3, 4 = 4 dispatches
+// instead of 6), each reading the residual / attention_output the first pass wrote for it (per-layer tensors that are still on the device).
+describe("Qwen3.5 speculative decoding: the second pass over the linear layers only (rerun 'linear')", () => {
+  beforeAll(() => { if (!(globalThis as any).Float16Array) throw new Error('needs Node 24+'); });
+  afterEach(() => vi.restoreAllMocks());
+  const LINEAR_BLOCKS = [1, 3, 4];   // the blocks whose attention half is a linear layer (layers 1 .. 5: L F L L F)
+  const HEAD_AND_LINEAR = 1 + LINEAR_BLOCKS.length;
+
+  /** a model with the verify set of `rows` rows built and a generation of the whole scenario with the given re-run mode (absent = the default) */
+  async function run(sc: typeof SHORT, rows: number, rerun?: 'full' | 'linear') {
+    const x = await load();
+    install(x.llm, x.context, { n: sc.prompt.length, at: sc.at });
+    const w = watch(x.llm, x.context);
+    await x.llm.prepareSpeculative({ rows });
+    const set = internals(x.llm).verifySets.get(rows), writesBefore = x.context.writes.length, dispatchesBefore = x.context.dispatches.length;
+    const out = await generate(x.llm, sc.prompt, { maxNewTokens: sc.answer.length, speculative: { method: 'lookup', rows, ...(rerun ? { rerun } : {}) } });
+    return { ...x, w, set, out, writesBefore, dispatchesBefore };
+  }
+
+  it('the re-run dispatches exactly HEAD + the linear blocks in layer order, each with the inputs the first pass produced for it, the old states, the controls of the kept rows; no full attention block, TAIL or lm_head', async () => {
+    const { llm, w, set, out } = await run(LONG, 8, 'linear');
+    expect(out).toEqual(LONG.answer);
+    const act = set.act, linear = set.blocks.get('linear_attention'), full = set.blocks.get('full_attention');
+    expect(w.rounds.map((r) => [r.valid, r.n])).toEqual([[8, 5], [8, 6], [8, 7], [8, 8]]);   // three rounds are re-run, the last one took every row
+    expect(llm.stats.specRerun).toBe('linear');
+    expect(llm.stats.specReruns).toBe(3);
+    expect(llm.stats.specRerunDispatches).toBe(3 * HEAD_AND_LINEAR);
+    for (const r of w.rounds) {
+      expect(r.pass.length).toBe(N + 2);   // the first pass is always the whole chain
+      expect(r.commitSwaps, 'one swap per linear layer per round, none by the re-run').toBe(LINEAR.length);
+      if (r.n === r.valid) { expect(r.rerun.length).toBe(0); continue; }
+      expect(r.rerun.length).toBe(HEAD_AND_LINEAR);
+      expect(r.rerun.map((d: any) => d.graph)).toEqual([set.head.graph, linear.graph, linear.graph, linear.graph]);
+      for (const d of r.rerun) for (const g of [full.graph, set.tail.graph, set.lmHead.graph]) expect(d.graph).not.toBe(g);
+      expect(r.rerun[0].inputs.hidden_states).toBe(r.pass[0].inputs.hidden_states); expect(r.rerun[0].inputs.hidden_states).toBe(act.hidden);
+      LINEAR_BLOCKS.forEach((layer, j) => {   // in the first pass the block of layer L is pass[L], fed with the outputs of pass[L - 1]
+        const d = r.rerun[1 + j], first = r.pass[layer], previous = r.pass[layer - 1];
+        expect(first.graph).toBe(linear.graph);
+        expect(d.inputs.residual, `residual of block ${layer}`).toBe(first.inputs.residual); expect(d.inputs.attention_output).toBe(first.inputs.attention_output);
+        expect(d.inputs.residual).toBe(layer === 1 ? previous.outputs.residual : previous.outputs.next_residual);   // what the dispatch before it wrote in the first pass
+        expect(d.inputs.attention_output).toBe(layer === 1 ? previous.outputs.attention_output : previous.outputs.next_attention_output);
+        expect(d.inputs.residual).toBe(act.residuals[layer - 1]); expect(d.inputs.attention_output).toBe(act.attentionOutputs[layer - 1]);
+      });
+      LINEAR.forEach((layer, i) => {   // the same inputs (the states before the pass), the same spares as outputs, the controls of the kept rows
+        const d = r.rerun[i], first = r.pass[layer];
+        expect(d.inputs.conv_state).toBe(first.inputs.conv_state); expect(d.inputs.recurrent_state).toBe(first.inputs.recurrent_state);
+        expect(d.outputs.new_conv_state).toBe(first.outputs.new_conv_state); expect(d.outputs.new_recurrent_state).toBe(first.outputs.new_recurrent_state);
+        expect(d.inputs.valid_mask).toBe(set.validMask); expect(d.inputs.conv_select).toBe(set.convSelect);
+        expect(r.after.get(layer).conv).toBe(d.outputs.new_conv_state); expect(r.after.get(layer).rec).toBe(d.outputs.new_recurrent_state);   // the tensors the re-run wrote are the current states
+      });
+      // nothing a later re-run dispatch (or the next pass's reading) needs is overwritten: the outputs nobody reads go to the scratch pair
+      const written = new Set(r.rerun.flatMap((d: any) => Object.values(d.outputs)));
+      for (const t of [...act.residuals, ...act.attentionOutputs, act.hidden]) expect(written.has(t)).toBe(false);
+      for (const d of r.rerun) { expect(Object.values(d.inputs)).not.toContain(set.scratch.residual); expect(Object.values(d.inputs)).not.toContain(set.scratch.attention); }
+      expect(r.rerun[0].outputs.residual).toBe(set.scratch.residual); expect(r.rerun[0].outputs.attention_output).toBe(set.scratch.attention);
+      for (const d of r.rerun.slice(1)) { expect(d.outputs.next_residual).toBe(set.scratch.residual); expect(d.outputs.next_attention_output).toBe(set.scratch.attention); }
+      // the full attention layers: no second swap, the staging buffers are those the first pass wrote
+      for (const layer of FULL) expect(r.afterStg.get(layer).key).toBe(r.pass[layer].outputs.updated_key);
+    }
+    expect(set.scratch.residual).not.toBe(set.scratch.attention);
+    expect(set.scratch.residual.shape).toEqual([1, 8, 128]);
+  });
+
+  it.each<[string, typeof SHORT, number]>([['SHORT, 4 rows', SHORT, 4], ['SHORT, 8 rows', SHORT, 8], ['LONG, 8 rows', LONG, 8]])('the modes give identical results: tokens, cache, stats, every host write, the state tensors; only the re-run dispatches differ (%s)', async (_name, sc, rows) => {
+    const full = await run(sc, rows, 'full'), linear = await run(sc, rows, 'linear'), none = await run(sc, rows);
+    expect(sc.answer.length).toBeGreaterThan(20);
+    for (const other of [full, linear, none]) expect(other.out).toEqual(sc.answer);
+    const fs = full.llm.stats, ls = linear.llm.stats;
+    expect(fs.specRerun).toBe('full'); expect(ls.specRerun).toBe('linear'); expect(none.llm.stats.specRerun).toBe('full');   // the default is 'full'
+    expect(fs.specReruns).toBeGreaterThan(0);
+    for (const key of ['specRounds', 'specReruns', 'specDrafted', 'specAccepted', 'specPlainSteps', 'tokensPerRound', 'flushes', 'decodeSteps'] as const) expect(ls[key], key).toEqual(fs[key]);
+    expect(fs.specRerunDispatches).toBe((fs.specReruns as number) * N);                   // HEAD + 5 blocks
+    expect(ls.specRerunDispatches).toBe((ls.specReruns as number) * HEAD_AND_LINEAR);     // HEAD + 3 linear blocks
+    expect(none.llm.stats.specRerunDispatches).toBe(fs.specRerunDispatches);
+    const a = internals(full.llm), b = internals(linear.llm);
+    expect(b.cache.tokens).toEqual(a.cache.tokens);
+    expect([b.position, b.base, b.filled]).toEqual([a.position, a.base, a.filled]);
+    const ids = (m: Map<number, any>, f: (v: any) => any) => JSON.stringify([...m.entries()].map(([l, v]) => [l, f(v)]));
+    expect(ids(b.state, (st) => [st.conv.id, st.rec.id])).toBe(ids(a.state, (st) => [st.conv.id, st.rec.id]));              // the same swaps: the same tensors are current
+    expect(ids(b.stateSpare, (st) => [st.conv.id, st.rec.id])).toBe(ids(a.stateSpare, (st) => [st.conv.id, st.rec.id]));
+    // (which of the two staging tensors of a full attention layer is current may differ: the full mode swaps them in its re-run too, the linear mode does not run those layers again; both hold the kept rows)
+    const pair = (x: any, layer: number) => JSON.stringify([x.stg.get(layer).key.id, x.stgSpare.get(layer).key.id].sort());
+    for (const layer of FULL) expect(pair(b, layer)).toBe(pair(a, layer));
+    const writes = (x: typeof full) => JSON.stringify(x.context.writes.slice(x.writesBefore).map((w2) => [w2.tensor.id, Array.from(w2.data as any)]));
+    expect(writes(linear)).toBe(writes(full));   // the host wrote exactly the same tensors with the same values in the same order
+    const count = (x: typeof full) => x.context.dispatches.length - x.dispatchesBefore;
+    expect(count(full) - count(linear)).toBe((fs.specReruns as number) * (N - HEAD_AND_LINEAR));   // two dispatches fewer per re-run (the two full attention blocks)
+  });
+
+  it('the dispatch counts add up: the linear blocks run in every pass and every re-run, the full attention blocks in the passes only, TAIL / lm_head once per pass', async () => {
+    const { llm, set, context, dispatchesBefore } = await run(LONG, 8, 'linear');
+    const dispatches = context.dispatches.slice(dispatchesBefore), count = (g: any) => dispatches.filter((d: any) => d.graph === g).length, s = llm.stats, rounds = s.specRounds as number, reruns = s.specReruns as number;
+    expect(reruns).toBe(3);
+    expect(count(set.head.graph)).toBe(rounds + reruns);
+    expect(count(set.blocks.get('linear_attention').graph)).toBe((rounds + reruns) * LINEAR_BLOCKS.length);
+    expect(count(set.blocks.get('full_attention').graph)).toBe(rounds * FULL.length);   // not in the re-runs
+    expect(count(set.tail.graph)).toBe(rounds); expect(count(set.lmHead.graph)).toBe(rounds);
+  });
+
+  it('an error during the re-run invalidates the cache AND the snapshots; the next prompt is prefilled in full and works', async () => {
+    const { prompt, answer, at } = LONG;
+    const spec = await load(), x = internals(spec.llm);
+    install(spec.llm, spec.context, { n: prompt.length, at });
+    await generate(spec.llm, prompt, { maxNewTokens: 3 });
+    await generate(spec.llm, [...prompt, ...answer.slice(0, 2), 5, 6, 7], { maxNewTokens: 3 });   // a second prompt: reuse makes snapshots
+    expect(x.snapshots.size).toBeGreaterThan(0);
+    await spec.llm.prepareSpeculative({ rows: 8 });
+    const set = x.verifySets.get(8), real = spec.context.dispatch.bind(spec.context);
+    let heads = 0;
+    spec.context.dispatch = (graph: any, inputs: any, outputs: any) => { if (graph === set.head.graph && ++heads === 2) throw new Error('device lost in the re-run'); return real(graph, inputs, outputs); };   // the 1st HEAD is the first pass of round 1, the 2nd its re-run
+    install(spec.llm, spec.context, { n: prompt.length, at });
+    await expect(generate(spec.llm, prompt, { maxNewTokens: 60, speculative: { method: 'lookup', rows: 8, rerun: 'linear' } })).rejects.toThrow(/device lost in the re-run/);
+    expect(heads).toBe(2);
+    expect(x.cache.tokens).toEqual([]);
+    expect(x.snapshots.size).toBe(0); expect(x.held.size).toBe(0);
+    expect(x.pending).toBeNull();
+    spec.context.dispatch = real;
+    install(spec.llm, spec.context, { n: prompt.length, at });
+    expect(await generate(spec.llm, prompt, { maxNewTokens: 20, speculative: { method: 'lookup', rows: 8, rerun: 'linear' } })).toEqual(answer.slice(0, 20));
+  });
+
+  it('abort: the generation ends at a round boundary, the cache holds only fed tokens, no pass is left half committed, the next prompt works', async () => {
+    const { prompt, answer, at } = LONG;
+    const spec = await load(), fresh = await load();
+    install(spec.llm, spec.context, { n: prompt.length, at });
+    const controller = new AbortController(), seen: number[] = [];
+    for await (const token of spec.llm.generate(prompt, { maxNewTokens: 60, stopTokens: [], temperature: 0, signal: controller.signal, speculative: { method: 'lookup', rerun: 'linear' } })) {
+      seen.push(token);
+      if (seen.length === 9) controller.abort();
+    }
+    expect(seen.length).toBeGreaterThanOrEqual(9); expect(seen.length).toBeLessThan(30);
+    expect(seen).toEqual(answer.slice(0, seen.length));
+    expect(spec.llm.stats.specReruns).toBeGreaterThan(0);
+    expect(spec.llm.stats.specRerunDispatches).toBe((spec.llm.stats.specReruns as number) * HEAD_AND_LINEAR);
+    const cache = internals(spec.llm).cache.tokens as number[];
+    expect(cache).toEqual([...prompt, ...answer].slice(0, cache.length));
+    expect(internals(spec.llm).pending).toBeNull();
+    const next = [...prompt, ...answer.slice(0, 5), 9, 9, 9];
+    install(spec.llm, spec.context, { n: next.length, at: (k) => 100 + (k % 9) });
+    install(fresh.llm, fresh.context, { n: next.length, at: (k) => 100 + (k % 9) });
+    expect(await generate(spec.llm, next, { maxNewTokens: 10 })).toEqual(await generate(fresh.llm, next, { maxNewTokens: 10 }));
+  });
+
+  it('maxNewTokens cuts inside an accepted run and a stop token ends the answer, with the cache a plain loop would have fed (re-runs in the linear mode)', async () => {
+    const { prompt, answer, at } = LONG;
+    const plain = await load(), spec = await load();
+    install(plain.llm, plain.context, { n: prompt.length, at }); install(spec.llm, spec.context, { n: prompt.length, at });
+    const linear = { method: 'lookup' as const, rerun: 'linear' as const };
+    for (let max = 1; max <= 40; max++) {
+      const want = await generate(plain.llm, prompt, { maxNewTokens: max, reuse: false }), got = await generate(spec.llm, prompt, { maxNewTokens: max, reuse: false, speculative: linear });
+      expect(got, `max ${max}`).toEqual(want);
+      expect(internals(spec.llm).cache.tokens, `max ${max}`).toEqual(internals(plain.llm).cache.tokens);
+    }
+    for (const position of [5, 10, 14, 22]) {
+      const stop = answer[position];
+      if (answer.indexOf(stop) !== position) continue;
+      const want = await generate(plain.llm, prompt, { maxNewTokens: 60, stopTokens: [stop], reuse: false }), got = await generate(spec.llm, prompt, { maxNewTokens: 60, stopTokens: [stop], reuse: false, speculative: linear });
+      expect(got, `stop at ${position}`).toEqual(want);
+      expect(internals(spec.llm).cache.tokens).toEqual(internals(plain.llm).cache.tokens);
+    }
+  });
+
+  it('a following turn after re-runs of the linear mode reuses what was fed; no dispatch ever writes a tensor a snapshot holds', async () => {
+    const { prompt, answer, at } = LONG, user = [33, 34, 35];
+    const plain = await load(), spec = await load();
+    const x = internals(spec.llm), y = internals(plain.llm);
+    const turn2 = [...prompt, ...answer.slice(0, 11), ...user];
+    for (const m of [plain, spec]) install(m.llm, m.context, { n: prompt.length, at });
+    const linear = { method: 'lookup' as const, rerun: 'linear' as const };
+    const first = await generate(spec.llm, prompt, { maxNewTokens: 12, speculative: linear }), want = await generate(plain.llm, prompt, { maxNewTokens: 12 });
+    expect(first).toEqual(want); expect(spec.llm.stats.specReruns).toBeGreaterThan(0);
+    for (const m of [plain, spec]) install(m.llm, m.context, { n: turn2.length, at: (k) => answer[k + 11] ?? 200 + (k % 7) });
+    const second = await generate(spec.llm, turn2, { maxNewTokens: 14, speculative: linear }), wantSecond = await generate(plain.llm, turn2, { maxNewTokens: 14 });
+    expect(second).toEqual(wantSecond);
+    expect(x.reuseInfo).toEqual(y.reuseInfo);
+    expect([...x.snapshots.keys()].sort()).toEqual([...y.snapshots.keys()].sort());
+    const frozen = new Set<any>([...x.snapshots.values()].flatMap((snap: any) => [...snap.values()].flatMap((st: any) => [st.conv, st.rec])));
+    const before = spec.context.dispatches.length;
+    const regen = await generate(spec.llm, turn2, { maxNewTokens: 6, speculative: linear }), wantRegen = await generate(plain.llm, turn2, { maxNewTokens: 6 });
+    expect(regen).toEqual(wantRegen); expect(x.reuseInfo).toEqual(y.reuseInfo);
+    for (const d of spec.context.dispatches.slice(before)) for (const t of Object.values(d.outputs)) expect(frozen.has(t)).toBe(false);
+  });
+
+  it('an unknown mode falls back to full (with a note); without the option there are no re-run stats at all', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const { prompt, answer, at } = SHORT;
+    const m = await load();
+    install(m.llm, m.context, { n: prompt.length, at });
+    expect(await generate(m.llm, prompt, { maxNewTokens: answer.length, speculative: { method: 'lookup', rows: 4, rerun: 'partial' as any } })).toEqual(answer);
+    expect(m.llm.stats.specRerun).toBe('full');
+    expect(m.llm.stats.specRerunDispatches).toBe((m.llm.stats.specReruns as number) * N);
+    expect(info).toHaveBeenCalledWith(expect.stringContaining("unknown rerun mode 'partial'"));
+    install(m.llm, m.context, { n: prompt.length, at });
+    await generate(m.llm, prompt, { maxNewTokens: 10 });
+    expect(m.llm.stats.specRerun).toBeUndefined(); expect(m.llm.stats.specRerunDispatches).toBeUndefined();
+  });
+});
+
 describe('Qwen3.5 speculative decoding with sampling: the sampler is consumed like plain decoding', () => {
   beforeAll(() => { if (!(globalThis as any).Float16Array) throw new Error('needs Node 24+'); });
   afterEach(() => vi.restoreAllMocks());
@@ -578,10 +776,10 @@ describe('Qwen3.5 verify inputs recomputed from the protocol functions and the w
       const x = internals(llm), set = x.verifySets.get(rows), a = set.act, P = x.P, R = x.R, C = rows, type = layerTypesOf(modelSpec)[0];
       const passes: { token: number; draft: number[]; position: number; base: number; filled: number; delta: number; from: number; to: number; commitTo: number; n: number }[] = [], problems: string[] = [];
       const pass = x.verifyPass.bind(x), flush = x.flush.bind(x), commit = x.commitVerify.bind(x);
-      x.verifyPass = async (s: any, token: number, draft: number[]) => {
+      x.verifyPass = async (s: any, token: number, draft: number[], rerun?: string) => {
         const entry = { token, draft, position: x.position, base: x.base, filled: x.filled, delta: x.ropeDelta, from: context.writes.length, to: 0, commitTo: 0, n: 0 };
         if (x.base + x.filled !== x.position) problems.push(`base + filled != position before a pass (${x.base} + ${x.filled} vs ${x.position})`);
-        const out = await pass(s, token, draft);
+        const out = await pass(s, token, draft, rerun);
         entry.to = context.writes.length; passes.push(entry);
         return out;
       };
@@ -1028,10 +1226,10 @@ describe.skipIf(!hasReal)('real package qwen35-4b-vl-pkg on the validating mock'
     const seeded = (seed: number) => { let s = seed >>> 0; return () => { s = (Math.imul(s ^ (s >>> 15), 2246822507) + 3266489917) >>> 0; return (s >>> 8) / 2 ** 24; }; };
     for (const sampling of [{ temperature: 0 }, { temperature: 0.7, topK: 20, topP: 0.8 }]) {
       const runs: { out: number[]; cache: number[]; stats: any }[] = [];
-      for (const speculative of [false, true]) {
+      for (const speculative of [false, true, 'linear'] as const) {   // off, on (the full re-run), on with the re-run over the linear layers only
         llm.resetCache();
         const random = vi.spyOn(Math, 'random').mockImplementation(seeded(5)), out: number[] = [];
-        for await (const token of llm.generate(prompt, { maxNewTokens: 300, stopTokens: [], ...sampling, ...(speculative ? { speculative: { method: 'lookup', rows: 8 } } : {}) })) out.push(token);
+        for await (const token of llm.generate(prompt, { maxNewTokens: 300, stopTokens: [], ...sampling, ...(speculative ? { speculative: { method: 'lookup', rows: 8, ...(speculative === 'linear' ? { rerun: 'linear' as const } : {}) } } : {}) })) out.push(token);
         random.mockRestore();
         runs.push({ out, cache: [...llm.cache.tokens], stats: { ...llm.stats } });
       }
@@ -1044,6 +1242,12 @@ describe.skipIf(!hasReal)('real package qwen35-4b-vl-pkg on the validating mock'
       expect(runs[1].stats.tokensPerRound).toBeGreaterThan(1.2);
       expect(runs[1].stats.flushes).toBeGreaterThan(1);
       expect(runs[1].stats.specRows).toBe(8);
+      // the linear re-run: the same tokens, cache and rounds; HEAD + the 23 linear blocks = 24 dispatches per second pass instead of HEAD + 31 blocks = 32
+      expect(runs[2].out).toEqual(runs[0].out); expect(runs[2].cache).toEqual(runs[0].cache);
+      expect([runs[2].stats.specRounds, runs[2].stats.specReruns, runs[2].stats.specAccepted]).toEqual([runs[1].stats.specRounds, runs[1].stats.specReruns, runs[1].stats.specAccepted]);
+      expect(runs[1].stats.specRerun).toBe('full'); expect(runs[2].stats.specRerun).toBe('linear');
+      expect(runs[1].stats.specRerunDispatches).toBe(runs[1].stats.specReruns * N32);
+      expect(runs[2].stats.specRerunDispatches).toBe(runs[2].stats.specReruns * 24);
     }
     // one pass on its own: HEAD + N - 1 blocks + TAIL + lm_head = 34 dispatches for the 32 layers
     llm.resetCache();
