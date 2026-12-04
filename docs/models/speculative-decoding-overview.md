@@ -37,7 +37,7 @@ Weights stay graph inputs, so a verify graph exists once per block kind (Qwen3 /
 - Qwen3 / Aion: the base case.
 - Gemma 4: four block kinds (sliding / full attention, own / shared KV: a shared layer reads the producer's cache plus its staging rows after the producer's update); the per-layer embedding rows of the draft tokens are prefetched before the pass; the lm_head over the 262k vocabulary is the largest graph of the pass.
 - Qwen3.5: 24 of the 32 layers are Gated DeltaNet layers whose state cannot be rolled back by moving a position. A pass reads the current states and writes the spare buffers; if all fed rows are accepted the buffers are swapped, otherwise the pass runs a second time from the old states with only the accepted rows valid (`valid_mask`, `conv_select`) and then the buffers are swapped.
-  The option `rerun: 'linear'` (URL `specRerun=linear`; the default is still `'full'`, the whole pass again) re-dispatches only HEAD and the linear blocks in that second pass, from the inputs the first pass produced. Pictures and videos are not in the text index, so their tokens are never drafted.
+  By default (`rerun: 'linear'`) that second pass re-dispatches only HEAD and the linear blocks, from the inputs the first pass produced; `rerun: 'full'` (URL `specRerun=full`) is still available and dispatches the whole pass again. Pictures and videos are not in the text index, so their tokens are never drafted.
 
 **Lifecycle.** The verify graphs are built the first time the option is used (or by `prepareSpeculative()`), with progress and abort; the first use takes a while and the page says so. Unsupported cases (other KV styles, window caches, a package without the graphs) fall back to plain decoding with a stated reason, never an error.
 
@@ -45,7 +45,7 @@ Weights stay graph inputs, so a verify graph exists once per block kind (Qwen3 /
 
 ## On the page
 
-One switch, "Speculative decoding (experimental)", in Advanced (greyed out with the reason when the loaded model or package cannot use it). URL parameters: `spec=lookup`, `specRows`, `specNgram`, `specRerun=full|linear` (Qwen3.5). The line under an answer and the Details table show tokens per round and how many drafted tokens were accepted
+One switch, "Speculative decoding (experimental)", in Advanced (greyed out with the reason when the loaded model or package cannot use it). URL parameters: `spec=lookup`, `specRows`, `specNgram`, `specRerun=linear|full` (Qwen3.5, default linear). The line under an answer and the Details table show tokens per round and how many drafted tokens were accepted
 (for Qwen3.5 also how many rounds needed a second pass); scripted turns log a fingerprint of each answer so that an off / on A/B run can be compared without copying the text.
 
 ## What is where

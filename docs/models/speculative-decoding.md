@@ -66,12 +66,12 @@ Twenty-four of the 32 layers of Qwen3.5-4B are Gated DeltaNet layers: their stat
 
 The scheme a runtime follows (implemented by `Qwen35Runner` in `python/m2w/reference/qwen35_runner.py`): a pass READS the states from the current state tensors and WRITES them to the spare ones; all rows that were fed accepted: swap, done; n of them accepted: run the SAME pass again from the unchanged states with `valid_mask` = the first n rows and the matching `conv_select`, then swap (the full attention layers write the same staging rows again). So a round with a rejection costs two passes, and no re-run happens when all rows fed are accepted. The text positions after pictures use the same rope positions as decode (the rope delta of the multimodal positions).
 
-**The two re-run modes** (`speculative.rerun`, URL `specRerun=full|linear`; absent = `full` for now):
+**The two re-run modes** (`speculative.rerun`, URL `specRerun=linear|full`; absent = `linear`):
 
 | mode | what the second pass dispatches | dispatches (32 layers, 24 of them linear) |
 |---|---|---|
-| `full` (option (a), the default until the device runs of `linear` are in) | the whole chain again: HEAD + every block (no TAIL, no lm_head) | 32 |
-| `linear` (option (a')) | HEAD + the blocks whose attention half is a Gated DeltaNet layer, nothing else | 24 |
+| `linear` (option (a'), the default) | HEAD + the blocks whose attention half is a Gated DeltaNet layer, nothing else | 24 |
+| `full` (option (a), kept for comparison: `rerun: 'full'` / `specRerun=full`) | the whole chain again: HEAD + every block (no TAIL, no lm_head) | 32 |
 
 Only the states of the Gated DeltaNet layers depend on how many rows are valid. Everything else a re-run would recompute is already right after the first pass: the activations of the first n rows (every layer is causal: row i only sees rows up to i), the K / V rows of the full attention layers in the staging buffer (the rows of the kept part are what the re-run would write again; the rest is masked and overwritten later) and the logits (the re-run never needed them). A block graph is "the feed-forward half of layer i-1 + the attention half of layer i", and a linear layer writes its states only inside the dispatch of its own attention half (HEAD for layer 0), so the `linear` re-run dispatches exactly those graphs, each with the `residual` / `attention_output` it had in the first pass, the old states as inputs and the spare states as outputs, and the controls of n rows; the full attention blocks, the TAIL and the lm_head are skipped, and the states are swapped once. A linear block that contains the feed-forward half of a full attention layer works the same way: its inputs are what that full attention block produced in the first pass. The outputs of a re-run dispatch that nobody needs (the next residual / attention output) go to a scratch pair, so that no input a later re-run dispatch reads is ever overwritten; the first pass keeps every block's inputs without any copy because the verify chain has one residual / attention-output tensor per layer. The graphs are the same in both modes (nothing to rebuild). The Python reference runner (`Qwen35Runner(rerun="linear")`) keeps the arrays of the first pass the same way; both modes give bit-identical states, staging rows and logits, and the same tokens.
 
@@ -94,7 +94,7 @@ llm.speculativeSupport(): { supported: boolean; rows: number[]; reason?: string 
 * `rows` (default 8): rows of the verify pass = the last token + up to `rows - 1` draft tokens. The package's graphs have fixed row counts (`plan.speculative.verify_rows`); the largest one not above `rows`
   is used (else the smallest).
 * `ngram` (default 3): how many tokens must match. Fewer = more drafts and more wrong ones.
-* `rerun` (Qwen3.5 only, the other families ignore it; default `'full'` for now): what a round that kept fewer rows than it fed dispatches again, see "The two re-run modes" above. The chat page takes it from the URL, `specRerun=linear|full` (not given: the runtime's default).
+* `rerun` (Qwen3.5 only, the other families ignore it; default `'linear'`): what a round that kept fewer rows than it fed dispatches again, see "The two re-run modes" above. The chat page takes it from the URL, `specRerun=linear|full` (not given: the runtime's default).
 ## Preparing the graphs (build time)
 
 The verify graphs are not built at load. They are built the first time the option is used (inside that `generate`, before the prefill, with `onProgress` events) or earlier on request:
