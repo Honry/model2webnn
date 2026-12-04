@@ -32,7 +32,7 @@ The other 8 layers are normal attention with a KV cache and behave like every ot
 * Options (a') (re-dispatch only HEAD + the linear blocks) and (c) (a small state-advance graph, exists in the builder as an experiment) are more efficient (about 10 to 35 % more speed-up at the same acceptance) and were NOT part of the first step; they need the
   per-layer inputs of the first pass to be kept. Build (a) first, count the re-run rate on real prompts, upgrade only if it matters. (a') has been added since as the `rerun: 'linear'` option (see the status above): the runtime already has one residual /
   attention-output tensor per layer in the verify chain, so the inputs are kept without a copy; the re-run's unused outputs go to a scratch pair.
-* Drafting guard (needed here more than anywhere: at low acceptance every option loses): propose a draft only when the n-gram match is long enough (the shared index `ngram` default 3, rows 8) and back off after rejected drafts; the shared loop's behaviour is the starting point,
+* Drafting rule: the shared loop proposes a draft whenever the last `ngram` tokens (default 3) occurred before and always verifies it; there is NO back-off after rejected drafts (see "When a round speculates" in the user documentation). At low acceptance every option loses (a rejected round costs two passes under (a)), so a back-off is the first candidate if real prompts show many rejected drafts; it needs measurements first.
   any Qwen3.5 specific tuning needs measurements.
 
 ## Compiler

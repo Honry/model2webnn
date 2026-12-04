@@ -19,6 +19,18 @@ With sampling (the packages recommend a temperature), the draw at each row is th
 before: one draw per generated token, in order, and the presence penalty sees the draft tokens one by one. A draft token is accepted with the probability the model gives it, which is lower than the greedy
 match rate (the model is not always sure of the copied token), so sampling gains a little less than greedy.
 
+## When a round speculates
+
+Two levels, both automatic once the option is on.
+
+**The session can use the option** (`speculativeSupport()`, evaluated at load / first use; otherwise plain decoding with the reason in `stats.specNote` and one console line, never an error):
+the caller asked (`speculative: { method: 'lookup' }`, on the page the switch or `spec=lookup`); the package has `plan.speculative` (built with `--spec-verify`); the KV update is `staged`; the cache is not a sliding window ring; verify graphs exist for the loaded max length with
+`rows` not larger than the staging buffer; Qwen3.5: also the verify graphs of its two block kinds. The first use builds the verify graphs (a preparation step with progress).
+
+**This step has a draft** (checked after every token, `NgramIndex.propose`): the last `ngram` tokens (default 3) occurred earlier in prompt + answer, followed by at least one token; none of them is an excluded placeholder id (pictures / videos of Qwen3.5); the draft is cut before an excluded id and
+limited to `min(rows - 1, tokens still allowed - 1, free cache rows - 1)`. If any of that fails the step is an ordinary decode step. Otherwise the runtime ALWAYS runs a verify pass for the draft: there is no estimate of how likely it is to be accepted and no back-off after rejected drafts.
+A draft that is rejected at its first row costs one verify pass (about two decode steps) for one token, so a workload that matches often but rarely agrees would be slower than plain decoding; none of the tested prompts did that. A back-off (stop drafting for a while after rejections, or require longer matches after a rejection) is possible in the shared loop and would need measurements first.
+
 ## When it helps, when it does not
 
 It helps when the answer copies earlier text in long stretches: code edits ("rewrite this file with ..."), rewriting or proofreading a text, answers that quote a document or retrieved passages, lists that

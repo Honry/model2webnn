@@ -126,7 +126,7 @@ loop:  draft  = proposer.propose(history)                // [] -> an ordinary st
    verify pass costs several decode steps and no acceptance rate pays for it. `specverify.html` is the go / no-go test.
 2. **Tiny shapes** may not compile (M = 2 / 4 / 8) or may compile to something much slower than M = 16.
 3. **Acceptance on chat is low** for answers that do not copy (no benefit; the cost is a round that wasted `r - 1` steps whenever a draft is proposed and rejected at once). A guard is needed: only draft when the
-   match is long enough (n >= 3 or the match continues a previous accepted run), back off after rejected drafts, and fall back to plain steps.
+   match is long enough (n >= 3 or the match continues a previous accepted run), back off after rejected drafts, and fall back to plain steps. (Built: only the n-gram length, default 3, and the plain step when there is no match; no back-off after rejected drafts.)
 4. **Host cost of logits for C rows** (readback of C x vocab half floats, JS top-k per row): lazily process rows, device argMax for greedy.
 5. **Qwen3.5 state recomputation** (above); **Gemma 4** per-layer embeddings and 262k vocabulary.
 6. **Numerical noise:** the verify pass computes a position in a batch of C rows, the decode step alone. Greedy output can differ from plain decoding where two top logits are within device noise (the same

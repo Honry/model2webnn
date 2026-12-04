@@ -22,7 +22,7 @@ Weights stay graph inputs, so a verify graph exists once per block kind (Qwen3 /
 
 **Rollback needs no copy.** Rows of a rejected suffix stay in the staging buffer, hidden by the mask, and are overwritten; a partial flush writes only the accepted rows into the main cache.
 
-**One decode loop for every family.** `speculativeLoop` in `src/runtime/speculative.ts` runs rounds over a small host interface (plain step, verify pass, commit, sampler, an optional hook before a verify pass). The three runtimes implement it; the n-gram index and the drafting guard (long matches only, back off after rejections) are shared.
+**One decode loop for every family.** `speculativeLoop` in `src/runtime/speculative.ts` runs rounds over a small host interface (plain step, verify pass, commit, sampler, an optional hook before a verify pass). The three runtimes implement it; the n-gram index and the drafting rule are shared. There is no back-off: a draft is proposed whenever the last `ngram` tokens occurred before (see "When a round speculates" in [speculative-decoding.md](speculative-decoding.md)).
 
 **Family differences**
 - Qwen3 / Aion: the base case.
