@@ -60,7 +60,7 @@ function install(llm: Qwen35LLM, context: MockContext, script: Script, vocabPadd
 async function load(options: LoadOptions = {}, source: PackageSource = tiny) {
   installMockBuilder();
   const context = new MockContext();
-  const llm = await Qwen35LLM.load(source, { context, cache: false, chunkSize: 16, blocksPerGraph: 1, ...options });
+  const llm = await Qwen35LLM.load(source, { context, cache: false, chunkSize: 16, blocksPerGraph: 1, lmHead: 'constant', ...options });
   return { llm, context };
 }
 
@@ -1161,7 +1161,7 @@ describe('prepareSpeculative on Qwen3.5: build exactly the verify graphs that ar
     const { llm, context } = await load();
     await llm.prepareSpeculative();
     const set = internals(llm).verifySets.get(8);
-    await llm.reconfigure({ chunkSize: 16, blocksPerGraph: 1 });
+    await llm.reconfigure({ chunkSize: 16, blocksPerGraph: 1, lmHead: 'constant' });
     expect(internals(llm).verifySets.size).toBe(0);
     expect(set.head.graph.destroyed).toBe(true); expect(set.lmHead.graph.destroyed).toBe(true);
     expect(set.act.hidden.destroyed).toBe(true); expect(set.logits.destroyed).toBe(true); expect(set.validMask.destroyed).toBe(true); expect(set.convSelect.destroyed).toBe(true);
@@ -1171,7 +1171,7 @@ describe('prepareSpeculative on Qwen3.5: build exactly the verify graphs that ar
     expect(llm.stats.specPrepared).toBe(true);
     await generate(llm, prompt, { maxNewTokens: 5 });   // a plain answer: the set stays
     expect(internals(llm).verifySets.size).toBe(1);
-    await llm.reconfigure({ variant: 'staged-r8-float16', chunkSize: 16, blocksPerGraph: 1 });
+    await llm.reconfigure({ variant: 'staged-r8-float16', chunkSize: 16, blocksPerGraph: 1, lmHead: 'constant' });
     expect(llm.speculativeSupport()).toEqual({ supported: true, rows: [4, 8] });
     expect((await llm.prepareSpeculative()).cached).toBe(false);
   });
@@ -1195,9 +1195,9 @@ describe('prepareSpeculative on Qwen3.5: build exactly the verify graphs that ar
   });
 });
 
-// The session option lmHead: 'input' (one set of device tensors for the output table, bound to the decode lm_head and to the verify lm_head; the package's lm_head_input graphs) against the default 'constant' (the table is
+// The session option lmHead: 'input' (one set of device tensors for the output table, bound to the decode lm_head and to the verify lm_head; the package's lm_head_input graphs) against 'constant', the opt-out (the table is
 // baked into the decode lm_head and, with speculative decoding, a second copy into the verify lm_head). On the validating mock: every createTensor / dispatch is checked against the graphs' interfaces.
-describe('Qwen3.5 lmHead input: the output table is ONE set of device tensors shared by the decode and the verify lm_head', () => {
+describe('Qwen3.5 lmHead input (the default): the output table is ONE set of device tensors shared by the decode and the verify lm_head', () => {
   const { prompt, answer, at } = SHORT, H = modelSpec.hidden as number, specOn = { method: 'lookup' as const, rows: 8 };
   afterEach(() => vi.restoreAllMocks());
   /** the tiny package without the input graphs: of the decode lm_head, of the verify lm_head or of both (a package built before) */
@@ -1238,9 +1238,9 @@ describe('Qwen3.5 lmHead input: the output table is ONE set of device tensors sh
     expect(destroyed.map((s) => s.mock.calls.length)).toEqual([1, 1]);   // and not again
   });
 
-  it('the default (constant) bakes the table into the decode lm_head and a second copy into the verify lm_head and creates no table tensors: the baseline of the test above', async () => {
+  it("lmHead 'constant' (the opt-out) bakes the table into the decode lm_head and a second copy into the verify lm_head and creates no table tensors: the baseline of the test above", async () => {
     const constants = spyConstants();
-    const { llm, context } = await load();
+    const { llm, context } = await load({ lmHead: 'constant' });
     expect(llm.stats.lmHead).toBe('constant'); expect(llm.stats.lmHeadNote).toBeUndefined(); expect(llm.stats.lmHeadUploadMs).toBeUndefined();
     expect(parts(context)).toHaveLength(0);
     expect(bakedTableConstants(constants.mock.calls, VP, H)).toBe(2);   // weight + scale of the decode lm_head
@@ -1315,6 +1315,59 @@ describe('Qwen3.5 lmHead input: the output table is ONE set of device tensors sh
     for (const d of lmHeadDispatches(context, 1)) expect(Object.keys(d.inputs)).toContain('lm_head_weight');
   });
 
+  it("the DEFAULT (no lmHead given, or an unknown value) is 'input' when the package has the decode input graph: tensors once, no constant lm_head, the verify lm_head shares them, no note, nothing logged", async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {}), constants = spyConstants();
+    for (const given of [undefined, 'bogus' as any]) {
+      const { llm, context } = await load({ lmHead: given });
+      expect(llm.stats.lmHead).toBe('input'); expect(llm.stats.lmHeadNote).toBeUndefined(); expect(parts(context)).toHaveLength(2);
+      install(llm, context, { n: prompt.length, at });
+      expect((await llm.prepareSpeculative({ rows: 8 })).lmHead).toBe('input');
+      expect(await generate(llm, prompt, { maxNewTokens: answer.length, speculative: specOn })).toEqual(answer);
+      expect(llm.stats.lmHead).toBe('input'); expect(llm.stats.lmHeadNote).toBeUndefined(); expect(parts(context)).toHaveLength(2);
+      for (const d of [...lmHeadDispatches(context, 1), ...lmHeadDispatches(context, 8)]) expect(Object.keys(d.inputs)).toContain('lm_head_weight');
+    }
+    expect(bakedTableConstants(constants.mock.calls, VP, H)).toBe(0);
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it("the default falls back to 'constant' without a word when the package has no decode input graph (an older package): no note, no console.info, the answer is the same; an explicit 'input' still says why", async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {}), constants = spyConstants();
+    for (const what of ['decode', 'both'] as const) {
+      const { llm, context } = await load({ lmHead: undefined }, without(what));
+      expect(llm.stats.lmHead).toBe('constant'); expect(llm.stats.lmHeadNote).toBeUndefined(); expect(parts(context)).toHaveLength(0);
+      install(llm, context, { n: prompt.length, at });
+      expect(await generate(llm, prompt, { maxNewTokens: answer.length, speculative: specOn })).toEqual(answer);
+      expect(llm.stats.lmHead).toBe('constant'); expect(llm.stats.lmHeadNote).toBeUndefined(); expect(parts(context)).toHaveLength(0);
+    }
+    expect(bakedTableConstants(constants.mock.calls, VP, H)).toBe(2 * 2 * 2);   // two loads, each: the decode lm_head and the verify lm_head bake weight + scale
+    expect(info).not.toHaveBeenCalled();
+    expect((await load({ lmHead: 'input' }, without('decode'))).llm.stats.lmHeadNote).toMatch(/has no lm_head_input graph/);   // asked for explicitly: said
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('[lm_head input] ignored'));
+  });
+
+  it("the default with a decode input graph but no verify input graph keeps the partial fallback: decode input, the verify lm_head bakes its own copy and the note says so", async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {}), constants = spyConstants();
+    const { llm, context } = await load({ lmHead: undefined }, without('verify'));
+    expect(llm.stats.lmHead).toBe('input'); expect(llm.stats.lmHeadNote).toBeUndefined();
+    install(llm, context, { n: prompt.length, at });
+    expect((await llm.prepareSpeculative({ rows: 8 })).lmHead).toBe('constant');
+    expect(llm.stats.lmHeadNote).toMatch(/no verify lm_head_input graph/); expect(info).toHaveBeenCalledWith(expect.stringContaining('verify lm_head_input'));
+    expect(bakedTableConstants(constants.mock.calls, VP, H)).toBe(2);   // only the verify lm_head
+  });
+
+  it("an explicit lmHead 'constant' opts out of the default on a package that has the input graphs: baked, no tensors, no note, nothing logged; reconfigure without lmHead goes back to the default", async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {}), constants = spyConstants();
+    const { llm, context } = await load({ lmHead: 'constant' });
+    expect(llm.stats.lmHead).toBe('constant'); expect(llm.stats.lmHeadNote).toBeUndefined(); expect(parts(context)).toHaveLength(0);
+    expect(bakedTableConstants(constants.mock.calls, VP, H)).toBe(2);
+    await llm.reconfigure({ chunkSize: 16, blocksPerGraph: 1, lmHead: 'constant' });
+    expect(llm.stats.lmHead).toBe('constant'); expect(parts(context)).toHaveLength(0);
+    await llm.reconfigure({ chunkSize: 16, blocksPerGraph: 1 });   // not given: the default
+    expect(llm.stats.lmHead).toBe('input'); expect(parts(context)).toHaveLength(2); expect(llm.stats.lmHeadNote).toBeUndefined();
+    expect(info).not.toHaveBeenCalled();
+    llm.destroy();
+  });
+
   it('tensors that cannot be created: the half-made set is destroyed, the session runs constant with a note', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     installMockBuilder();
@@ -1343,7 +1396,7 @@ describe('Qwen3.5 lmHead input: the output table is ONE set of device tensors sh
     expect(lmHeadDispatches(context, 8).length).toBeGreaterThan(0);
     expect(bakedTableConstants(constants.mock.calls, VP, H)).toBe(0);
     const destroyed = first.map((t) => { const original = t.destroy.bind(t), spy = vi.fn(() => original()); t.destroy = spy; return spy; });
-    await llm.reconfigure({ chunkSize: 16, blocksPerGraph: 1 });   // lmHead not asked for: constant
+    await llm.reconfigure({ chunkSize: 16, blocksPerGraph: 1, lmHead: 'constant' });   // the opt-out
     expect(destroyed.map((s) => s.mock.calls.length)).toEqual([1, 1]); expect(first.every((t) => t.destroyed)).toBe(true);
     expect(llm.stats.lmHead).toBe('constant'); expect(parts(context)).toHaveLength(2);   // none created
     expect(bakedTableConstants(constants.mock.calls, VP, H)).toBe(2);   // the decode lm_head bakes the table again
@@ -1381,7 +1434,7 @@ describe.skipIf(!hasReal)('real package qwen35-4b-vl-pkg on the validating mock'
     installMockBuilder();
     const context = new MockContext(), write = context.writeTensor.bind(context);
     context.writeTensor = (tensor: any, data: any) => { write(tensor, data); context.writes.length = 0; };   // the mock keeps a copy of every write: a 4B model does not need that here
-    const llm: any = await Qwen35LLM.load(sourceOf(realDir, 'qwen35-4b-vl-pkg'), { context, cache: false });
+    const llm: any = await Qwen35LLM.load(sourceOf(realDir, 'qwen35-4b-vl-pkg'), { context, cache: false, lmHead: 'constant' });
     const vocab = llm.pkg.model.vocab, Vp = llm.pkg.model.vocab_padded, N32 = llm.pkg.model.num_layers;
     expect(llm.speculativeSupport().supported).toBe(true);
     const prepared = await llm.prepareSpeculative();

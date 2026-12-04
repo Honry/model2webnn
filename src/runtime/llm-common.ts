@@ -94,10 +94,18 @@ export class Prefetcher {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------- the output table as graph inputs (session option lmHead)
-/** How the lm_head graphs get the output table: 'constant' (default) = baked into every lm_head graph (decode, and the verify graph of speculative decoding keeps a second copy); 'input' = the table is uploaded ONCE
- *  as device tensors and bound to the decode lm_head and to the verify lm_head (graphs with the table as inputs, plan graphs.<variant>.lm_head_input and verify.<L>.<C>.lm_head_input). Gemma 4 and Qwen3.5 packages
- *  only; the Qwen3-like runtime ignores it (its table is one big part: measured NO-GO). A package or session that cannot use it runs 'constant' (Stats.lmHead says which, Stats.lmHeadNote why). */
+/** How the lm_head graphs get the output table: 'input' = the table is uploaded ONCE as device tensors and bound to the decode lm_head and to the verify lm_head (graphs with the table as inputs, plan
+ *  graphs.<variant>.lm_head_input and verify.<L>.<C>.lm_head_input); 'constant' = baked into every lm_head graph (decode, and the verify graph of speculative decoding keeps a second copy). Gemma 4 and Qwen3.5
+ *  packages only; the Qwen3-like runtime ignores it (its table is one big part: measured NO-GO) and always bakes. DEFAULT (option not given, or an unknown value): 'input' when the package has the variant's decode
+ *  lm_head_input graph, else 'constant' (an older package: no note, nothing was asked for); 'constant' given explicitly opts out. An explicit 'input' that cannot be honoured runs 'constant' (Stats.lmHead says which,
+ *  Stats.lmHeadNote why). */
 export type LmHeadMode = 'constant' | 'input';
+
+/** The lmHead mode a Gemma 4 / Qwen3.5 session asks for: the caller's 'input' / 'constant' as given, otherwise the default ('input' when the variant's graph table has the decode lm_head_input graph, else 'constant'). */
+export function resolveLmHead(requested: unknown, table: { lm_head_input?: string } | undefined): LmHeadMode {
+  if (requested === 'input' || requested === 'constant') return requested;
+  return table?.lm_head_input ? 'input' : 'constant';
+}
 declare module './llm.js' {
   interface SessionOptions { lmHead?: LmHeadMode }   // Gemma4LLM / Qwen35LLM only (see LmHeadMode)
 }

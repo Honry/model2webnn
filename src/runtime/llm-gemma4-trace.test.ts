@@ -62,7 +62,7 @@ const CONFIGS: Config[] = [
 async function trace(config: Config, extra: LoadOptions = {}) {
   installMockBuilder();
   const context = new TraceContext();
-  const llm = await Gemma4LLM.load(sourceOf(config.pkg), { context, cache: false, chunkSizes: [8, 16], ...config.options, ...extra });
+  const llm = await Gemma4LLM.load(sourceOf(config.pkg), { context, cache: false, lmHead: 'constant', chunkSizes: [8, 16], ...config.options, ...extra });
   let counter = 0, next = 20;
   context.onRead = (_t, d) => { d.fill(0); d[next] = 5; next = 20 + ((counter++ * 7) % 13); };
   const tokens: number[][] = [];
@@ -134,7 +134,7 @@ describe('Gemma 4 decode inputs recomputed from the protocol functions and the w
   it.each(['staged', 'onehot', 'scatterND', 'tensorScatter'] as const)('%s: hidden / per-layer embedding / rope / masks / selectors written for every decode step', async (style) => {
     installMockBuilder();
     const context = new MockContext();
-    const llm = await Gemma4LLM.load(sourceOf('tiny-gemma4-package'), { context, cache: false, blocksPerGraph: 3, chunkSizes: [8, 16], kvStyle: style });
+    const llm = await Gemma4LLM.load(sourceOf('tiny-gemma4-package'), { context, cache: false, lmHead: 'constant', blocksPerGraph: 3, chunkSizes: [8, 16], kvStyle: style });
     const x = llm as any, spec = x.pkg.model, P = x.P, R = x.R, types = layerTypesOf(spec), a = x.dec;
     let next = 20, counter = 0;
     const checks: { step: number; pos: number; base: number; filled: number; pad: number; token: number; from: number }[] = [];

@@ -8,7 +8,7 @@
 //    are bound by NAME: residual / attention_output of its first block, <layer type>_rope_cos / _rope_sin / _attention_mask, and b<j>_ = the weights, per-layer input and caches of block j. Prefill has no groups.
 // Speculative decoding by prompt lookup (generate option `speculative`, docs/models/speculative-decoding.md; staged KV, no ring caches): a verify pass is the decode chain with C-row activations, the verify graphs
 // (HEAD, one block graph per attention kind, TAIL with all rows, the lm_head of C rows with its own baked copy of the embedding table, or with lmHead 'input' bound to the shared table tensors) and a [R, C] selector pair; speculative.ts runs the loop over this class.
-// Session option lmHead 'input' (llm-common.ts LmHeadMode): the output table is uploaded once as device tensors (LmTable) and bound to the decode lm_head and to every verify lm_head, which are the plan's lm_head_input graphs (the table as graph inputs); no copy is baked anywhere. Default 'constant'.
+// Session option lmHead 'input' (llm-common.ts LmHeadMode): the output table is uploaded once as device tensors (LmTable) and bound to the decode lm_head and to every verify lm_head, which are the plan's lm_head_input graphs (the table as graph inputs); no copy is baked anywhere. This is the DEFAULT when the package has the decode lm_head_input graph (else 'constant'); lmHead: 'constant' opts out (the table baked into each lm_head graph).
 // Python counterpart (the executable specification): python/m2w/reference/gemma4_runner.py.
 // Host cost of a decode step (what runs between two sampled tokens besides the device): the per-layer embedding row of a token is a byte-range read of a file (a network round trip on a served package), so the
 // dequantized rows are kept in an LRU cache (LoadOptions.pleCacheMiB), the generator asks for the row of a sampled token before it hands the token to the caller (the read overlaps the caller's work) and
@@ -20,7 +20,7 @@
 // their masks and the chunk / flush selectors are built for those rows, one selector pair per distinct cache size; the graphs already differ per kind, only the cache length of the sliding kinds changes.
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { cosSinRowInto, invFreqFor } from './rope.js';
-import { checkTensorSize, downloadTracker, emptyStats, LmTable, lmHeadPart, Prefetcher, type Built, type LmHeadMode, type Stats } from './llm-common.js';
+import { checkTensorSize, downloadTracker, emptyStats, LmTable, lmHeadPart, Prefetcher, resolveLmHead, type Built, type LmHeadMode, type Stats } from './llm-common.js';
 import { pickToken, samplingOf, type Sampling } from './sampling.js';
 import { PromptCache } from './kv-reuse.js';
 import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, pickVerifyRows, speculativeLoop, type SpeculativeHost, type SpeculativeOptions, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeSupport } from './speculative.js';
@@ -135,7 +135,7 @@ export class Gemma4LLM {
     if (o.blocksPerGraph === undefined && group > 1 && !(table.decode[key] as unknown as GemmaDecodeTable).block_groups?.[String(group)]) group = 1;
     const groupSizes = Object.keys((table.decode[key] as unknown as GemmaDecodeTable).block_groups ?? {}).join(', ') || 'none';
     if (group > 1 && !(table.decode[key] as unknown as GemmaDecodeTable).block_groups?.[String(group)]) throw new Error(`the package has no decode block groups of ${group} blocks (it has ${groupSizes})`);
-    return { maxLength: +key, variant, sizes, group, fixedTokens: o.prefillFixedTokens ?? 200, lmHead: (o.lmHead === 'input' ? 'input' : 'constant') as LmHeadMode };
+    return { maxLength: +key, variant, sizes, group, fixedTokens: o.prefillFixedTokens ?? 200, lmHead: resolveLmHead(o.lmHead, table) };
   }
 
   private adopt(c: ReturnType<Gemma4LLM['resolve']>) {

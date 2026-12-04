@@ -185,15 +185,17 @@ describe('build options of the verify graphs (URL experiments)', () => {
   });
 });
 
-describe("the page option lmHead=input (experiment, URL only)", () => {
-  it('is off unless the URL says input; it is used only for a package that has the input graphs, else ignored with a note', () => {
-    expect(parseLmHead(get({}), true)).toEqual({ asked: false, usable: false, option: undefined, note: '' });
-    expect(parseLmHead(get({ lmHead: 'constant' }), true)).toEqual({ asked: false, usable: false, option: undefined, note: '' });
-    expect(parseLmHead(get({ lmHead: 'whatever' }), true).asked).toBe(false);
-    expect(parseLmHead(get({ lmHead: 'input' }), true)).toEqual({ asked: true, usable: true, option: 'input', note: '' });
+describe("the page option lmHead (URL only: not given = the runtime default input, constant opts out)", () => {
+  it('nothing is passed to the runtime unless the URL says so; constant opts out; input is the default said explicitly and is used only for a package that has the input graphs, else ignored with a note', () => {
+    expect(parseLmHead(get({}), true)).toEqual({ asked: false, optOut: false, usable: false, option: undefined, mode: 'input', note: '' });   // the runtime default: input
+    expect(parseLmHead(get({}), false)).toEqual({ asked: false, optOut: false, usable: false, option: undefined, mode: 'constant', note: '' });   // an older package: constant, no message
+    expect(parseLmHead(get({ lmHead: 'constant' }), true)).toEqual({ asked: false, optOut: true, usable: false, option: 'constant', mode: 'constant', note: '' });
+    expect(parseLmHead(get({ lmHead: 'CONSTANT' }), false).option).toBe('constant');
+    expect(parseLmHead(get({ lmHead: 'whatever' }), true)).toEqual({ asked: false, optOut: false, usable: false, option: undefined, mode: 'input', note: '' });   // unknown value: the default
+    expect(parseLmHead(get({ lmHead: 'input' }), true)).toEqual({ asked: true, optOut: false, usable: true, option: 'input', mode: 'input', note: '' });
     expect(parseLmHead(get({ lmHead: 'INPUT' }), true).option).toBe('input');
     const unsupported = parseLmHead(get({ lmHead: 'input' }), false);
-    expect(unsupported).toEqual({ asked: true, usable: false, option: undefined, note: LMHEAD_IGNORED });
+    expect(unsupported).toEqual({ asked: true, optOut: false, usable: false, option: undefined, mode: 'constant', note: LMHEAD_IGNORED });
     expect(LMHEAD_IGNORED).toMatch(/ignored/);
     expect(parseLmHead(get({ lmHead: 'input' })).usable).toBe(false);   // supported not given: not usable
   });
@@ -201,10 +203,10 @@ describe("the page option lmHead=input (experiment, URL only)", () => {
     expect(parseSpecParams(get({ lmHead: 'input' })).lmHead).toBe('constant');
     expect(parseLmHead(get({ specLmHead: 'input' }), true).asked).toBe(false);
   });
-  it('the session line says how the runtime got the table: shared tensors with their upload time, or baked (with the reason when input was asked for)', () => {
+  it('the session line says how the runtime got the table: shared tensors with their upload time, or baked (with the reason when the input form could not be used)', () => {
     const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
     expect(lmHeadSessionText({ lmHead: 'input', lmHeadUploadMs: 1500 }, seconds)).toBe('; output table as device tensors shared by the lm_head graphs (uploaded once, 1.5 s)');
     expect(lmHeadSessionText({ lmHead: 'constant' }, seconds)).toBe('; output table baked into the lm_head graphs');
-    expect(lmHeadSessionText({ lmHead: 'constant', lmHeadNote: 'variant v has no lm_head_input graph' }, seconds)).toBe('; output table baked into the lm_head graphs (lmHead=input ignored: variant v has no lm_head_input graph)');
+    expect(lmHeadSessionText({ lmHead: 'constant', lmHeadNote: 'variant v has no lm_head_input graph' }, seconds)).toBe('; output table baked into the lm_head graphs (input form not used: variant v has no lm_head_input graph)');
   });
 });

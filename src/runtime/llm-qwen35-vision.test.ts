@@ -42,7 +42,7 @@ const g128Source: PackageSource = {
 async function loaded(options: LoadOptions = {}) {
   installMockBuilder();
   const context = new MockContext();
-  const llm = await Qwen35LLM.load(fsSource, { context, cache: false, blocksPerGraph: 1, chunkSizes: [16], ...options });
+  const llm = await Qwen35LLM.load(fsSource, { context, cache: false, lmHead: 'constant', blocksPerGraph: 1, chunkSizes: [16], ...options });
   return { llm, context };
 }
 const f16 = (t: { data: ArrayBufferView }) => new (globalThis as any).Float16Array(t.data.buffer, t.data.byteOffset, t.data.byteLength / 2);

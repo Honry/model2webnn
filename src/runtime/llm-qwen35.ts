@@ -5,7 +5,7 @@
 //    last chunk;
 //  * the embedding is not scaled; the lm_head is built in row blocks of the table (it is too big for one WebNN tensor).
 //  * session option lmHead 'input' (llm-common.ts LmHeadMode): the output table is uploaded once as device tensors (LmTable) and bound to the decode lm_head and to every verify lm_head, which are the plan's lm_head_input
-//    graphs (the table as graph inputs); no copy is baked anywhere. Default 'constant' = the table baked into each lm_head graph.
+//    graphs (the table as graph inputs); no copy is baked anywhere. This is the DEFAULT when the package has the decode lm_head_input graph (else 'constant'); lmHead: 'constant' opts out (the table baked into each lm_head graph).
 //  * images (a package with an image tower, LoadOptions.vision): `generate(tokens, { images })` with one <|image_pad|> per image in `tokens`: the pad is expanded to one token per merge block of the
 //    grid, the image tower (vision.ts) turns the patches into image tokens whose rows REPLACE the embedding rows of the pad tokens in the prefill chunks, the full attention layers get 3-position
 //    interleaved MRoPE tables (protocol.ts ropeTablesMrope) and decode token i has the rope position i + ropeDelta. Without images everything is as before.
@@ -27,7 +27,7 @@
 import { loadGraph, type GraphDoc } from './ir-loader.js';
 import { imageKey, VisionTower, videoKeys, type PreparedImage, type PreparedVideo } from './vision.js';
 import { PromptCache, visionRuns, type VisionRun } from './kv-reuse.js';
-import { checkTensorSize, downloadTracker, emptyStats, LmTable, lmHeadPart, Prefetcher, type Built, type LmHeadMode, type Stats } from './llm-common.js';
+import { checkTensorSize, downloadTracker, emptyStats, LmTable, lmHeadPart, Prefetcher, resolveLmHead, type Built, type LmHeadMode, type Stats } from './llm-common.js';
 import { pickToken, samplingOf, type Sampling } from './sampling.js';
 import { DEFAULT_SPECULATIVE_NGRAM, DEFAULT_SPECULATIVE_ROWS, pickVerifyRows, speculativeLoop, type SpeculativeHost, type SpeculativeOptions, type SpeculativePrepared, type SpeculativePrepareOptions, type SpeculativeSupport } from './speculative.js';
 import { resolveVariant, type GenerateOptions, type LoadOptions, type SessionOptions } from './llm.js';
@@ -144,7 +144,7 @@ export class Qwen35LLM {
     let group = o.blocksPerGraph ?? plan.recommended?.blocks_per_graph ?? 1;   // not chosen by the caller: the recommended group size, when this variant has it
     if (o.blocksPerGraph === undefined && group > 1 && !groupsOf[String(group)]) group = 1;
     if (group > 1 && !groupsOf[String(group)]) throw new Error(`the package has no decode block groups of ${group} blocks (it has ${Object.keys(groupsOf).join(', ') || 'none'})`);
-    return { maxLength: +key, variant, sizes, group, fixedTokens: o.prefillFixedTokens ?? 200, lmHead: (o.lmHead === 'input' ? 'input' : 'constant') as LmHeadMode };
+    return { maxLength: +key, variant, sizes, group, fixedTokens: o.prefillFixedTokens ?? 200, lmHead: resolveLmHead(o.lmHead, table) };
   }
 
   private adopt(c: ReturnType<Qwen35LLM['resolve']>) {
