@@ -353,9 +353,10 @@ def lm_head_parts(spec, opt: GraphOptions) -> int:
     return k
 
 
-def build_lm_head_graph(spec, opt: GraphOptions, *, name: str = "lm_head", rows: int = 1):
+def build_lm_head_graph(spec, opt: GraphOptions, *, name: str = "lm_head", rows: int = 1, weight_mode: str = "constant"):
     """final_hidden_states [1,rows,E] -> logits [1,rows,V] = softcap * tanh(logits / softcap) (rows = 1: the decode / prefill graph; rows = C: the verify graphs of speculative decoding); the int8 per-row table is a constant of the graph, in `lm_head_parts` row blocks
-    (externals lm_head_weight_<i> / lm_head_scale_<i>, contiguous rows of the table) when the whole matrix would be too big for one WebNN tensor."""
+    (externals lm_head_weight_<i> / lm_head_scale_<i>, contiguous rows of the table) when the whole matrix would be too big for one WebNN tensor.
+    weight_mode "input" (EXPERIMENT, tools/lm_head_mode_bench_graphs.py): the same blocks are graph inputs of the same names (role weight) instead of constants, so that the runtime could bind ONE set of device tensors to the 1-row and the C-row graph."""
     b = GraphBuilder(name)
     c = _ctx(b, spec, opt, spec.layer_types[0])
     hidden = c.to_compute(c.declare("final_hidden_states", "float16", [1, rows, spec.hidden]))
@@ -365,8 +366,12 @@ def build_lm_head_graph(spec, opt: GraphOptions, *, name: str = "lm_head", rows:
     pieces = []
     for i in range(parts):
         suffix = f"_{i}" if parts > 1 else ""
-        weight = b.constant("int8", (block_rows, spec.hidden), external=f"lm_head_weight{suffix}")
-        scale = b.constant("float16", (block_rows, 1), external=f"lm_head_scale{suffix}")
+        if weight_mode == "input":
+            weight = c.declare(f"lm_head_weight{suffix}", "int8", (block_rows, spec.hidden), "weight")
+            scale = c.declare(f"lm_head_scale{suffix}", "float16", (block_rows, 1), "weight")
+        else:
+            weight = b.constant("int8", (block_rows, spec.hidden), external=f"lm_head_weight{suffix}")
+            scale = b.constant("float16", (block_rows, 1), external=f"lm_head_scale{suffix}")
         dequantized = c.to_compute(b.dequantize_linear(weight, scale, zero_point))
         pieces.append(b.gemm(b.reshape(hidden, [rows, spec.hidden]), dequantized, b_transpose=True))
     logits = pieces[0] if parts == 1 else b.concat(pieces, 1)
