@@ -22,6 +22,8 @@ It pays when a verify pass costs less than the tokens it yields, so it helps on 
 *This step has a draft* (checked after every token): the last `ngram` tokens (default 3) occurred earlier in prompt + answer, followed by at least one token; none of them is a placeholder id (Qwen3.5 pictures / videos); the draft is limited by the rows, the tokens still allowed and the free cache rows.
 Otherwise the step is an ordinary decode step. When a draft exists a verify pass always runs: there is no acceptance estimate and no back-off after rejected drafts. Details: [speculative-decoding.md](speculative-decoding.md), "When a round speculates".
 
+The decision is repeated after every round, not once: while the answer keeps copying, the last `ngram` tokens keep matching and rounds follow one another; when the answer turns to new text there is no match and the runtime takes one token per step until a match appears again. After a rejected draft the last token is the model's own, so one or two ordinary steps usually follow. The index also contains the answer itself, so repetition inside the answer triggers a draft too.
+
 ## How it is built
 
 **Verify graphs** (the compiler writes them, `m2w compile --spec-verify 4 8` or `m2w rebuild-graphs <package> --spec-verify 4 8`): the decode blocks with C rows in the *staged KV* form. The main cache is read-only in the pass, the C new K/V rows go into the existing staging buffer through a selector, and the mask is causal inside the staging rows.
